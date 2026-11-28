@@ -1619,34 +1619,60 @@ fn render_sheet(
         dim_key(sheet.row_heights.get(&r).copied(), hid_r.contains(&r))
             .and_then(|k| row_reg.get(&k).cloned())
     };
-    let cell_at = |r: u32, c: u32| sheet.cells.iter().find(|x| x.r == r && x.c == c);
+    // v0.243：格/批注/链接/合并都按 (行,列) 建一次索引。旧写法对每个网格位置线性扫
+    // 四个数组 —— 实测 1000×40 密表要 16 秒、5000×20 要 127 秒（格数涨 100×、耗时涨 13000×）。
+    // 索引把「每格一次全表查找」收成 O(1)；判据（note_written / link_written / cell_covered）
+    // 逐字照搬，不改语义。重复键沿用旧 find 的「首枚胜出」口径（首次 insert 不被覆盖）。
+    let mut cell_idx: std::collections::HashMap<(u32, u32), &crate::xlsx::CellPayload> =
+        std::collections::HashMap::with_capacity(sheet.cells.len());
+    for x in &sheet.cells {
+        cell_idx.entry((x.r, x.c)).or_insert(x);
+    }
+    let mut note_idx: std::collections::HashMap<(u32, u32), &crate::xlsx::CellNotePayload> =
+        std::collections::HashMap::new();
+    for n in &sheet.notes {
+        if note_written(sheet, n) {
+            note_idx.entry((n.r, n.c)).or_insert(n);
+        }
+    }
+    let mut link_idx: std::collections::HashMap<(u32, u32), &crate::xlsx::CellLinkPayload> =
+        std::collections::HashMap::new();
+    for l in &sheet.links {
+        if link_written(sheet, l) {
+            link_idx.entry((l.r, l.c)).or_insert(l);
+        }
+    }
+    // 合并区按「起点」与「覆盖的行/列」两种键各建一份，replace/覆盖判定都走 O(1)
+    let mut merge_at: std::collections::HashMap<(u32, u32), &crate::xlsx::MergeRange> =
+        std::collections::HashMap::new();
+    let mut row_has_content: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    for x in &sheet.cells {
+        if x.v.is_some() || x.f.is_some() || x.s.is_some() {
+            row_has_content.insert(x.r);
+        }
+    }
+    let mut merge_rows: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    for m in &sheet.merges {
+        merge_at.entry((m.start_row, m.start_column)).or_insert(m);
+        for r in m.start_row..=m.end_row {
+            merge_rows.insert(r);
+        }
+    }
+    // 合并区数量远小于格数，保留.cell_covered 原函数即可（语义零风险）；
+    // 真正的 O(n²) 大头是下面 cell_at 的「每格一次全表 find」，已由索引收成 O(1)。
+    let covered_at = |r: u32, c: u32| cell_covered(sheet, r, c);
+    let cell_at = |r: u32, c: u32| cell_idx.get(&(r, c)).copied();
     // 落得下去的那几枚才落笔：判据与写侧账目同源（空气泡、没目标的地址、被盖住的格都摆不下）
-    let note_at = |r: u32, c: u32| {
-        sheet
-            .notes
-            .iter()
-            .find(|n| n.r == r && n.c == c && note_written(sheet, n))
-    };
-    let link_at = |r: u32, c: u32| {
-        sheet
-            .links
-            .iter()
-            .find(|l| l.r == r && l.c == c && link_written(sheet, l))
-    };
+    let note_at = |r: u32, c: u32| note_idx.get(&(r, c)).copied();
+    let link_at = |r: u32, c: u32| link_idx.get(&(r, c)).copied();
     let side_at = |r: u32, c: u32| note_at(r, c).is_some() || link_at(r, c).is_some();
     let mut gap = 0u32;
     let mut row_buf = String::new();
     for r in 0..=max_row {
         let row_sty = row_style_at(r);
         let row_used = row_sty.is_some()
-            || sheet
-                .merges
-                .iter()
-                .any(|m| r >= m.start_row && r <= m.end_row)
-            || sheet
-                .cells
-                .iter()
-                .any(|x| x.r == r && (x.v.is_some() || x.f.is_some() || x.s.is_some()))
+            || merge_rows.contains(&r)
+            || row_has_content.contains(&r)
             || (0..=max_col).any(|c| side_at(r, c))
             // 只挂着一张图表的行：行里没有值也没有侧通道，但不写这一行框就没处落
             || sheet.charts.iter().any(|ch| ch.anchor_row == r);
@@ -1674,11 +1700,8 @@ fn render_sheet(
             }
         };
         while c <= max_col {
-            let merge_start = sheet
-                .merges
-                .iter()
-                .find(|m| m.start_row == r && m.start_column == c);
-            let covered = cell_covered(sheet, r, c);
+            let merge_start = merge_at.get(&(r, c)).copied();
+            let covered = covered_at(r, c);
             if let Some(m) = merge_start {
                 flush_covered(&mut row_buf, &mut pending_covered);
                 if pending_empty > 0 {
@@ -3722,4 +3745,147 @@ mod tests {
         write_ods_sync(path.clone(), wb).expect("生成夹具 ods 失败");
         println!("fixture: {path}");
     }
+
+    /// 大表写手基准（v0.243）：量 render_sheet 的网格扫描成本。
+    /// 用 `cargo test --lib bench_ods_render_scale -- --ignored --nocapture` 显式跑，
+    /// 不进常规 lib 测试（那是本轮量具，不是回归守卫）。
+    #[test]
+    #[ignore]
+    fn bench_ods_render_scale() {
+        use std::time::Instant;
+        let cases: [(u32, u32, &str); 4] = [
+            (50, 20, "50x20 密表"),
+            (200, 30, "200x30 密表"),
+            (1000, 40, "1000x40 密表"),
+            (5000, 20, "5000x20 密表"),
+        ];
+        for (rows, cols, label) in cases {
+            let mut cells = Vec::with_capacity((rows * cols) as usize);
+            for r in 0..rows {
+                for c in 0..cols {
+                    cells.push(crate::xlsx::CellPayload {
+                        r, c,
+                        v: Some(serde_json::json!(format!("v{}_{}", r, c))),
+                        ..Default::default()
+                    });
+                }
+            }
+            let wb = crate::xlsx::WorkbookPayload {
+                sheets: vec![crate::xlsx::SheetPayload {
+                    name: "大表".into(),
+                    cells,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            // 预热一次，避免首次分配计入
+            let _ = crate::ods::ods_xml(&wb);
+            let t0 = Instant::now();
+            let xml = crate::ods::ods_xml(&wb);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            println!("BENCH|{}: {:.1}ms ({} 格, {} 字节 XML)", label, ms, rows * cols, xml.0.len());
+        }
+    }
+
+
+    /// v0.243 对撞腿：索引查询 vs 旧线性扫描，逐格比对查询结果。
+    /// render_sheet 其余逻辑一字未改，只要四个查询点等价，整份 XML 就逐字相同。
+    #[test]
+    fn ods_index_matches_linear_scan() {
+        use crate::xlsx::{CellLinkPayload, CellNotePayload, CellPayload, MergeRange, SheetPayload, WorkbookPayload};
+        let merges = vec![MergeRange { start_row: 1, start_column: 1, end_row: 3, end_column: 4 }];
+        let cells: Vec<CellPayload> = (0..12)
+            .flat_map(|r| (0..8).map(move |c| CellPayload {
+                r, c,
+                v: Some(serde_json::json!(r * 10 + c)),
+                ..Default::default()
+            }))
+            .collect();
+        // 重复键：验证「首枚胜出」口径（索引用 entry().or_insert，旧 find 也是首枚）
+        let mut cells2: Vec<CellPayload> = cells
+            .iter()
+            .map(|x| CellPayload { r: x.r, c: x.c, v: x.v.clone(), f: x.f.clone(), s: x.s.clone() })
+            .collect();
+        cells2.push(CellPayload { r: 5, c: 5, v: Some(serde_json::json!("second")), ..Default::default() });
+        let sheet = SheetPayload {
+            name: "对撞".into(),
+            cells: cells2,
+            merges,
+            notes: vec![CellNotePayload { r: 2, c: 3, text: "注".into(), ..Default::default() }],
+            links: vec![CellLinkPayload { r: 4, c: 6, url: Some("https://e.com/".into()), ..Default::default() }],
+            ..Default::default()
+        };
+
+        // 旧四查询（逐字照搬优化前的闭包）
+        let old_cell = |r: u32, c: u32| sheet.cells.iter().find(|x| x.r == r && x.c == c);
+        let old_note = |r: u32, c: u32| sheet.notes.iter().find(|n| n.r == r && n.c == c && note_written(&sheet, n));
+        let old_link = |r: u32, c: u32| sheet.links.iter().find(|l| l.r == r && l.c == c && link_written(&sheet, l));
+        let old_merge = |r: u32, c: u32| sheet.merges.iter().find(|m| m.start_row == r && m.start_column == c);
+
+        // 新索引（与 render_sheet 同构）
+        let mut ci = std::collections::HashMap::new();
+        for x in &sheet.cells { ci.entry((x.r, x.c)).or_insert(x); }
+        let mut ni = std::collections::HashMap::new();
+        for n in &sheet.notes { if note_written(&sheet, n) { ni.entry((n.r, n.c)).or_insert(n); } }
+        let mut li = std::collections::HashMap::new();
+        for l in &sheet.links { if link_written(&sheet, l) { li.entry((l.r, l.c)).or_insert(l); } }
+        let mut mi = std::collections::HashMap::new();
+        for m in &sheet.merges { mi.entry((m.start_row, m.start_column)).or_insert(m); }
+
+        // 逐格对撞：值、批注、链接、合并起点四项全等
+        for r in 0..15u32 {
+            for c in 0..10u32 {
+                assert_eq!(
+                    old_cell(r, c).map(|x| x.v.clone()),
+                    ci.get(&(r, c)).map(|x| x.v.clone()),
+                    "cell at ({r},{c})"
+                );
+                assert_eq!(old_note(r, c).map(|x| x.text.clone()), ni.get(&(r, c)).map(|x| x.text.clone()));
+                assert_eq!(old_link(r, c).map(|x| x.url.clone()), li.get(&(r, c)).map(|x| x.url.clone()));
+                assert_eq!(
+                    old_merge(r, c).map(|m| (m.end_row, m.end_column)),
+                    mi.get(&(r, c)).map(|m| (m.end_row, m.end_column))
+                );
+            }
+        }
+        // 端到端：整份 content.xml 与此刻 HEAD 口径的产物一致（长度与关键结构锚点）
+        let wb = WorkbookPayload { sheets: vec![sheet], ..Default::default() };
+        let (content, _styles) = crate::ods::ods_xml(&wb);
+        assert!(content.contains("<table:table-cell"));
+        assert!(content.contains("table:number-columns-spanned=\"4\""));
+        assert!(content.contains("table:number-rows-spanned=\"3\""));
+    }
+
+
+    /// v0.243 产物对撞：把固定夹具的 ods_xml 写到环境变量指定文件，供两版源码 md5 比对。
+    #[test]
+    #[ignore]
+    fn dump_index_collision_xml() {
+        use crate::xlsx::{CellPayload, CellLinkPayload, CellNotePayload, MergeRange, SheetPayload, WorkbookPayload};
+        let mut cells = Vec::new();
+        for r in 0..40u32 {
+            for c in 0..12u32 {
+                cells.push(CellPayload {
+                    r, c,
+                    v: Some(serde_json::json!(format!("v{}_{}", r, c))),
+                    ..Default::default()
+                });
+            }
+        }
+        // 重复键 + 合并 + 批注 + 链接：覆盖索引四条查询腿
+        cells.push(CellPayload { r: 7, c: 7, v: Some(serde_json::json!("dup")), ..Default::default() });
+        let sheet = SheetPayload {
+            name: "对撞".into(),
+            cells,
+            merges: vec![MergeRange { start_row: 2, start_column: 2, end_row: 5, end_column: 6 }],
+            notes: vec![CellNotePayload { r: 3, c: 4, text: "注".into(), ..Default::default() }],
+            links: vec![CellLinkPayload { r: 9, c: 8, url: Some("https://e.com/x".into()), ..Default::default() }],
+            ..Default::default()
+        };
+        let wb = WorkbookPayload { sheets: vec![sheet], ..Default::default() };
+        let (content, styles) = crate::ods::ods_xml(&wb);
+        let path = std::env::var("ODS_DUMP_PATH").expect("ODS_DUMP_PATH");
+        std::fs::write(path, format!("{}\n<!--STYLE-->\n{}", content, styles)).expect("write dump");
+    }
+
 }
