@@ -4810,6 +4810,37 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.243（性能：ODS 写手网格索引，大表 127s → 0.65s）
+
+这一轮从「还没量过的大文件场景」立项。Explore 盘点出唯一没有 bench 覆盖的链：Rust
+写手 `render_sheet` 对每个 (行,列) 线性扫 cells/notes/links/merges 四个数组，
+复杂度 O(行×列×(格数+批注+链接+合并))。先用 `bench_ods_render_scale` 实测坐实：
+
+| 规模 | 优化前 | 优化后 | 加速 |
+|---|---|---|---|
+| 50×20（1,000 格） | 9.5ms | 3.5ms | 2.7× |
+| 200×30（6,000 格） | 174.5ms | 21.6ms | 8.1× |
+| 1000×40（40,000 格） | 15,942ms | 238.7ms | 66.8× |
+| 5000×20（100,000 格） | 126,820ms | 539.9ms | 234.9× |
+
+总耗时 296s → 1.9s。格数涨 100×、耗时曾涨 13,000×，是阶数级退化，不是常数因子。
+
+**改法**：cell/note/link/merge 起点按 `(r,c)` 建一次 HashMap，行内容建 HashSet；
+判据 `note_written`/`link_written`/`cell_covered` 逐字照搬，重复键沿用旧 find 的
+「首枚胜出」口径。合并区数量远小于格数，`cell_covered` 保持原函数不冒险改。
+
+**对撞（房规㉕）**：
+- `ods_index_matches_linear_scan`：逐格比对新旧四查询结果，含重复键，全等。
+- `dump_index_collision_xml`：把 HEAD 版 crate 导出到 tmp，两版各 dump 同一夹具的
+  `ods_xml`，md5 同为 `09e8e6e9…`，**逐字节相同**。
+- `bench-ods-grid.mjs` 固化判据（7 项），规模基准同进程四档可复测。
+- ODS 往返账（14 对 100%）零改动。
+
+**边界**：数字是合成密表的 `ods_xml` 字符串生成（不含 zip 压缩、不含 UI），不冒充
+真机大文件打开耗时；稀疏大表靠既有 `gap` 跳过空行，加速比会不同。
+
+**门禁**：全面自动测试 **13/13 全绿**（v0.243 全量单测 2114s）。
+
 ## v0.242（全面自动测试入口）
 
 把散落的门禁串成一键全跑：`node scripts/check-all.mjs`（`--skip-slow` 快检，跳过全量单测）。
