@@ -4810,6 +4810,32 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.248（xlsx styles 缺口：charset/scheme 四链接线）
+
+按真件报告的立项建议，攻 `styles.xml` 的最大真缺口。先按四处取证法逐族查，
+发现 `charset`/`scheme` 两族（源里各 20 对）是**整条链缺**，不是单点：
+
+| 处 | 取证前 | 取证后 |
+|---|---|---|
+| 读手 | `xlsx_style.rs` 不抽这两枚 | `("fonts","charset"/"scheme")` 两个 Empty 事件 + FontInfo 字段 |
+| 模型 | Rust `CellStyle` / TS `CellStyle` 都没字段 | 两侧同步加 `charset`/`scheme`，`has_any` 纳入 |
+| 包槽 | ✅ `set_font_charset(u8)` / `set_font_scheme(FontScheme)` 早有 | 不改 |
+| 写手 | 没接 | `Format` 构造处按 minor/major 映射 Body/Headings 接上 |
+
+**真件验证**（R09 逐件 dump → census，六份都跑）：
+- 保留数 33→34（R09），六份合计 204→210（33.2%→33.9%）；掉了合计 35→30。
+- `charset|val` / `scheme|val` 从「掉了」变「值变」，写出值 134 / minor 都在——
+  cellXf 全指 fontId=0，被引用字体的两枚确实写回。
+- 源里 `charset=0`（ANSI 缺省）在未被 cellXf 引用的孤儿字体上，写手只重建引用样式，
+  **不追**——族级账本分子是去重值集合，所以停在「值变」是口径限制，不是没修好（房规⑳）。
+- 主账本 `docs/sheet-roundtrip.*` md5 零改动；族表口径文案同步更新（不再谎称"未接线"）。
+
+**守卫**：`test-xlsx-charset-scheme.mjs` 17 项（四处取证、闭环测试在库、真件数字）；
+Rust 侧两枚闭环测试 `charset_scheme_read` / `charset_scheme_write` 均过。
+
+**其余族仍是架构限制**（真件报告定性）：theme/tint 是 crate 离散 shade 对 Excel 任意浮点、
+tableStyle 无公共写 API、x14 扩展无承载位——不硬补。
+
 ## v0.247（宏录制器支持格式操作）
 
 v0.235 的录制器只认纯文本 ReplaceStep，加粗/颜色等格式操作被跳过并报数——
