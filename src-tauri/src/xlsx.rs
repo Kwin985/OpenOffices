@@ -1,5 +1,5 @@
 use calamine::{open_workbook_auto, Data, Reader};
-use rust_xlsxwriter::{Color, Format, Workbook};
+use rust_xlsxwriter::{Color, FontScheme, Format, Workbook};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -91,6 +91,12 @@ pub struct CellStyle {
     /// 数字格式模式串（如 #,##0.00、0.00%、@）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nf: Option<String>,
+    /// 字体字符集（如 134=GB2312）与字体方案（minor/major）。v0.248 接线：
+    /// crate 早有 set_font_charset/set_font_scheme，此前读手/模型/写手三处都没接。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charset: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
 }
 
 impl CellStyle {
@@ -108,6 +114,8 @@ impl CellStyle {
             || self.vo.is_some()
             || self.wb
             || self.nf.is_some()
+            || self.charset.is_some()
+            || self.scheme.is_some()
     }
 }
 
@@ -1073,6 +1081,17 @@ fn format_for(s: Option<&CellStyle>, default: Option<&DefaultFont>) -> Format {
         f = f.set_font_size(size);
     }
     if let Some(st) = st {
+        // v0.248：字符集与字体方案。crate 早有这两个 API，此前读手/模型都没接。
+        if let Some(cs) = st.charset {
+            f = f.set_font_charset(cs);
+        }
+        if let Some(scheme) = st.scheme.as_deref() {
+            f = f.set_font_scheme(match scheme {
+                "major" => FontScheme::Headings,
+                "minor" => FontScheme::Body,
+                _ => FontScheme::None,
+            });
+        }
         // v0.215：主题色优先。Excel theme+tint 是离散档，反推成 crate 的
         // Color::Theme(color, shade) 写回（tint 常量与源是同一个 double）。
         if let Some((c, sh)) = st.cl_theme {
@@ -3481,6 +3500,38 @@ mod tests {
                 "缺省行高被盖成了每一行的显式行高：{r}"
             );
         }
+    }
+
+    /// v0.248：写手把 charset/scheme 交到 crate 的槽（读手侧测试在 xlsx_style.rs）。
+    #[test]
+    fn charset_scheme_write() {
+        use std::io::Read;
+        let path = std::env::temp_dir().join("oo-charset-scheme.xlsx");
+        let p = path.to_string_lossy().to_string();
+        let wb = WorkbookPayload {
+            sheets: vec![SheetPayload {
+                name: "S".into(),
+                cells: vec![CellPayload {
+                    r: 0, c: 0,
+                    v: Some(serde_json::json!("x")),
+                    s: Some(CellStyle {
+                        charset: Some(134),
+                        scheme: Some("minor".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        write_xlsx_sync(p.clone(), wb).expect("写 xlsx");
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&p).expect("打开")).expect("解包");
+        let mut xml = String::new();
+        zip.by_name("xl/styles.xml").expect("styles").read_to_string(&mut xml).expect("读");
+        assert!(xml.contains(r#"<charset val="134"/>"#), "写出应有 charset：{xml}");
+        assert!(xml.contains(r#"<scheme val="minor"/>"#), "写出应有 scheme：{xml}");
+        let _ = std::fs::remove_file(&p);
     }
 
     /// v0.215：主题色（Excel theme+tint）往返。

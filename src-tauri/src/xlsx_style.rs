@@ -56,6 +56,9 @@ struct FontInfo {
     cl: Option<String>,
     /// 字体主题色 (theme, shade)，读自 <color theme tint>。v0.215。
     cl_theme: Option<(u8, u8)>,
+    /// 字体字符集与方案。v0.248：crate 早有对应写 API，此前读手没抽。
+    charset: Option<u8>,
+    scheme: Option<String>,
 }
 
 /// 把 Excel 的 <color theme="c" tint="t"/> 反推成 rust_xlsxwriter 的
@@ -350,6 +353,8 @@ fn parse_styles(xml: &str) -> StyleBook {
                     ("fonts", "i") => cur_font.it = bool_attr(e),
                     ("fonts", "name") => cur_font.ff = attr_str(e, "val"),
                     ("fonts", "sz") => cur_font.fs = attr_str(e, "val").and_then(|v| v.parse().ok()),
+                    ("fonts", "charset") => cur_font.charset = attr_str(e, "val").and_then(|v| v.parse().ok()),
+                    ("fonts", "scheme") => cur_font.scheme = attr_str(e, "val"),
                     ("fonts", "color") if cur_font.cl.is_none() && cur_font.cl_theme.is_none() => {
                         // v0.215：theme 优先，否则退回 rgb
                         let mut matched = false;
@@ -719,6 +724,8 @@ fn style_for(xf: usize, book: &StyleBook) -> Option<CellStyle> {
         fs: f.fs.filter(|v| *v > 0.0 && (*v - 11.0).abs() > f64::EPSILON),
         cl: f.cl,
         cl_theme: f.cl_theme,
+        charset: f.charset,
+        scheme: f.scheme,
         bg,
         bg_theme,
         bd,
@@ -939,6 +946,23 @@ fn default_font_of(book: &StyleBook) -> Option<DefaultFont> {
 
 #[cfg(test)]
 mod tests {
+    /// v0.248：读手抽 charset/scheme（真件 R09 fontId=0 带 charset=134/scheme=minor）。
+    #[test]
+    fn charset_scheme_read() {
+        let styles = r#"<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="1"><font><sz val="11"/><name val="宋体"/><charset val="134"/><scheme val="minor"/></font></fonts>
+<fills count="1"><fill><patternFill patternType="none"/></fill></fills>
+<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
+</styleSheet>"#;
+        let book = parse_styles(styles);
+        let st = style_for(0, &book).expect("fontId=0 应有样式");
+        assert_eq!(st.charset, Some(134), "读手应抽 charset：{st:?}");
+        assert_eq!(st.scheme.as_deref(), Some("minor"), "读手应抽 scheme：{st:?}");
+    }
+
     use super::*;
 
     #[test]

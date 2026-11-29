@@ -32,6 +32,9 @@ export interface CellStyle {
   wb?: boolean
   /** 数字格式模式串，如 #,##0.00 / 0.00% / @ */
   nf?: string
+  /** 字体字符集（134=GB2312）与字体方案（minor/major），v0.248 读写闭环 */
+  charset?: number
+  scheme?: string
   /** 字体族名（默认 Calibri/等线 不写入） */
   ff?: string
 }
