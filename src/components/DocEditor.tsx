@@ -1212,7 +1212,8 @@ function DocEditor({ tab }: Props) {
     if (macroRecording) editor?.off('transaction', macroRecordHandler)
   }, [macroRecording, editor])
 
-  // 录制器：录纯文本区间编辑（api.replaceRange）。格式/结构操作跳过并如实计数。
+  // 录制器：录文本区间编辑（api.replaceRange）与格式 mark（api.addMark/removeMark）。
+  // 块级结构操作跳过并如实计数。
   const macroRecordHandler = ({ transaction }: { transaction: import('@tiptap/pm/state').Transaction }) => {
     const got = stepsFromTransaction(transaction)
     macroSteps.current.push(...got)
@@ -1224,7 +1225,7 @@ function DocEditor({ tab }: Props) {
     macroSkipped.current = 0
     editor.on('transaction', macroRecordHandler)
     setMacroRecording(true)
-    setStatus('宏录制中：现在开始编辑正文（只录纯文本增删改），完成后点「停止录制」')
+    setStatus('宏录制中：现在开始编辑正文（录文本增删改与加粗/颜色），完成后点「停止录制」')
   }
   const macroStopRecord = () => {
     if (!editor) return
@@ -2443,7 +2444,7 @@ function DocEditor({ tab }: Props) {
           <span className="tb-label">宏</span>
           <button className={`tb-btn${macroRecording ? ' tb-active' : ''}`}
             onClick={() => macroRecording ? macroStopRecord() : macroStartRecord()}
-            title="宏录制器：录下你对正文的纯文本增删改，生成可重放的 JS 宏代码；格式与结构操作会跳过并报数">
+            title="宏录制器：录下正文的文本增删改与加粗/颜色等格式操作，生成可重放的 JS 宏代码；块级结构操作会跳过并报数">
             {macroRecording ? '■ 停止录制' : '● 开始录制'}
           </button>
           <select

@@ -48,6 +48,9 @@ export interface MacroApi {
    * 不是这一层的。
    */
   replaceRange(from: number, to: number, text: string): boolean
+  /** 给 PM 位置区间加/去一种格式（bold/italic/textStyle 等），返回是否成功（v0.247） */
+  addMark(from: number, to: number, mark: string, attrs?: Record<string, unknown>): boolean
+  removeMark(from: number, to: number, mark: string): boolean
   /** 计数：字符数 / 词数（中西混排按"连续非空白"算）/ 段数 */
   stats(): { chars: number; words: number; paragraphs: number }
   /** 往宏的输出面板写一行 */
@@ -281,6 +284,18 @@ export function apiOf(editor: Editor, out: string[], setStatus: (s: string) => v
       if (ok) st.changed = true
       return ok
     },
+    addMark: (from, to, mark, attrs) => {
+      if (!editor.schema.marks[mark] || from >= to) return false
+      const ok = editor.chain().focus().setTextSelection({ from, to }).setMark(mark, attrs).run()
+      if (ok) st.changed = true
+      return ok
+    },
+    removeMark: (from, to, mark) => {
+      if (!editor.schema.marks[mark] || from >= to) return false
+      const ok = editor.chain().focus().setTextSelection({ from, to }).unsetMark(mark).run()
+      if (ok) st.changed = true
+      return ok
+    },
     stats: () => {
       const t = editor.getText()
       const words = (t.match(/[^\s]+/g) ?? []).length
@@ -331,19 +346,25 @@ export function runMacro(code: string, editor: Editor, setStatus: (s: string) =>
 // 用户能在宏面板里看、改、存、重放，而不是一个黑盒回放器。
 //
 // 只录纯文本区间编辑（api.replaceRange），这是 MacroApi 能精确重放的最小集；
-// 格式/结构操作（加粗、表格、图片…）录不下来，如实报数，不假装录了。
+// 块级结构操作（表格、图片、分页…）录不下来，如实报数，不假装录了；格式 mark 自 v0.247 起可录。
 
-import { ReplaceStep } from '@tiptap/pm/transform'
+import { ReplaceStep, AddMarkStep, RemoveMarkStep } from '@tiptap/pm/transform'
 import type { Transaction } from '@tiptap/pm/state'
 
 /** JS 字符串字面量：用 JSON.stringify 保证引号/换行/Unicode 都安全 */
-const jsStr = (s: string) => JSON.stringify(s)
+const jsStr = (s: unknown) => JSON.stringify(s)
 
 export interface RecordedStep {
-  /** 事务内的 from/to（PM 位置）与插入的纯文本 */
+  /** 事务内的 from/to（PM 位置） */
   from: number
   to: number
-  text: string
+  /** v0.247：'text' 是纯文本替换（默认），'mark' 是加/去格式 */
+  kind?: 'text' | 'mark'
+  /** 文本步骤：插入的纯文本 */
+  text?: string
+  /** 格式步骤：mark 名与可选 attrs，以及加还是去 */
+  mark?: { type: string; attrs?: Record<string, unknown> }
+  op?: 'add' | 'remove'
   /** step 的序号，供坐标映射到最终文档 */
   stepIndex: number
 }
@@ -357,7 +378,21 @@ export function stepsFromTransaction(tr: Transaction): RecordedStep[] {
   if (!tr.docChanged) return []
   const out: RecordedStep[] = []
   tr.steps.forEach((step, i) => {
+    // v0.247：格式操作（加粗/颜色等 mark）也可录制——MacroApi 新增 addMark/removeMark
+    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) {
+      const from = tr.mapping.slice(i + 1).map(step.from, -1)
+      const to = tr.mapping.slice(i + 1).map(step.to, -1)
+      const mark = step.mark
+      out.push({
+        from, to, kind: 'mark',
+        op: step instanceof AddMarkStep ? 'add' : 'remove',
+        mark: { type: mark.type.name, ...(Object.keys(mark.attrs).length ? { attrs: mark.attrs } : {}) },
+        stepIndex: i,
+      })
+      return
+    }
     if (!(step instanceof ReplaceStep)) return
+
     if (step.slice.openStart || step.slice.openEnd) return
     let text = ''
     let plain = true
@@ -383,13 +418,19 @@ export function recordedStepsToCode(steps: RecordedStep[]): string {
     '// api.replaceRange 保留区间外的格式；区间内按纯文本重写',
   ]
   for (const s of steps) {
-    lines.push(`api.replaceRange(${s.from}, ${s.to}, ${jsStr(s.text)});`)
+    if (s.kind === 'mark' && s.mark) {
+      const args = `${s.from}, ${s.to}, ${jsStr(s.mark.type)}${s.mark.attrs ? `, ${jsStr(s.mark.attrs)}` : ''}`
+      lines.push(`api.${s.op === 'remove' ? 'removeMark' : 'addMark'}(${args});`)
+      continue
+    }
+    lines.push(`api.replaceRange(${s.from}, ${s.to}, ${jsStr(s.text ?? '')});`)
+
   }
-  if (!steps.length) lines.push('// 本次录制没有可重放的纯文本编辑')
+  if (!steps.length) lines.push('// 本次录制没有可重放的文本或格式编辑')
   return lines.join('\n') + '\n'
 }
 
 /** 汇总录制统计，供 UI 如实展示「录了几步 / 跳了几步」 */
 export function recordSummary(steps: RecordedStep[], skipped: number): string {
-  return `已录 ${steps.length} 步${skipped ? `，跳过 ${skipped} 步格式/结构操作（宏录制暂不支持）` : ''}`
+  return `已录 ${steps.length} 步${skipped ? `，跳过 ${skipped} 步块级结构操作（宏录制暂不支持）` : ''}`
 }

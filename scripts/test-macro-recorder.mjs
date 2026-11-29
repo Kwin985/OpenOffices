@@ -17,7 +17,7 @@ const code = recordedStepsToCode([
 ])
 check('生成 replaceRange 调用', code.includes('api.replaceRange(1, 3, "a\\"b\\nc");'), code)
 check('代码有注释说明坐标风险', code.includes('坐标来自录制时的文档') && code.includes('区间外的格式'), code)
-check('空步骤不造假调用', recordedStepsToCode([]).includes('没有可重放的纯文本编辑'))
+check('空步骤不造假调用', recordedStepsToCode([]).includes('没有可重放的文本或格式编辑'))
 check('统计如实报跳过', recordSummary([{ from: 1, to: 2, text: 'x', stepIndex: 0 }], 2).includes('跳过 2 步'))
 
 // 真 ProseMirror 文档：直接造 Transaction（不实例化 TipTap Editor，Node 里没 DOM）
