@@ -35,8 +35,8 @@ import {
   filterDocComments,
   openDocxZip,
 } from '../lib/docx'
-import { addCommentMark, findCommentAnchor, removeCommentMark } from '../lib/comment-extension'
-import { acceptRevisions, deleteAsRevision, rejectRevisions, revModeOnState, toggleRevMode } from '../lib/revision-extension'
+import { addCommentMark, findCommentAnchor, removeCommentMark, usedCommentCids } from '../lib/comment-extension'
+import { acceptRevisions, deleteAsRevision, rejectRevisions, revisionCount, revModeOnState, toggleRevMode } from '../lib/revision-extension'
 import {
   NOTE_LABEL,
   locateNote,
@@ -1433,7 +1433,17 @@ function DocEditor({ tab }: Props) {
   // 作者下拉按显示口径去重（没写 author 的显示「我」），筛选与卡片同名
   const cmAuthors = Array.from(new Set(comments.map((c) => c.author || '我')))
   const shownComments = filterDocComments(comments, { openOnly: cmOnlyOpen, author: cmAuthor })
-  const nextCid = () => comments.reduce((m, c) => Math.max(m, c.id), 0) + 1
+  // 待裁决修订数（v0.249）：revisionCount 此前只有声明没有调用，用户不知道还有几处没定稿。
+  // 既有 tick 在 update/selectionUpdate 上重渲染，这里直接算即可随编辑刷新。
+  const pendingRevs = editor ? revisionCount(editor) : 0
+
+  const nextCid = () => {
+    const used = new Set(comments.map((c) => c.id))
+    if (editor) for (const id of usedCommentCids(editor)) used.add(id)
+    let id = 1
+    while (used.has(id)) id++
+    return id
+  }
 
   const startComment = () => {
     if (!editor) return
@@ -2121,8 +2131,8 @@ function DocEditor({ tab }: Props) {
         {btn('文档属性', () => setPropsOpen((v) => !v), propsOpen || !!meta.docProps, '标题 / 主题 / 作者 / 关键词 / 备注：写入 docProps/core.xml，随 docx 与 .odoc 往返')}
         {btn('批注', () => setCmOpen((v) => !v), cmOpen || comments.length > 0, '批注侧栏：选中文字后可添加批注，导出为 docx 原生批注')}
         {btn('新建批注', startComment, !!draft, '选中正文文字后点击，为其添加一条批注')}
-        {btn('接受修订', () => runRevision('accept'), false, '接受修订（docx 修订/批注模式读入的 w:ins/w:del）：有选区只裁决选区内的，否则全文；插入文字转正、删除文字移除')}
-        {btn('拒绝修订', () => runRevision('reject'), false, '拒绝修订：有选区只裁决选区内的，否则全文；插入文字移除、删除文字恢复')}
+        {btn(`接受修订${pendingRevs ? ` (${pendingRevs})` : ''}`, () => runRevision('accept'), false, '接受修订（docx 修订/批注模式读入的 w:ins/w:del）：有选区只裁决选区内的，否则全文；插入文字转正、删除文字移除')}
+        {btn(`拒绝修订${pendingRevs ? ` (${pendingRevs})` : ''}`, () => runRevision('reject'), false, '拒绝修订：有选区只裁决选区内的，否则全文；插入文字移除、删除文字恢复')}
         {btn('修订模式', () => {
           if (!editor) return
           setRevOn(toggleRevMode(editor))
