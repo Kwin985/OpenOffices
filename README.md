@@ -4810,6 +4810,26 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.245（主控文档结构化展开：子文档格式全保留）
+
+接着 v0.244 邮件合并的结构化升级，把同类短板补到主控文档：v0.237 的展开走纯文本段落
+重建，子文档的粗体/标题/表格/图片全丢（v0.240 只修了段落边界，仍是纯文本）。
+
+- **.odoc 子文档**：`docContentFromOdoc` 直接取 content 树，格式原样带走；坏件/非 odoc 返回 null。
+- **.docx 子文档**：走保真读手 `docxToHtmlFidelity` → `htmlToDocNodes`（复用 doc-feed 的
+  DOMParser.fromSchema + parseSlice 路径，与打开 docx 同一套 schema），失败退回 mammoth。
+- **合并**：`mergeMasterDocs` 按清单序拼 content 数组，份间一枚空段，入参不改；
+  读取失败的份标成一段说明文字插在原位，不静默跳过。
+- **守卫**：`test-master-structured.mjs` 22 项（.odoc 坏件容错、格式/marks/attrs 保留、
+  HTML→PM 的 heading/粗体/斜体/表格、两端到端合并、UI 接线）。
+  v0.240 的旧守卫同步把「用 htmlToParagraphs」断言改为「用 htmlToDocNodes」，
+  并注明是更强口径取代——旧守卫仍 23 项全过。
+
+**边界**：跨子文档的样式名冲突由当前 schema 自行归一（不重建样式表）；不写回子文档的
+口径不变（v0.237 起）；仍不做全文级样式合并。
+
+**门禁**：全面自动测试 **13/13 全绿**（v0.245 全量单测 1701s）。
+
 ## v0.244（邮件合并结构化升级 + 性能候选证伪）
 
 **功能完善**：v0.236 的邮件合并第一版用 `editor.getText()` 纯文本重建结果，
