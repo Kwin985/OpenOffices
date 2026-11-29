@@ -69,13 +69,18 @@ let ledgerBefore = snapshot()
 for (const c of checks) {
   const t0 = Date.now()
   process.stdout.write(`▶ ${c.name} … `)
+  // shell:true 下长进程（全量单测 25–40 分钟）偶发句柄不释放、spawnSync 永不返回（v0.247 实测卡 51 分钟）。
+  // 给超时 + 心跳：超时按失败记，不让整轮门禁无声挂死。
+  const timer = setInterval(() => process.stdout.write('·'), 30_000)
   const r = spawnSync(c.cmd, c.args, {
     cwd: c.cwd || root,
     encoding: 'utf8',
     maxBuffer: 128 * 1024 * 1024,
+    timeout: c.slow ? 90 * 60 * 1000 : 30 * 60 * 1000,
     env: { ...process.env, ...(c.env || {}) },
     shell: true, // pnpm / npx / cargo 在 Git Bash 下是脚本，Node 直接 spawn 会 ENOENT
   })
+  clearInterval(timer)
   const secs = ((Date.now() - t0) / 1000).toFixed(1)
   const out = (r.stdout || '') + (r.stderr || '')
   const logName = `${logDir}/${c.name.replace(/[^\w\u4e00-\u9fa5]+/g, '-')}.log`
