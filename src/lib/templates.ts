@@ -314,6 +314,20 @@ export function paragraphsFromOdoc(json: string): string {
 }
 
 /**
+ * 文档比较的「从文件载入」（v0.246）：把读手产物归一成纯文本，填进比较面板。
+ * 分派按扩展名，读文件本身由调用方做（纯函数不碰 IO）：
+ *   .odoc → paragraphsFromOdoc；.docx/.odt → htmlToParagraphs；其余 → 原样。
+ * 不识别的扩展名也原样返回（用户可能贴 .md/.txt），不假装报错。
+ */
+export function compareTextFromSource(raw: string, path: string): string {
+  const p = path.toLowerCase()
+  if (p.endsWith('.odoc')) return paragraphsFromOdoc(raw)
+  if (p.endsWith('.docx') || p.endsWith('.odt')) return htmlToParagraphs(raw)
+  return raw
+}
+
+
+/**
  * 从 .odoc JSON 取结构化 content（v0.245）：与 paragraphsFromOdoc 的纯文本口径并列。
  * 坏件、非 odoc、content 不是 doc 节点都返回 null，让调用方如实报错跳过。
  */

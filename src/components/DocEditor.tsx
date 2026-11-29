@@ -86,7 +86,7 @@ import { previewUi, estimatePages, pageScrollTop, pageOfScrollTop, clampPage } f
 import { rulerTicks, rulerVerticalTicks, rulerIndentMarks, rulerIndentFromDrag, type RulerHandle } from '../lib/ruler'
 import { caretColumn, tableTargetPx } from '../lib/table-width'
 import { frPluginKey, activeIndexOf } from '../lib/find-replace'
-import { docTemplate, parseMergeSource, mergeFieldsOf, addSubDoc, removeSubDoc, moveSubDoc, mergeFieldSnippet, mergeDocJson, mergeFieldsOfDoc, docContentFromOdoc, mergeMasterDocs } from '../lib/templates'
+import { docTemplate, parseMergeSource, mergeFieldsOf, addSubDoc, removeSubDoc, moveSubDoc, mergeFieldSnippet, mergeDocJson, mergeFieldsOfDoc, docContentFromOdoc, mergeMasterDocs, compareTextFromSource } from '../lib/templates'
 import { isRtlParagraph, withRtlPpr, PPR_ATTR } from '../lib/cell-style'
 import { htmlToDocNodes } from '../lib/doc-feed'
 import { odtToHtml, prosemirrorToOdtBytes } from '../lib/odt'
@@ -1678,6 +1678,38 @@ function DocEditor({ tab }: Props) {
     if (!r.changed) setStatus('两份文本没有差异')
   }
 
+  // 从文件载入比较文本（v0.246）：真实场景是「我有原稿和改稿两份文件」，不该让用户手工粘贴。
+  const compareLoad = async (slot: 'old' | 'new') => {
+    const paths = await pickSubDocs('compare')
+    if (!paths.length) return
+    const p = paths[0]
+    try {
+      const lower = p.toLowerCase()
+      let raw: string
+      if (lower.endsWith('.docx')) {
+        const { docxToHtml } = await import('../lib/docx')
+        raw = await docxToHtml(await readBytes(p))
+      } else if (lower.endsWith('.odt')) {
+        const { odtToHtml } = await import('../lib/odt')
+        raw = (await odtToHtml(await readBytes(p))).html
+      } else {
+        raw = await readText(p)
+      }
+      const text = compareTextFromSource(raw, p)
+      if (!text.trim()) {
+        setStatus(`${baseName(p)} 没读到正文`)
+        return
+      }
+      if (slot === 'old') setCompareOld(text)
+      else setCompareNew(text)
+      setCompareHtml('')
+      setStatus(`已载入 ${baseName(p)} 作为${slot === 'old' ? '原文' : '改后文本'}`)
+      setTimeout(() => setStatus(''), 1800)
+    } catch (e) {
+      setStatus(`载入 ${baseName(p)} 失败：${e instanceof Error ? e.message.slice(0, 80) : String(e)}`)
+    }
+  }
+
   const applyCompare = () => {
     if (!compareHtml || !editor) return
     // v0.240 守卫：比较只基于纯文本，整篇替换会把表格/图片/公式等结构抹掉。
@@ -3113,9 +3145,11 @@ function DocEditor({ tab }: Props) {
           <textarea className="tb-input" style={{ width: 240, minHeight: 72, resize: 'vertical' }}
             placeholder="原文（留空表示全文新增）" value={compareOld}
             onChange={(e) => setCompareOld(e.target.value)} />
+          <button className="tb-btn" onClick={() => void compareLoad('old')} title="从 .odoc/.docx/.odt/.txt 文件载入原文">载入原文…</button>
           <textarea className="tb-input" style={{ width: 240, minHeight: 72, resize: 'vertical' }}
             placeholder="改后文本（留空表示全文删除）" value={compareNew}
             onChange={(e) => setCompareNew(e.target.value)} />
+          <button className="tb-btn" onClick={() => void compareLoad('new')} title="从 .odoc/.docx/.odt/.txt 文件载入改后文本">载入改稿…</button>
           <button className="tb-btn" onClick={previewCompare}>预览差异</button>
           <button className="tb-btn" onClick={applyCompare} disabled={!compareHtml || !editor} title="整篇替换为带修订的版本，可继续逐条接受/拒绝">
             应用为修订 {compareChanged > 0 && `(${compareChanged} 处)`}

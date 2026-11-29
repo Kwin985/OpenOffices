@@ -441,10 +441,11 @@ export async function pickPdfFiles(multiple: boolean): Promise<string[]> {
 }
 
 /** 选子文档（主控文档入口），multiple 时为多选路径列表 */
-export async function pickSubDocs(): Promise<string[]> {
+export async function pickSubDocs(kind: 'sub' | 'compare' = 'sub'): Promise<string[]> {
+  const exts = kind === 'sub' ? ['odoc', 'docx'] : ['odoc', 'docx', 'odt', 'txt', 'md']
   const selected = await open({
-    multiple: true,
-    filters: [{ name: '文档', extensions: ['odoc', 'docx'] }],
+    multiple: kind === 'sub',
+    filters: [{ name: '文档', extensions: exts }],
   })
   if (Array.isArray(selected)) return selected
   return selected ? [selected] : []
