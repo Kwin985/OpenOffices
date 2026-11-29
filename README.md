@@ -4810,6 +4810,29 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.247（宏录制器支持格式操作）
+
+v0.235 的录制器只认纯文本 ReplaceStep，加粗/颜色等格式操作被跳过并报数——
+表格侧内置宏有「给首行上底色」，Writer 侧却录不了格式，口径不一致。
+
+- **识别**：`stepsFromTransaction` 在 ReplaceStep 守卫**之前**识别 AddMarkStep /
+  RemoveMarkStep（放错位置会被守卫提前 return，守卫抓出来了），坐标同款 `tr.mapping.slice(i+1)` 映射。
+- **录制步骤**：`RecordedStep` 加可选 `kind`/`mark`/`op`（默认仍是 text，旧宏/旧守卫兼容）；
+  带 attrs 的 mark（如 textStyle 颜色）原样保留——schema 会把缺省 attrs 补全，重放才准。
+- **回放 API**：`MacroApi` 加 `addMark(from,to,mark,attrs)` / `removeMark(from,to,mark)`，
+  用 TipTap 的 `setTextSelection + setMark/unsetMark`（不是 PM 的 addMark/removeMark 命令名）；
+  生成的宏代码是 `api.addMark(...)` / `api.removeMark(...)`。
+- **边界**：块级结构（表格/图片/分页）仍跳过并如实报数；总结文案从「格式/结构」改为「块级结构」。
+- **守卫**：`test-macro-format.mjs` 15 项（mark step 识别、attrs 保留、代码生成、多 step 坐标映射、
+  块级回归、API 接线）；旧 `test-macro-recorder.mjs` 15 项同步更新空步骤文案后仍全过。
+
+**附带修**：`check-all.mjs` 的 `spawnSync` 在 shell:true 下跑长进程（全量单测 25–40 分钟）
+偶发句柄不释放、主进程无声挂死（本轮实测卡 51 分钟、无任何子进程）。加了 30s 心跳点与
+分项超时（慢项 90 分钟、其余 30 分钟），超时按失败记，不让整轮门禁静默卡住。
+
+**门禁**：干净树 + 五本账 + Rust 全绿；全量单测 **106 份 106 通过 / 0 失败**（2475s）。
+
+
 ## v0.246（文档比较：从文件载入原文/改稿）
 
 v0.234 的文档比较面板只接受手工粘贴两段文本，但真实场景是「我有原稿和改稿两份文件」——
