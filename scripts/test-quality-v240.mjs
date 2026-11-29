@@ -25,7 +25,7 @@ check('空字段返回空串', mergeFieldSnippet([]) === '')
 
 // ③ 源码断言：接线与结构守卫
 const ui = fs.readFileSync(new URL('../src/components/DocEditor.tsx', import.meta.url), 'utf8')
-check('主控展开用 htmlToParagraphs', ui.includes('parts.push(htmlToParagraphs(html))'))
+check('主控展开段落边界保住（v0.245 起走结构化 HTML→PM，比纯文本更强）', ui.includes('htmlToDocNodes(html, editor.schema, document)'))
 check('不再用旧 replace 挤标签', !ui.includes("replace(/<[^>]+>/g, ' ')"))
 check('占位符一次插入', ui.includes('insertContent(mergeFieldSnippet(src.fields))') && !ui.includes('forEach(mergeInsertField)'))
 check('比较有结构守卫', ui.includes('文档比较只处理纯文本，为避免丢失已拒绝应用'))

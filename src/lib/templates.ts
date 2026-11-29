@@ -313,6 +313,31 @@ export function paragraphsFromOdoc(json: string): string {
   }
 }
 
+/**
+ * 从 .odoc JSON 取结构化 content（v0.245）：与 paragraphsFromOdoc 的纯文本口径并列。
+ * 坏件、非 odoc、content 不是 doc 节点都返回 null，让调用方如实报错跳过。
+ */
+export function docContentFromOdoc(json: string): PMNode | null {
+  try {
+    const o = JSON.parse(json) as { app?: string; kind?: string; content?: PMNode }
+    if (o.app !== 'openoffices' || o.kind !== 'doc') return null
+    if (!o.content || o.content.type !== 'doc' || !Array.isArray(o.content.content)) return null
+    return o.content
+  } catch {
+    return null
+  }
+}
+
+/** 多棵 PM doc 树按清单序合并；每份之间插一枚空段（源文档自己的空段照留）。返回新树。 */
+export function mergeMasterDocs(docs: PMNode[]): PMNode {
+  const content: PMNode[] = []
+  for (const d of docs) {
+    if (content.length) content.push({ type: 'paragraph' })
+    content.push(...(d.content ?? []))
+  }
+  return { type: 'doc', content }
+}
+
 /** 多份子文档正文按清单序合并展开；每份之间空一行分隔（空份跳过，不造假空段） */
 export function expandSubDocs(parts: string[]): string {
   return parts.map((s) => s.trim()).filter(Boolean).join('\n\n')

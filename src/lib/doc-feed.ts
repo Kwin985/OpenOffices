@@ -1,4 +1,5 @@
 import type { Editor } from '@tiptap/core'
+import type { Schema } from '@tiptap/pm/model'
 import { DOMParser, Fragment, Node as PM } from '@tiptap/pm/model'
 import type { PMNode } from './docx'
 
@@ -24,6 +25,22 @@ import type { PMNode } from './docx'
  * 而 5056/5840 块起就是 188/220ms，24000/28029 块是 417/964ms。
  * 挡位以下的件今天就没有可感知的冻结，不该为它们引入"读全之前不许写"这道闸。
  */
+/**
+ * HTML → PM 顶层节点（v0.245）：主控文档展开子文档时用。
+ *
+ * 走与 runFeed 同一条 DOMParser.fromSchema + parseSlice 路径，格式（粗体/字号/
+ * 表格/图片）全按本项目的 doc-schema 落到节点上，不退化成纯文本段落。
+ * 参数化 schema 与 doc 是为了在 Node 测试里用 linkedom 的 document 跑同一段代码。
+ */
+export function htmlToDocNodes(html: string, schema: Schema, doc: Document): PMNode[] {
+  const el = doc.createElement('div')
+  el.innerHTML = html
+  const frag = DOMParser.fromSchema(schema).parseSlice(el).content
+  const out: PMNode[] = []
+  frag.forEach((n) => out.push(n.toJSON() as PMNode))
+  return out
+}
+
 export const FEED_THRESHOLD = 5000
 
 /** 首屏那一批的块数（实测 12 块的首屏 11.9~50.7ms，薄到能立刻让出画面） */

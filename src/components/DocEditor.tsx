@@ -86,8 +86,9 @@ import { previewUi, estimatePages, pageScrollTop, pageOfScrollTop, clampPage } f
 import { rulerTicks, rulerVerticalTicks, rulerIndentMarks, rulerIndentFromDrag, type RulerHandle } from '../lib/ruler'
 import { caretColumn, tableTargetPx } from '../lib/table-width'
 import { frPluginKey, activeIndexOf } from '../lib/find-replace'
-import { docTemplate, parseMergeSource, mergeFieldsOf, addSubDoc, removeSubDoc, moveSubDoc, paragraphsFromOdoc, expandSubDocs, htmlToParagraphs, mergeFieldSnippet, mergeDocJson, mergeFieldsOfDoc } from '../lib/templates'
+import { docTemplate, parseMergeSource, mergeFieldsOf, addSubDoc, removeSubDoc, moveSubDoc, mergeFieldSnippet, mergeDocJson, mergeFieldsOfDoc, docContentFromOdoc, mergeMasterDocs } from '../lib/templates'
 import { isRtlParagraph, withRtlPpr, PPR_ATTR } from '../lib/cell-style'
+import { htmlToDocNodes } from '../lib/doc-feed'
 import { odtToHtml, prosemirrorToOdtBytes } from '../lib/odt'
 import { planFeed, runFeed, type FeedSource } from '../lib/doc-feed'
 import { registerSaver, runExclusive } from '../lib/registry'
@@ -1591,34 +1592,37 @@ function DocEditor({ tab }: Props) {
   }
   const masterExpand = async () => {
     if (!editor || !subDocs.length) return
-    const parts: string[] = []
+    // v0.245：结构化展开——子文档的格式/表格/图片按本项目的 schema 带过来。
+    const parts: PMNode[] = []
+    let failed = 0
     for (const p of subDocs) {
       try {
-        if (p.toLowerCase().endsWith('.odoc')) parts.push(paragraphsFromOdoc(await readText(p)))
-        else {
-          // .docx 子文档：走读手转纯文本（只正文，域/页眉等结构不参与展开）
-          const { docxToHtml } = await import('../lib/docx')
+        if (p.toLowerCase().endsWith('.odoc')) {
+          const doc = docContentFromOdoc(await readText(p))
+          if (!doc) throw new Error('不是有效的 .odoc 正文')
+          parts.push(doc)
+        } else {
+          // .docx 子文档：走保真读手 → HTML → PM 节点，与打开 docx 同一条解析路径
+          const { docxToHtmlFidelity } = await import('../lib/docx-fidelity')
+          const { openDocxZip } = await import('../lib/docx')
           const bytes = await readBytes(p)
-          const html = await docxToHtml(bytes)
-          // HTML → 纯文本段落（v0.240 修）：</p> 换换行再剥标签，保住段落边界
-          parts.push(htmlToParagraphs(html))
+          const zipSession = await openDocxZip(bytes)
+          const r = await docxToHtmlFidelity(bytes, 0, zipSession)
+          const html = r.blocks > 0 ? r.html : await (await import('../lib/docx')).docxToHtml(bytes)
+          const nodes = htmlToDocNodes(html, editor.schema, document)
+          parts.push({ type: 'doc', content: nodes })
         }
       } catch (e) {
-        parts.push(`（读取失败：${p} — ${e instanceof Error ? e.message.slice(0, 60) : String(e)}）`)
+        failed++
+        const msg = `（读取失败：${baseName(p)} — ${e instanceof Error ? e.message.slice(0, 60) : String(e)}）`
+        parts.push({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: msg }] }] })
       }
     }
-    const merged = expandSubDocs(parts)
-    if (!merged) { setMasterInfo('子文档都没有可展开的正文'); return }
-    const json = {
-      type: 'doc',
-      content: merged.split('\n').map((line) => ({
-        type: 'paragraph',
-        ...(line ? { content: [{ type: 'text', text: line }] } : {}),
-      })),
-    }
+    const json = mergeMasterDocs(parts)
+    if (!json.content?.length) { setMasterInfo('子文档都没有可展开的正文'); return }
     editor.chain().focus().setContent(json).run()
     markDirty(tab.id, true)
-    setMasterInfo(`已按清单顺序展开 ${subDocs.length} 份子文档（原文未被改动）`)
+    setMasterInfo(`已按清单顺序展开 ${subDocs.length} 份子文档（格式已保留${failed ? `，${failed} 份读取失败已标注` : ''}；原文未被改动）`)
   }
 
   // —— 邮件合并（v0.236）——
