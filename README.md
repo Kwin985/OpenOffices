@@ -4810,6 +4810,24 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.249（死导出接线：修订待裁决计数 + 批注 cid 去重）
+
+这轮换查法：不扫差距表，改找「底层已实现、UI 够不着」的能力。Explore 盘出两枚低成本真短板：
+
+1. **修订待裁决计数**：`revisionCount(editor)` 注释写着供工具栏用，实际全仓零调用——
+   用户点「接受/拒绝修订」时不知道还有几处没定稿。现在两个按钮标题带 `(N)`，
+   复用既有 `tick`（update/selectionUpdate 触发重渲染）刷新，不新增监听器。
+2. **批注 cid 碰撞**：`usedCommentCids(editor)` 纯死；UI 的 `nextCid` 只扫 `meta.comments`
+   的 max+1，批注数组被过滤/导入异常时新 cid 会撞上正文里真实存在的 comment mark，
+   导致锚点串位。现在取两处并集、找最小未用 id（cid 是内部标识，不作为展示编号）。
+
+**守卫**：`test-dead-exports-ui.mjs` 11 项（真 PM 文档数修订、comment mark 去重、UI 接线）。
+Explore 明确指出另有一批"纯死函数"是被结构化版本取代的旧路径（`mergeAll`/`expandSubDocs`/
+`animShapes` 等），**接回去是倒退**，不动。
+
+**门禁**：快检 12/12（账本零改动）、全量单测 **108 份 108 通过 / 0 失败**（1950s）。
+
+
 ## v0.248（xlsx styles 缺口：charset/scheme 四链接线）
 
 按真件报告的立项建议，攻 `styles.xml` 的最大真缺口。先按四处取证法逐族查，
