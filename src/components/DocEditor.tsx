@@ -86,7 +86,7 @@ import { previewUi, estimatePages, pageScrollTop, pageOfScrollTop, clampPage } f
 import { rulerTicks, rulerVerticalTicks, rulerIndentMarks, rulerIndentFromDrag, type RulerHandle } from '../lib/ruler'
 import { caretColumn, tableTargetPx } from '../lib/table-width'
 import { frPluginKey, activeIndexOf } from '../lib/find-replace'
-import { docTemplate, parseMergeSource, mergeFieldsOf, mergeAll, addSubDoc, removeSubDoc, moveSubDoc, paragraphsFromOdoc, expandSubDocs, htmlToParagraphs, mergeFieldSnippet } from '../lib/templates'
+import { docTemplate, parseMergeSource, mergeFieldsOf, addSubDoc, removeSubDoc, moveSubDoc, paragraphsFromOdoc, expandSubDocs, htmlToParagraphs, mergeFieldSnippet, mergeDocJson, mergeFieldsOfDoc } from '../lib/templates'
 import { isRtlParagraph, withRtlPpr, PPR_ATTR } from '../lib/cell-style'
 import { odtToHtml, prosemirrorToOdtBytes } from '../lib/odt'
 import { planFeed, runFeed, type FeedSource } from '../lib/doc-feed'
@@ -1638,8 +1638,10 @@ function DocEditor({ tab }: Props) {
     if (!editor) return
     const src = mergeSource()
     if (!src.rows.length) return
-    const plain = editor.getText()
-    const { results, missing } = mergeAll(plain, src)
+    // v0.244：从 PM JSON 树合并，保留模板的粗体/字号/表格/图片等全部格式。
+    const doc = editor.getJSON() as Parameters<typeof mergeDocJson>[0]
+    const used = mergeFieldsOfDoc(doc)
+    const missing = used.filter((f) => !src.fields.includes(f))
     if (missing.length) {
       setStatus(`正文中这些列数据源没有：${missing.join('、')}（已保留占位符）`)
       return
@@ -1647,19 +1649,13 @@ function DocEditor({ tab }: Props) {
     const dir = await pickDirectory()
     if (!dir) return
     try {
-      // 每份都是完整 .odoc：正文按段落重建，保留模板的页面/页眉等 meta
-      for (let i = 0; i < results.length; i++) {
-        const content = {
-          type: 'doc',
-          content: results[i].split('\n').map((line) => ({
-            type: 'paragraph',
-            ...(line ? { content: [{ type: 'text', text: line }] } : {}),
-          })),
-        }
+      // 每份都是完整 .odoc：整棵 PM 树按行替换，格式与结构原样带过去
+      for (let i = 0; i < src.rows.length; i++) {
+        const content = mergeDocJson(doc, src.rows[i])
         const name = `${baseName(tab.path || '合并')}_${String(i + 1).padStart(3, '0')}.odoc`
         await writeText(`${dir.replace(/[\\/]$/, '')}/${name}`, JSON.stringify({ ...ODOC_HEADER, content, meta: metaRef.current }))
       }
-      setStatus(`已生成 ${results.length} 份文档到所选目录`)
+      setStatus(`已生成 ${src.rows.length} 份文档到所选目录（格式已保留）`)
       setTimeout(() => setStatus(''), 2400)
     } catch (e) {
       await message(failDialog(e), { title: '批量生成失败', kind: 'error' })

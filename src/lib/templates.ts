@@ -225,6 +225,40 @@ export function mergeOne(text: string, row: Record<string, string>): string {
   })
 }
 
+/**
+ * 结构化邮件合并（v0.244）：在 PM JSON 树上递归替换 «列名»，保留全部格式。
+ *
+ * 第一版的批量生成走 editor.getText() 纯文本再 split('\n') 重建段落——
+ * 模板里的粗体、字号、表格、图片、列表全部丢失。批量信函/证书场景这是硬伤。
+ * 这里只改 text 节点的 text 字段，attrs/marks/content 原样深拷贝，
+ * 所以跨节点拆开的占位符（«姓»+«名» 分属两个 mark）不在第一版范围——
+ * 插入时是一整段文本， TipTap 通常不会把 «列名» 拆开。
+ *
+ * 返回新树，绝不改入参（多份结果共享同一份模板树）。
+ */
+export function mergeDocJson(doc: PMNode, row: Record<string, string>): PMNode {
+  const replaced = doc.type === 'text' && typeof doc.text === 'string' ? mergeOne(doc.text, row) : doc.text
+  const out: PMNode = { ...doc }
+  if (replaced !== undefined) out.text = replaced
+  if (doc.attrs) out.attrs = { ...doc.attrs }
+  if (doc.marks) out.marks = doc.marks.map((m) => ({ ...m, ...(m.attrs ? { attrs: { ...m.attrs } } : {}) }))
+  if (doc.content) out.content = doc.content.map((n) => mergeDocJson(n, row))
+  return out
+}
+
+/** 从 PM 树收集用到的占位符（与 mergeFieldsOf 的纯文本口径互补） */
+export function mergeFieldsOfDoc(doc: PMNode): string[] {
+  const out: string[] = []
+  const walk = (n: PMNode) => {
+    if (n.type === 'text' && typeof n.text === 'string') {
+      for (const f of mergeFieldsOf(n.text)) if (!out.includes(f)) out.push(f)
+    }
+    n.content?.forEach(walk)
+  }
+  walk(doc)
+  return out
+}
+
 /** 批量生成：一行一份，返回文本数组与缺失字段统计 */
 export function mergeAll(
   text: string,
