@@ -4836,6 +4836,9 @@ Rust 侧两枚闭环测试 `charset_scheme_read` / `charset_scheme_write` 均过
 **其余族仍是架构限制**（真件报告定性）：theme/tint 是 crate 离散 shade 对 Excel 任意浮点、
 tableStyle 无公共写 API、x14 扩展无承载位——不硬补。
 
+**门禁**：快检 12/12（含 xlsx 往返账 dump 外部件后复位）、全量单测 **107 份 107 通过 / 0 失败**（1927s）。
+
+
 ## v0.247（宏录制器支持格式操作）
 
 v0.235 的录制器只认纯文本 ReplaceStep，加粗/颜色等格式操作被跳过并报数——
