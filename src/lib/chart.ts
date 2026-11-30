@@ -389,7 +389,16 @@ export function seriesFromGrid(
 /** 用新的系列与样式覆写 payload；锚点/尺寸保留，保证编辑后图表不挪位 */
 export function editChartPayload(
   base: ChartPayload,
-  patch: { chartType?: string; grouping?: string; title?: string; series?: ChartSeriesPayload[] },
+  patch: {
+    chartType?: string
+    grouping?: string
+    title?: string
+    series?: ChartSeriesPayload[]
+    /** v0.251：轴/样式字段，缺省不覆写，锚点与尺寸恒不动 */
+    axes?: ChartAxisPayload[]
+    radarStyle?: string
+    scatterStyle?: string
+  },
 ): ChartPayload {
   return {
     ...base,
@@ -397,5 +406,45 @@ export function editChartPayload(
     grouping: patch.grouping ?? base.grouping,
     title: patch.title ?? base.title,
     ...(patch.series && patch.series.length ? { series: patch.series } : {}),
+    ...(patch.axes ? { axes: patch.axes } : {}),
+    ...(patch.radarStyle !== undefined ? { radarStyle: patch.radarStyle } : {}),
+    ...(patch.scatterStyle !== undefined ? { scatterStyle: patch.scatterStyle } : {}),
   }
+}
+
+/**
+ * 改主值轴的常用字段（v0.251）：保留其它轴与其它字段原样。
+ * 没有值轴时按 pos='l' 新建一根（渲染侧 pickAxes 正是按 kind/pos 认）；
+ * 传空串/空值的字段表示「清空这一项」，不是「不说话」——与面板输入框一一对应。
+ */
+export function withMainValueAxis(
+  base: ChartPayload,
+  patch: { title?: string; min?: number | null; max?: number | null; logBase?: number | null; reverse?: boolean | null; hidden?: boolean | null },
+): ChartAxisPayload[] {
+  const axes = (base.axes ?? []).map((a) => ({ ...a }))
+  let idx = axes.findIndex((a) => a.kind === 'val' && (a.pos === 'l' || a.pos === undefined))
+  if (idx < 0) {
+    idx = axes.findIndex((a) => a.kind === 'val')
+  }
+  if (idx < 0) {
+    axes.push({ id: String(axes.length), kind: 'val', pos: 'l' })
+    idx = axes.length - 1
+  }
+  const a = axes[idx]
+  const set = <K extends keyof typeof patch>(k: K, v: (typeof patch)[K]) => {
+    // undefined = 这个字段没在面板里出现（不改）；null = 用户清空了，删掉这一项恢复缺省
+    if (v === undefined) return
+    if (v === null || v === '' || (typeof v === 'number' && Number.isNaN(v))) {
+      delete (a as Record<string, unknown>)[k as string]
+    } else {
+      (a as Record<string, unknown>)[k as string] = v
+    }
+  }
+  set('title', patch.title?.trim())
+  set('min', patch.min)
+  set('max', patch.max)
+  set('logBase', patch.logBase)
+  set('reverse', patch.reverse)
+  set('hidden', patch.hidden)
+  return axes
 }

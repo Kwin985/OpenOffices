@@ -28,7 +28,7 @@ import type {
   WorkbookPayload,
 } from '../lib/fs'
 import type { DefinedNamePayload } from '../lib/fs'
-import { renderChartPng, seriesFromGrid, editChartPayload } from '../lib/chart'
+import { renderChartPng, seriesFromGrid, editChartPayload, withMainValueAxis } from '../lib/chart'
 import { buildPivot, PIVOT_AGGS, type PivotAgg, type PivotResult } from '../lib/pivot'
 import { registerSaver } from '../lib/registry'
 import { saveBusyTimer, saveDoneTimer } from '../lib/save-status'
@@ -291,6 +291,11 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
   const [editType, setEditType] = useState('column')
   const [editGrouping, setEditGrouping] = useState('standard')
   const [editTitle, setEditTitle] = useState('')
+  // 主值轴草稿（v0.251）：只接最常用的标题/范围/对数底，其余轴字段保持 payload 原样
+  const [editAxisTitle, setEditAxisTitle] = useState('')
+  const [editAxisMin, setEditAxisMin] = useState('')
+  const [editAxisMax, setEditAxisMax] = useState('')
+  const [editAxisLog, setEditAxisLog] = useState('')
   // 数据透视表（v0.231）：源区/三维字段/汇总方式/预览，落表在活动单元格右下展开
   const [pivotOpen, setPivotOpen] = useState(false)
   const [pivotSource, setPivotSource] = useState('')
@@ -618,6 +623,12 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
     setEditType(item.payload.chartType)
     setEditGrouping(item.payload.grouping)
     setEditTitle(item.payload.title)
+    const main = (item.payload.axes ?? []).find((a) => a.kind === 'val' && (a.pos === 'l' || a.pos === undefined))
+      ?? (item.payload.axes ?? []).find((a) => a.kind === 'val')
+    setEditAxisTitle(main?.title ?? '')
+    setEditAxisMin(main?.min === undefined ? '' : String(main.min))
+    setEditAxisMax(main?.max === undefined ? '' : String(main.max))
+    setEditAxisLog(main?.logBase === undefined ? '' : String(main.logBase))
     setChartListOpen(false)
   }
 
@@ -627,10 +638,18 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
     const item = id ? chartsRef.current.get(id) : null
     if (!api || !id || !item) return
     try {
+      const num = (v: string) => v.trim() === '' ? null : !Number.isFinite(Number(v)) ? undefined : Number(v)
+      const axes = withMainValueAxis(item.payload, {
+        title: editAxisTitle,
+        min: num(editAxisMin),
+        max: num(editAxisMax),
+        logBase: num(editAxisLog),
+      })
       const next = editChartPayload(item.payload, {
         chartType: editType,
         grouping: editGrouping,
         title: editTitle.trim(),
+        axes,
       })
       const ws = api.getActiveWorkbook()?.getSheetByName(item.sheetName)
       const image = ws?.getImageById(id)
@@ -1486,6 +1505,13 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
               标题
               <input value={editTitle} placeholder="（可留空）" onChange={(e) => setEditTitle(e.target.value)} />
             </label>
+            <div className="chart-axis-edit">
+              <span className="chart-pop-title">主值轴</span>
+              <label>轴标题<input value={editAxisTitle} placeholder="（可留空）" onChange={(e) => setEditAxisTitle(e.target.value)} /></label>
+              <label>最小<input value={editAxisMin} placeholder="自动" onChange={(e) => setEditAxisMin(e.target.value)} /></label>
+              <label>最大<input value={editAxisMax} placeholder="自动" onChange={(e) => setEditAxisMax(e.target.value)} /></label>
+              <label>对数底<input value={editAxisLog} placeholder="线性" onChange={(e) => setEditAxisLog(e.target.value)} /></label>
+            </div>
             <div className="chart-pop-actions">
               <button className="tool-btn tool-btn-primary" onClick={() => void confirmChartEdit()}>保存</button>
               <button className="tool-btn" onClick={() => void retargetChart()} title="先在工作表上选 ≥2行×2列，再点这里">用当前选区作数据区</button>
