@@ -4810,6 +4810,23 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.252（页面设置接本节页码格式/起始页）
+
+继续接 Explore 盘出的"能读写无控件"字段：`PageSetup.pageNum`（v0.170 起读写链完整，
+`w:pgNumType/@w:fmt|@w:start` 透传，旧守卫 `test-docx-runprops.mjs` 174 项已验），
+但页面设置面板一直没控件——用户没法在应用里设"附录从 i 开始"。
+
+- **页码格式下拉**：默认（接续）/ decimal / lowerRoman / upperRoman / lowerLetter / upperLetter，
+  写回 `pageNum.fmt`；清空即 `undefined`，写手跳过该属性。
+- **起始页数字框**：正整数、清空或非法值给出 `undefined`（接续上一节），小数取整。
+- **边界**：只是节级元信息，屏上页码仍由 PAGE 域算；这里管的是 Word 里纸面的显示
+  格式与起号，不与页脚的「第 X 页」前后缀（`PageNumberFormat`）混为一谈。
+
+**门禁**：快检 12/12（账本零改动）、全量单测 **111 份 111 通过 / 0 失败**（2725s）。
+
+- **守卫**：`test-page-num-ui.mjs` 15 项（读写链在、枚举、清空语义、控件落位）；
+  旧 `test-docx-runprops.mjs` 174 项仍全过。
+
 ## v0.251（图表轴编辑：能读能写能渲染，终于能改）
 
 Explore 盘出价值最高的一枚死能力：`ChartAxisPayload` 的标题/min/max/logBase 等
