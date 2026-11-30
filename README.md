@@ -4810,6 +4810,28 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.250（文档比较「逐段细比」档）
+
+继续把 Explore 盘出的死导出接出来：`compareParagraphsToHtml` 此前只有测试调用，
+UI 只有 `compareTextToHtml` 一档——整段替换粒度，一段里改一个词也整段标红。
+
+- **新增 `compareParagraphsResult`**：带 `{html, changed, feasible}` 契约。
+  这段函数与 LCS 全文比较是**两种口径**：它按位置逐段配对，只适合「段数没变、只改字」；
+  中间插一整段会让后面全部错位标红。所以先比段数，不一致时 `feasible=false`，
+  UI 提示改用全文比较，**不硬出误导结果**（房规：假红比真红更坏）。
+- **UI 加「逐段细比」复选框**：切档时清旧预览；段数不同时拒绝并说明原因。
+  修了一处潜在 bug——原 `previewCompare` 用 `compareChanged`（旧 state）判断「无差异」，
+  改成局部 `changed` 变量，不受 setState 异步影响。
+- **守卫**：`test-compare-fine.mjs` 16 项（段数守卫两向、未改字不标红、多段计数、
+  UI 分派、局部 changed）；旧 `test-doc-compare.mjs` 22 项仍全过。
+
+**放弃的一枚**：`overflowPt`（PDF 改字溢出）——读代码发现它收 `newW`（pt）与
+`rect.w`（显示空间 CSS px），单位不一致、签名含糊，贸然接进 UI 只会制造假提示。
+按房规「判死留硬证据」记在这里，不动。
+
+**门禁**：快检 12/12（账本零改动）、全量单测 **109 份 109 通过 / 0 失败**（2580s）。
+
+
 ## v0.249（死导出接线：修订待裁决计数 + 批注 cid 去重）
 
 这轮换查法：不扫差距表，改找「底层已实现、UI 够不着」的能力。Explore 盘出两枚低成本真短板：
