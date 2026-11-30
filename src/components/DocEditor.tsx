@@ -3079,6 +3079,36 @@ function DocEditor({ tab }: Props) {
               ))}
             </span>
           )}
+          <span className="tb-sep" />
+          <label className="doc-hf-field" title="本节页码型别：写回 w:pgNumType/@w:fmt；屏上页码由域算，这里管 Word 里的显示格式">
+            页码格式
+            <select
+              className="tb-select"
+              value={pg.pageNum?.fmt ?? ''}
+              onChange={(e) => setPg({ pageNum: { ...pg.pageNum, fmt: e.target.value || undefined } })}
+            >
+              <option value="">（默认 1,2,3）</option>
+              <option value="decimal">1, 2, 3</option>
+              <option value="lowerRoman">i, ii, iii</option>
+              <option value="upperRoman">I, II, III</option>
+              <option value="lowerLetter">a, b, c</option>
+              <option value="upperLetter">A, B, C</option>
+            </select>
+          </label>
+          <label className="doc-hf-field" title="本节起始页码：写回 w:pgNumType/@w:start；留空表示接着上一节排">
+            起始页
+            <input
+              className="tb-input doc-num"
+              type="number"
+              min="1"
+              value={pg.pageNum?.start ?? ''}
+              placeholder="接续"
+              onChange={(e) => {
+                const v = e.target.valueAsNumber
+                setPg({ pageNum: { ...pg.pageNum, start: e.target.value === '' || !Number.isFinite(v) || v < 1 ? undefined : Math.floor(v) } })
+              }}
+            />
+          </label>
           <span className="doc-pg-borders" title="页面边框：走 docx 包原生槽，随 .odoc 与 docx 往返；v0.192 起屏上纸面与打印预览同步显示">
             <label className="tb-check">
               <input
