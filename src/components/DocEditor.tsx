@@ -95,7 +95,7 @@ import { registerSaver, runExclusive } from '../lib/registry'
 import { failDialog, failStatus } from '../lib/fail-msg'
 import { aiErrorMessage, AI_ACTION_LABEL, listAiModels, prepareAiSource, runAiAction, type AiAction, type AiModel } from '../lib/cloud-ai'
 import { renderFormulas } from '../lib/note-extension'
-import { compareTextToHtml } from '../lib/revision-extension'
+import { compareTextToHtml, compareParagraphsResult } from '../lib/revision-extension'
 // v0.180：可交互状态栏的条目表住在 lib；fail-msg / print-preview / view-zoom 的口径在那里转调
 import { statusBarItems, type StatusBarAction } from '../lib/status-bar'
 import { saveDoneTimer } from '../lib/save-status'
@@ -193,6 +193,7 @@ function DocEditor({ tab }: Props) {
   const [mergeCsv, setMergeCsv] = useState('姓名,部门\n张三,研发\n李四,市场')
   const [mergeInfo, setMergeInfo] = useState('')
   const [compareOpen, setCompareOpen] = useState(false)
+  const [compareFine, setCompareFine] = useState(false)
   const [compareOld, setCompareOld] = useState('')
   const [compareNew, setCompareNew] = useState('')
   const [compareHtml, setCompareHtml] = useState('')
@@ -1683,10 +1684,27 @@ function DocEditor({ tab }: Props) {
       setStatus('请先填入原文或改后文本')
       return
     }
-    const r = compareTextToHtml(compareOld, compareNew, { author: identityName() })
-    setCompareHtml(r.html)
-    setCompareChanged(r.changed)
-    if (!r.changed) setStatus('两份文本没有差异')
+    const opts = { author: identityName() }
+    let html = ''
+    let changed = 0
+    if (compareFine) {
+      const r = compareParagraphsResult(compareOld, compareNew, opts)
+      if (!r.feasible) {
+        setCompareHtml('')
+        setCompareChanged(0)
+        setStatus('逐段细比只在两份文本段数相同时可用（段数不同请用全文比较）')
+        return
+      }
+      html = r.html
+      changed = r.changed
+    } else {
+      const r = compareTextToHtml(compareOld, compareNew, opts)
+      html = r.html
+      changed = r.changed
+    }
+    setCompareHtml(html)
+    setCompareChanged(changed)
+    if (!changed) setStatus('两份文本没有差异')
   }
 
   // 从文件载入比较文本（v0.246）：真实场景是「我有原稿和改稿两份文件」，不该让用户手工粘贴。
@@ -3161,6 +3179,9 @@ function DocEditor({ tab }: Props) {
             placeholder="改后文本（留空表示全文删除）" value={compareNew}
             onChange={(e) => setCompareNew(e.target.value)} />
           <button className="tb-btn" onClick={() => void compareLoad('new')} title="从 .odoc/.docx/.odt/.txt 文件载入改后文本">载入改稿…</button>
+          <label className="tb-label" title="逐段细比：段数相同、只改字时，未改的字不标红；段数不同会提示改用全文比较">
+            <input type="checkbox" checked={compareFine} onChange={(e) => { setCompareFine(e.target.checked); setCompareHtml('') }} /> 逐段细比
+          </label>
           <button className="tb-btn" onClick={previewCompare}>预览差异</button>
           <button className="tb-btn" onClick={applyCompare} disabled={!compareHtml || !editor} title="整篇替换为带修订的版本，可继续逐条接受/拒绝">
             应用为修订 {compareChanged > 0 && `(${compareChanged} 处)`}

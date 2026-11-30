@@ -337,6 +337,31 @@ export function compareTextToHtml(
   return { html: paras.join(''), changed }
 }
 
+/**
+ * 段内细粒度比较的带统计版本（v0.250）：UI 的「逐段细比」档用。
+ *
+ * 与 compareTextToHtml 的 LCS 对齐是两种口径：这里按位置逐段配对，只适合
+ * 「段数没变、只改了字」的场景——中间插一整段会让后面全部错位标红。
+ * 所以先比段数，不一致时 feasible=false，UI 据此提示改用全文比较，不硬出误导结果。
+ */
+export function compareParagraphsResult(
+  oldText: string,
+  newText: string,
+  opts: CompareOptions = {},
+): { html: string; changed: number; feasible: boolean } {
+  const a = splitParagraphs(oldText)
+  const b = splitParagraphs(newText)
+  if (a.length !== b.length) return { html: '', changed: 0, feasible: false }
+  const o = { author: opts.author || '文档比较', date: opts.date || new Date().toISOString() }
+  let changed = 0
+  const html = a.map((line, i) => {
+    if (line === b[i]) return `<p>${esc(line)}</p>`
+    changed++
+    return `<p>${diffParagraphHTML(line, b[i], o)}</p>`
+  }).join('')
+  return { html, changed, feasible: true }
+}
+
 /** 段内细粒度比较（用于「整段替换但大部分相同」的场景，保留未改的字） */
 export function compareParagraphsToHtml(
   oldText: string,
