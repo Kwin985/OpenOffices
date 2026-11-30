@@ -4810,6 +4810,28 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.251（图表轴编辑：能读能写能渲染，终于能改）
+
+Explore 盘出价值最高的一枚死能力：`ChartAxisPayload` 的标题/min/max/logBase 等
+读手收、写手发、`axisExtras()` 真画进 VChart，但 `editChartPayload` 的 patch
+只收类型/分组/标题/series——用户从 Excel 带来的对数轴、轴标题根本改不了。
+
+- **`editChartPayload` patch 扩字段**：axes / radarStyle / scatterStyle，缺省不覆写，
+  锚点与尺寸恒不动（改完图表不挪位）。
+- **`withMainValueAxis` 纯函数**：只改主值轴，其它轴原样、入参不改；没有值轴时按
+  `pos='l'` 新建一根（渲染侧 `pickAxes` 正按 kind/pos 认）。三态语义：
+  `undefined`=没碰不改、`null`/空串=用户清空、恢复缺省、数字=写入。
+- **编辑面板加「主值轴」区**：轴标题 / 最小 / 最大 / 对数底四枚输入，
+  打开时从 payload 读草稿，保存时写回并重渲染 PNG。
+- **守卫**：`test-chart-axis-edit.mjs` 24 项（patch 合并、清空语义、不修改入参、
+  **轴字段真进 VChart spec**、UI 接线）；旧 `test-chart-edit.mjs` 17 项仍全过。
+
+**边界**：只接主值轴最常用的四枚；次轴、displayUnit、reverse/hidden 的载荷与渲染
+都还在，但这一版没给控件——不为"全接上"堆一屏用户看不懂的字段。
+
+**门禁**：快检 12/12（账本零改动）、全量单测 **110 份 110 通过 / 0 失败**（2651s）。
+
+
 ## v0.250（文档比较「逐段细比」档）
 
 继续把 Explore 盘出的死导出接出来：`compareParagraphsToHtml` 此前只有测试调用，
