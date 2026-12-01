@@ -2116,6 +2116,13 @@ function PptEditor({ tab }: Props) {
                                 ),
                               )}
                             </select>
+                            <input
+                              className="ppt-bar-text"
+                              value={sh.chart!.title ?? ''}
+                              placeholder="图表标题"
+                              title="图表标题（VChart 现渲；导出 pptx 为图片，标题不进原生图表对象）"
+                              onChange={(e) => patchShape(sh.id, { chart: { ...sh.chart!, title: e.target.value || undefined } })}
+                            />
                             <button type="button"
                               className={`tool-btn tool-btn-mini${chartCsvFor === sh.id ? ' tool-btn-primary' : ''}`}
                               title="改数据（首行系列名，首列类目，逗号分隔）"
@@ -2159,6 +2166,7 @@ function PptEditor({ tab }: Props) {
                               anim: v,
                               animDir: v && v !== 'fade' ? (sh.animDir ?? 'bottom') : undefined,
                               exitAnim: v ? sh.exitAnim : undefined,
+                              animDur: v ? sh.animDur : undefined,
                             })
                           }}
                         >
@@ -2195,6 +2203,25 @@ function PptEditor({ tab }: Props) {
                               <option key={k} value={k}>出场 · {n}</option>
                             ))}
                           </select>
+                        )}
+                        {sh.anim && (
+                          <label className="ppt-seq-item" title="形状动画时长（毫秒，50~600000；留空=跟随页级节奏）">
+                            动画时长
+                            <input
+                              className="tool-num-input"
+                              type="number"
+                              min={50}
+                              max={600000}
+                              step={50}
+                              placeholder="页级"
+                              value={sh.animDur ?? ''}
+                              onChange={(e) => {
+                                const v = Number(e.target.value)
+                                patchShape(sh.id, { animDur: e.target.value === '' || !Number.isFinite(v) || v < 50 ? undefined : Math.min(600000, Math.round(v)) })
+                              }}
+                            />
+                            ms
+                          </label>
                         )}
                         <button type="button" className="tool-btn tool-btn-mini" onClick={() => removeShape(sh.id)}>
                           删除
