@@ -74,6 +74,8 @@ export const HF_CODES: Array<{ code: string; label: string }> = [
   { code: '&D', label: '日期' },
   { code: '&F', label: '文件名' },
   { code: '&&', label: '字面 &' },
+  { code: '&12', label: '字号' },
+  { code: '&"宋体"', label: '字体' },
 ]
 
 type SlotKey = keyof HfSlots
@@ -143,6 +145,17 @@ export function hfStrayAmpersands(text: string | null | undefined): number {
     if (known.has(two)) {
       i++
       continue
+    }
+    // v0.257：字号码 &nn 与字体码 &"字体名[,体]" 都是 parseHf 认得的合法语法，
+    // 旧版只认两字符码 → 用户按 Excel 正确语法输入反被判 stray、「确定」被禁用。
+    // 这里按同一口径整段跳过（数字 1–2 位；字体取到闭合引号，128 字符兜底）。
+    if (/^[0-9]/.test(t[i + 1] ?? '')) {
+      const digits = /^&[0-9]{1,2}/.exec(t.slice(i))?.[0]
+      if (digits) { i += digits.length - 1; continue }
+    }
+    if (two === '&"') {
+      const close = t.indexOf('"', i + 2)
+      if (close > i + 2 && close - i <= 130) { i = close; continue }
     }
     bad++
   }
