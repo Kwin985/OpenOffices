@@ -419,7 +419,7 @@ export function editChartPayload(
  */
 export function withMainValueAxis(
   base: ChartPayload,
-  patch: { title?: string; min?: number | null; max?: number | null; logBase?: number | null; reverse?: boolean | null; hidden?: boolean | null },
+  patch: { title?: string; min?: number | null; max?: number | null; logBase?: number | null; majorUnit?: number | null; displayUnit?: string; reverse?: boolean | null; hidden?: boolean | null },
 ): ChartAxisPayload[] {
   const axes = (base.axes ?? []).map((a) => ({ ...a }))
   let idx = axes.findIndex((a) => a.kind === 'val' && (a.pos === 'l' || a.pos === undefined))
@@ -434,7 +434,7 @@ export function withMainValueAxis(
   const set = <K extends keyof typeof patch>(k: K, v: (typeof patch)[K]) => {
     // undefined = 这个字段没在面板里出现（不改）；null = 用户清空了，删掉这一项恢复缺省
     if (v === undefined) return
-    if (v === null || v === '' || (typeof v === 'number' && Number.isNaN(v))) {
+    if (v === null || v === '' || v === false || (typeof v === 'number' && Number.isNaN(v))) {
       delete (a as Record<string, unknown>)[k as string]
     } else {
       (a as Record<string, unknown>)[k as string] = v
@@ -444,6 +444,8 @@ export function withMainValueAxis(
   set('min', patch.min)
   set('max', patch.max)
   set('logBase', patch.logBase)
+  set('majorUnit', patch.majorUnit)
+  set('displayUnit', patch.displayUnit)
   set('reverse', patch.reverse)
   set('hidden', patch.hidden)
   return axes

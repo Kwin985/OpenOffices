@@ -296,6 +296,10 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
   const [editAxisMin, setEditAxisMin] = useState('')
   const [editAxisMax, setEditAxisMax] = useState('')
   const [editAxisLog, setEditAxisLog] = useState('')
+  const [editAxisMajor, setEditAxisMajor] = useState('')
+  const [editAxisUnit, setEditAxisUnit] = useState('')
+  const [editAxisReverse, setEditAxisReverse] = useState(false)
+  const [editAxisHidden, setEditAxisHidden] = useState(false)
   // 数据透视表（v0.231）：源区/三维字段/汇总方式/预览，落表在活动单元格右下展开
   const [pivotOpen, setPivotOpen] = useState(false)
   const [pivotSource, setPivotSource] = useState('')
@@ -629,6 +633,10 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
     setEditAxisMin(main?.min === undefined ? '' : String(main.min))
     setEditAxisMax(main?.max === undefined ? '' : String(main.max))
     setEditAxisLog(main?.logBase === undefined ? '' : String(main.logBase))
+    setEditAxisMajor(main?.majorUnit === undefined ? '' : String(main.majorUnit))
+    setEditAxisUnit(main?.displayUnit ?? '')
+    setEditAxisReverse(main?.reverse === true)
+    setEditAxisHidden(main?.hidden === true)
     setChartListOpen(false)
   }
 
@@ -644,6 +652,10 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
         min: num(editAxisMin),
         max: num(editAxisMax),
         logBase: num(editAxisLog),
+        majorUnit: num(editAxisMajor),
+        displayUnit: editAxisUnit,
+        reverse: editAxisReverse,
+        hidden: editAxisHidden,
       })
       const next = editChartPayload(item.payload, {
         chartType: editType,
@@ -1511,6 +1523,19 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
               <label>最小<input value={editAxisMin} placeholder="自动" onChange={(e) => setEditAxisMin(e.target.value)} /></label>
               <label>最大<input value={editAxisMax} placeholder="自动" onChange={(e) => setEditAxisMax(e.target.value)} /></label>
               <label>对数底<input value={editAxisLog} placeholder="线性" onChange={(e) => setEditAxisLog(e.target.value)} /></label>
+              <label>刻度步长<input value={editAxisMajor} placeholder="自动" onChange={(e) => setEditAxisMajor(e.target.value)} /></label>
+              <label>显示单位
+                <select value={editAxisUnit} onChange={(e) => setEditAxisUnit(e.target.value)}>
+                  <option value="">（无）</option>
+                  <option value="hundreds">百</option>
+                  <option value="thousands">千</option>
+                  <option value="tenThousands">万</option>
+                  <option value="millions">百万</option>
+                  <option value="billions">十亿</option>
+                </select>
+              </label>
+              <label className="tb-check" title="倒序刻度"><input type="checkbox" checked={editAxisReverse} onChange={(e) => setEditAxisReverse(e.target.checked)} /> 倒序</label>
+              <label className="tb-check" title="整根轴不显示"><input type="checkbox" checked={editAxisHidden} onChange={(e) => setEditAxisHidden(e.target.checked)} /> 隐藏轴</label>
             </div>
             <div className="chart-pop-actions">
               <button className="tool-btn tool-btn-primary" onClick={() => void confirmChartEdit()}>保存</button>
