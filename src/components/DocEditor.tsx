@@ -2997,6 +2997,54 @@ function DocEditor({ tab }: Props) {
               />
             </label>
           ))}
+          <label className="doc-hf-field" title="装订线宽度（mm）：写回 w:pgMar/@w:gutter；屏上不排，只随 docx 往返">
+            装订线
+            <input
+              className="tb-input doc-num"
+              type="number"
+              step="0.5"
+              min="0"
+              value={pg.gutter ?? ''}
+              placeholder="无"
+              onChange={(e) => {
+                const v = e.target.valueAsNumber
+                setPg({ gutter: e.target.value === '' || !Number.isFinite(v) || v < 0 ? undefined : v })
+              }}
+            />
+            mm
+          </label>
+          <label className="doc-hf-field" title="页眉距纸边（mm）：写回 w:pgMar/@w:header；留空按上边距与 12.7mm 取小">
+            页眉距边
+            <input
+              className="tb-input doc-num"
+              type="number"
+              step="0.5"
+              min="0"
+              value={pg.header ?? ''}
+              placeholder="自动"
+              onChange={(e) => {
+                const v = e.target.valueAsNumber
+                setPg({ header: e.target.value === '' || !Number.isFinite(v) || v < 0 ? undefined : v })
+              }}
+            />
+            mm
+          </label>
+          <label className="doc-hf-field" title="页脚距纸边（mm）：写回 w:pgMar/@w:footer；留空按下边距与 12.7mm 取小">
+            页脚距边
+            <input
+              className="tb-input doc-num"
+              type="number"
+              step="0.5"
+              min="0"
+              value={pg.footer ?? ''}
+              placeholder="自动"
+              onChange={(e) => {
+                const v = e.target.valueAsNumber
+                setPg({ footer: e.target.value === '' || !Number.isFinite(v) || v < 0 ? undefined : v })
+              }}
+            />
+            mm
+          </label>
           <span className="tb-sep" />
           <label className="doc-hf-field">
             分栏
