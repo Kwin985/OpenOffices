@@ -4810,6 +4810,23 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.258（Calc 图表主值轴补齐四枚）
+
+v0.251 接了 Writer/Impress 的轴编辑后，Explore Calc 报告指出 Calc 图表面板
+只接了四枚（标题/最小/最大/对数底），而底层 `withMainValueAxis` 的类型其实
+早已含 reverse/hidden、渲染侧 `axisExtras` 也早吃 majorUnit/displayUnit——
+纯差面板传参。
+
+- **补四枚**：刻度步长（`majorUnit`）、显示单位（下拉，档位与 `UNIT_TEXT` 同口径）、
+  倒序（`reverse`）、隐藏轴（`hidden`）。打开图表时读草稿，保存时写回并重渲 PNG。
+- **清空语义统一**：`set()` 对 `null`/空串/`false`/NaN 都删字段——布尔 false 与
+  缺省在渲染侧同效果（`if (a.reverse)`），载荷里不留无意义字段。
+- **守卫**：`test-chart-axis-extra.mjs` 19 项（四枚写入/清空、**真进 VChart spec**、
+  UI 接线、档位口径）；旧 `test-chart-axis-edit.mjs` 24 项仍全过。
+
+**门禁**：快检 12/12（账本零改动）、全量单测 **116 份 116 通过 / 0 失败**（2628s）。
+
+
 ## v0.257（修页眉页脚格式码校验硬伤）
 
 Explore 扫 Calc 链找到一枚**真硬伤**（不是"不方便"，是"按正确语法也存不进去"）：
