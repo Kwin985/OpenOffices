@@ -25,9 +25,9 @@ check('逐份表 8 份全跑成', /跑成 \| 8/.test(corpus) && /跳过 \| 0/.te
 // 表格里族名被反引号包着、判定在下一列，按「族名在场 + 该行判定在场」两半检查。
 for (const [name, key, verdict] of [
   ['cols 假红', 'cols\\|num/space', '假红，不碰'],
-  ['docGrid 单独立项', 'docGrid\\|charSpace', '需单独立项'],
+  ['docGrid v0.253 判死', 'docGrid\\|charSpace', 'v0.253 判死：不追'],
   ['bookmark 引用图不碰', 'bookmarkStart/End\\|id/name', '按纪律不碰'],
-  ['kern 单独立项', 'kern\\|val', '需单独立项'],
+  ['kern v0.253 订正', 'kern\\|val', 'v0.253 订正：实质已修'],
 ]) {
   const row = report.split('\n').find((l) => l.includes('`' + key + '`'))
   check(name + ' 在场', !!row && row.includes(verdict), row ? row.slice(0, 90) : '未找到族行')

@@ -1505,6 +1505,23 @@ function PptEditor({ tab }: Props) {
           <span className="ppt-seq-hint">
             整份 deck 生效；背景图会盖住纯色底色，占位矩形用「占位框」按钮拖动编辑
           </span>
+          <span className="ppt-seq-label">第 {cur + 1} 页单独底色</span>
+          <label className="ppt-seq-item" title="本页背景覆盖母版底色；随 pptx/opd 往返，导出为逐页 bg">
+            本页底色
+            <input
+              type="color"
+              className="ppt-shape-color"
+              value={hexOr(deck.slides[cur]?.bg, m?.bg ?? stageColors(deck).bg)}
+              onChange={(e) => editSlide(cur, (s) => { s.bg = e.target.value })}
+            />
+          </label>
+          <button type="button"
+            className="tool-btn tool-btn-mini"
+            disabled={!deck.slides[cur]?.bg}
+            onClick={() => editSlide(cur, (s) => { s.bg = undefined })}
+          >
+            清除本页底色
+          </button>
         </div>
       )}
 
@@ -1844,6 +1861,20 @@ function PptEditor({ tab }: Props) {
                                 ×
                               </button>
                             )}
+                            <input
+                              type="number"
+                              className="ppt-num"
+                              title="边框磅宽（0.25~20pt，随 pptx 往返；留空=缺省 1 磅）"
+                              min="0.25"
+                              max="20"
+                              step="0.25"
+                              placeholder="1"
+                              value={sh.outlineW ?? ''}
+                              onChange={(e) => {
+                                const v = e.target.valueAsNumber
+                                patchShape(sh.id, { outlineW: e.target.value === '' || !Number.isFinite(v) || v < 0.25 || v > 20 ? undefined : v })
+                              }}
+                            />
                           </>
                         )}
                         {sh.kind === 'table' && sh.table && (
