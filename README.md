@@ -4810,6 +4810,30 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.254（Impress 单页底色 + 形状边框磅宽）
+
+Explore 首扫 PDF/Impress 两链：PDF 侧无真死能力（多是内部纯函数或已判死口径），
+Impress 侧有一批「能读能写能渲染、就是没控件」的字段。这轮接两枚低成本高价值：
+
+- **单页底色**：`Slide.bg` 读手从 pptx 读、写手发、`stageColors(deck, slide.bg)` 与
+  `StaticSlide` 都渲染，但全仓没有任何一处赋值。母版面板加「本页底色」颜色输入 +
+  清除键，走 `editSlide(cur, s => { s.bg = ... })`；有值时盖母版，清除则回落。
+- **形状边框磅宽**：`outlineW` 读手认 0.25–20pt、写手发，形状面板却只有边框颜色。
+  颜色旁加数字输入，留空/越界给 `undefined`（回落缺省 1 磅），走 `patchShape`。
+- **守卫**：`test-ppt-ui-fields.mjs` 18 项（.opd 序列化往返、stageColors 覆盖、
+  范围守卫、UI 接线）；旧 `test-impress-master.mjs` 33 项仍全过。
+  夹具踩坑：手造 `kind:'rect'` 不是合法形状类型（只认 text/image/table/chart），
+  **回归自修**：v0.253 改真件报告判定文案时漏同步 `test-real-corpus.mjs` 的旧断言，
+  全量单测当场抓出（111/112）；已同步为 v0.253 口径，单跑 13/13。
+
+**门禁**：快检 12/12（账本零改动）、全量单测 **112 份 112 通过 / 0 失败**（2030s，含自修后复跑）。
+
+  parseShapes 会整枚丢掉，改用 text 才验到 outlineW 往返。
+
+**没接的**：`masterFont.majorFont/minorFont`（低价值：屏上映射复杂）、PDF 导出边距
+（中成本，两组件都要接）、签名域（真签名要 crypto，塞字符串会造假象）、竖排改字
+（穿透 angle 到 drawText.rotate，高成本）——记在 Explore 结论里，不为凑数硬接。
+
 ## v0.252（页面设置接本节页码格式/起始页）
 
 继续接 Explore 盘出的"能读写无控件"字段：`PageSetup.pageNum`（v0.170 起读写链完整，
