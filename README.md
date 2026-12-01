@@ -4810,6 +4810,25 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.255（Impress 形状动画时长 + 图表标题）
+
+接着补 Explore 清单里剩的两枚低成本字段：
+
+- **形状动画时长**：页级 `animDur` 早有输入框（v0.141），形状那枚只在读写链里
+  （`ppt.ts:171` → 导出 `pptx-export.ts:466`），面板只有动画/方向/出场。
+  现在动画存在时多一枚时长输入（50–600000ms、步长 50），留空/越界给 `undefined`
+  （跟随页级节奏）；切换动画为「无」时连时长一起清，不留孤儿值。
+- **图表标题**：`SlideChartData.title` 在模型里、也在 `slide-chart.ts` 的重渲缓存键里
+  （改了会重渲 PNG），但图表面板只有图型/数据/堆叠，且 `chartToCsv` 不含标题——
+  用户只能靠查找替换间接改。现在图型旁加文本输入直接写 `chart.title`。
+  **边界**：演示图表导出 pptx 是图片，标题不进原生图表对象，这一枚只管 .opd 与屏上。
+- **守卫**：`test-ppt-anim-chart-ui.mjs` 15 项（.opd 往返、缓存键、范围守卫、
+  清孤儿、UI 接线）；旧 `test-impress-master.mjs` 33 项与
+  `test-ppt-ui-fields.mjs` 18 项均回归通过。
+
+**门禁**：快检 12/12（账本零改动）、全量单测 **113 份 113 通过 / 0 失败**（2253s）。
+
+
 ## v0.254（Impress 单页底色 + 形状边框磅宽）
 
 Explore 首扫 PDF/Impress 两链：PDF 侧无真死能力（多是内部纯函数或已判死口径），
