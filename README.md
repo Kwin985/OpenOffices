@@ -4810,6 +4810,29 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.259（组合图/双轴：逐系列图型与次轴能改）
+
+Explore Calc 报告里价值最高的一枚中成本项：`ChartSeries.chartType` 与
+`secondaryAxis` 读手收、Rust 写手发（`ser.set_secondary_axis`）、VChart
+`buildVChartSpec` 真按 combo/次轴分轴渲染，但面板只有主图型与分组——
+组合图只能"带进来"不能"改出来"，且换数据区时这两枚还会被 `seriesFromGrid` 冲掉。
+
+- **系列列表**：编辑弹窗加「逐系列图型 / 次轴」——每系列一档图型（随主图型 /
+  柱 / 折线 / 面积，只给 combo 渲染支持的 VERTICAL 三档）+ 一枚右值轴勾选。
+  打开时从 payload 深拷贝草稿，保存时整组写回 `series` 并重渲 PNG。
+- **换数据区继承**：`retargetChart` 重建 series 时按索引继承旧系列的图型/次轴
+  （只换数据不换契约）。
+- **守卫**：`test-chart-combo-ui.mjs` 20 项（单一图型仍走简单分支、组合走 common、
+  次轴两个 `seriesId` 认领、双轴组合、retarget 继承、UI 接线）；
+  旧 `test-chart-axis-edit.mjs` 与 `test-chart-axis-extra.mjs` 均回归通过。
+  踩坑：插入 JSX 时用 `idxs[-1]` 找 actions 找成了打印面板的，已按 `editChartId && (`
+  **环境偶发**：首轮全量 `test-ods-roundtrip.mjs` 报 `exit=spawn error`（wmic.exe
+  被沙箱安全策略拦），单跑 12/12 通过、与本轮改动无关；复跑确认。
+
+**门禁**：快检 12/12（账本零改动）、全量单测 **117 份 117 通过 / 0 失败**（2726s，复跑）。
+
+  定位移回；VChart 里柱形的 type 是 `bar` 不是 `column`。
+
 ## v0.258（Calc 图表主值轴补齐四枚）
 
 v0.251 接了 Writer/Impress 的轴编辑后，Explore Calc 报告指出 Calc 图表面板
