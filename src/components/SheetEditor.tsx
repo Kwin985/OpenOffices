@@ -300,6 +300,8 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
   const [editAxisUnit, setEditAxisUnit] = useState('')
   const [editAxisReverse, setEditAxisReverse] = useState(false)
   const [editAxisHidden, setEditAxisHidden] = useState(false)
+  // 组合图/次轴草稿（v0.259）：每系列自己的图型与是否画在右值轴
+  const [editSeries, setEditSeries] = useState<ChartSeriesPayload[]>([])
   // 数据透视表（v0.231）：源区/三维字段/汇总方式/预览，落表在活动单元格右下展开
   const [pivotOpen, setPivotOpen] = useState(false)
   const [pivotSource, setPivotSource] = useState('')
@@ -637,6 +639,7 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
     setEditAxisUnit(main?.displayUnit ?? '')
     setEditAxisReverse(main?.reverse === true)
     setEditAxisHidden(main?.hidden === true)
+    setEditSeries(item.payload.series.map((s) => ({ ...s })))
     setChartListOpen(false)
   }
 
@@ -662,6 +665,7 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
         grouping: editGrouping,
         title: editTitle.trim(),
         axes,
+        series: editSeries,
       })
       const ws = api.getActiveWorkbook()?.getSheetByName(item.sheetName)
       const image = ws?.getImageById(id)
@@ -704,6 +708,12 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
     }
     const grid = ws.getRange(r1, c1, r2 - r1 + 1, c2 - c1 + 1).getValues() as CellValue[][]
     const series = seriesFromGrid(grid, ws.getSheetName(), r1, c1)
+    // v0.259：换数据区只换数据，逐系列的图型/次轴契约按索引继承（与旧系列对位的那几枚）
+    for (let k = 0; k < series.length; k++) {
+      const old = item.payload.series[k]
+      if (old?.chartType) series[k].chartType = old.chartType
+      if (old?.secondaryAxis) series[k].secondaryAxis = true
+    }
     if (!series.length) return
     // 直接落到 payload 并替换图片（这一处等同一个「确定」）
     const next = editChartPayload(item.payload, { series })
@@ -1537,6 +1547,34 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
               <label className="tb-check" title="倒序刻度"><input type="checkbox" checked={editAxisReverse} onChange={(e) => setEditAxisReverse(e.target.checked)} /> 倒序</label>
               <label className="tb-check" title="整根轴不显示"><input type="checkbox" checked={editAxisHidden} onChange={(e) => setEditAxisHidden(e.target.checked)} /> 隐藏轴</label>
             </div>
+            {editSeries.length > 0 && (
+              <div className="chart-axis-edit">
+                <span className="chart-pop-title">逐系列图型 / 次轴</span>
+                {editSeries.map((s, si) => (
+                  <div key={si} className="chart-series-row">
+                    <span className="chart-series-name" title={s.name || `系列${si + 1}`}>{s.name || `系列${si + 1}`}</span>
+                    <select
+                      className="tb-select"
+                      title="本系列图型（组合图：与主图型不同才生效）"
+                      value={s.chartType ?? ''}
+                      onChange={(e) => setEditSeries((prev) => prev.map((x, k) =>
+                        k === si ? { ...x, chartType: e.target.value || undefined } : x))}
+                    >
+                      <option value="">随主图型</option>
+                      <option value="column">柱形</option>
+                      <option value="line">折线</option>
+                      <option value="area">面积</option>
+                    </select>
+                    <label className="tb-check" title="画在右值轴（量纲差得远的那条）">
+                      <input type="checkbox" checked={s.secondaryAxis === true}
+                        onChange={(e) => setEditSeries((prev) => prev.map((x, k) =>
+                          k === si ? { ...x, secondaryAxis: e.target.checked || undefined } : x))}
+                      /> 次轴
+                    </label>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="chart-pop-actions">
               <button className="tool-btn tool-btn-primary" onClick={() => void confirmChartEdit()}>保存</button>
               <button className="tool-btn" onClick={() => void retargetChart()} title="先在工作表上选 ≥2行×2列，再点这里">用当前选区作数据区</button>
