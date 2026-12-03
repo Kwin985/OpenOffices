@@ -1346,8 +1346,16 @@ function PdfViewer({ tab }: Props) {
 
   const searchOpenRef = useRef(searchOpen)
   searchOpenRef.current = searchOpen
+  const gotoMatchRef = useRef(gotoMatch)
+  gotoMatchRef.current = gotoMatch
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // v0.260：F3/Shift+F3 连续跳命中。用 ref 读最新状态，effect 不必重挂
+      if (e.key === 'F3' && searchOpenRef.current && matchesRef.current.length) {
+        e.preventDefault()
+        gotoMatchRef.current(e.shiftKey ? -1 : 1)
+        return
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault()
         setSearchOpen(true)

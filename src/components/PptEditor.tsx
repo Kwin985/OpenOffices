@@ -468,11 +468,13 @@ function PptEditor({ tab }: Props) {
         setAnimBrush(null)
         return
       }
-      if (tag === 'input' || tag === 'textarea') return
+      // F3/Shift+F3 跳命中：放在输入框守卫之前——Ctrl+F 会自动聚焦查找框，
+      // 若被守卫拦下，F3 在通常流程里永远不触发（v0.260 修）
       if (showFind && frHits.length && e.key === 'F3') {
         e.preventDefault()
-        frGoto(frIdx + 1)
+        frGoto(frIdx + (e.shiftKey ? -1 : 1))
       }
+      if (tag === 'input' || tag === 'textarea') return
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

@@ -589,6 +589,20 @@ function DocEditor({ tab }: Props) {
     return () => el.removeEventListener('wheel', onWheel)
   }, [editor])
 
+  // v0.260：全局 F3/Shift+F3 跳下一个/上一个匹配。查找框内 Enter 已有，
+  // 这里补上标准键——输入框里按 F3 不打字，安全，不设 input 守卫。
+  useEffect(() => {
+    if (!editor || !frOpen) return
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'F3' || !frQ) return
+      e.preventDefault()
+      if (e.shiftKey) editor.commands.findPrev()
+      else editor.commands.findNext()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [editor, frOpen, frQ])
+
   // 右键菜单（v0.174）：点菜单外 / Esc 收起。菜单开着时才订阅，不常驻占事件
   useEffect(() => {
     if (!ctxMenu) return
