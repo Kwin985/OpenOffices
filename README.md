@@ -4810,6 +4810,28 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.260（F3 查找导航：修 Ppt 焦点 bug + Writer/PDF 补齐）
+
+Explore 从"用户高频交互"角度扫四套件发现：Writer 靠 TipTap、Sheet 靠 Univer，
+Ctrl+S 由外壳统一处理，这些都完整；但 F3 这一枚标准键三处都有问题：
+
+- **Ppt（真 bug）**：F3 判断写在 `input` 守卫之后，而 Ctrl+F 会自动聚焦查找框
+  → 正常流程里 F3 永远不触发，Shift+F3 完全没接。现在把 F3 提到守卫之前
+  （F3 不在输入里打字，安全），Shift+F3 走 `frIdx - 1`。
+- **Writer**：原本只有查找框内 Enter/Shift+Enter，补全局 F3/Shift+F3 effect
+  走 `findNext/findPrev`。
+- **PDF**：原本同样只有查找框内 Enter，补 F3 分支；用 `gotoMatchRef` 读最新
+  matches，effect 不因状态变化重挂。
+- **守卫**：`test-f3-navigation.mjs` 13 项（含"F3 在 focus 守卫之前"这条
+  专门防回归的断言）；旧 `test-ppt-find.mjs` 回归通过。
+
+没接的（Explore 同批候选）：Impress 撤销/重做（唯一编辑器级硬伤，但没有历史栈，
+成本高，单独一轮）、PDF 右键菜单、Ctrl+＋/－/0 键盘缩放、Ctrl+A 全选形状/页面——
+按"高频×缺失÷成本"排在后面，不塞进这一轮。
+
+**门禁**：快检 12/12（账本零改动）、全量单测 **118 份 118 通过 / 0 失败**（2465s）。
+
+
 ## v0.259（组合图/双轴：逐系列图型与次轴能改）
 
 Explore Calc 报告里价值最高的一枚中成本项：`ChartSeries.chartType` 与
