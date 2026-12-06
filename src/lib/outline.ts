@@ -38,3 +38,13 @@ export function activeOutlinePos(entries: OutlineEntry[], selPos: number): numbe
   }
   return active
 }
+
+/**
+ * 导航窗格的标题筛选（v0.289）。只过滤已汇总的标题，不重新扫文档；
+ * 空查询原样返回同一数组引用，避免每次光标移动都造新列表。
+ */
+export function filterOutline(entries: OutlineEntry[], query: string): OutlineEntry[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return entries
+  return entries.filter((e) => e.text.toLowerCase().includes(q))
+}

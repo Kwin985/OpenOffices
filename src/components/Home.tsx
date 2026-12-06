@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { open } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { getVersion } from '@tauri-apps/api/app'
@@ -7,6 +7,7 @@ import { pickOpenFile, pickSaveFile, readText, writeText } from '../lib/fs'
 import { encryptRecents, decryptRecents } from '../lib/sync'
 import { openPath } from '../lib/open'
 import { failText } from '../lib/fail-msg'
+import { filterRecents, recentKindCounts, RECENT_FILTER_KINDS, type RecentFilterKind } from '../lib/recents'
 import { TEMPLATES } from '../lib/templates'
 import {
   checkForUpdate,
@@ -47,6 +48,8 @@ export default function Home() {
   const mergeRecents = useApp((s) => s.mergeRecents)
   const [pass, setPass] = useState('')
   const [syncStatus, setSyncStatus] = useState('')
+  const [recentQuery, setRecentQuery] = useState('')
+  const [recentKind, setRecentKind] = useState<RecentFilterKind>('all')
   const [version, setVersion] = useState('')
   const [update, setUpdate] = useState<UpdateState | null>(null)
   // 下载/安装这一拍的账：一句进度 + 一句拒绝或失败 + 走到哪一步（只有 available 之后才有人看它）
@@ -142,6 +145,21 @@ export default function Home() {
   const openRecent = (path: string, kind: DocKind) => {
     markRecent(path, kind)
     openTab({ kind, title: path.split(/[\\/]/).pop() ?? path, path })
+  }
+
+  const shownRecents = useMemo(
+    () => filterRecents(recents, recentQuery, recentKind),
+    [recents, recentQuery, recentKind],
+  )
+  const recentCounts = useMemo(() => recentKindCounts(recents), [recents])
+  const recentFiltering = recentQuery.trim().length > 0 || recentKind !== 'all'
+  const resetRecentFilters = () => {
+    setRecentQuery('')
+    setRecentKind('all')
+  }
+  const clearAllRecents = () => {
+    clearRecents()
+    resetRecentFilters()
   }
 
   return (
@@ -258,8 +276,11 @@ export default function Home() {
       <div className="home-recents">
         <div className="recents-header">
           <h3>最近打开</h3>
+          {recentFiltering && (
+            <span className="recents-count">命中 {shownRecents.length}/{recents.length}</span>
+          )}
           {recents.length > 0 && (
-            <button className="link-btn" onClick={clearRecents}>清空记录</button>
+            <button className="link-btn" onClick={clearAllRecents}>清空记录</button>
           )}
         </div>
         <div className="recents-sync">
@@ -274,11 +295,47 @@ export default function Home() {
           <button className="link-btn" onClick={() => void importSync()}>从加密副本合并</button>
           {syncStatus && <span className="sync-status">{syncStatus}</span>}
         </div>
+        {recents.length > 0 && (
+          <div className="recents-filter">
+            <input
+              className="tb-input"
+              value={recentQuery}
+              onChange={(e) => setRecentQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setRecentQuery('')
+                }
+              }}
+              placeholder="筛选文件名或路径"
+              aria-label="筛选最近文件"
+              title="按文件名或完整路径筛选；Esc 清空，不删除记录"
+            />
+            <select
+              className="tb-select"
+              value={recentKind}
+              aria-label="按文件类型筛选"
+              onChange={(e) => setRecentKind(e.target.value as RecentFilterKind)}
+            >
+              {RECENT_FILTER_KINDS.map((k) => (
+                <option key={k} value={k}>
+                  {k === 'all' ? '全部' : KIND_META[k].label} ({recentCounts[k]})
+                </option>
+              ))}
+            </select>
+            {recentFiltering && (
+              <button className="link-btn" onClick={resetRecentFilters}>重置</button>
+            )}
+          </div>
+        )}
         {recents.length === 0 ? (
           <p className="recents-empty">暂无记录，打开或新建文件后会显示在这里</p>
+        ) : shownRecents.length === 0 ? (
+          <p className="recents-empty">没有匹配的最近记录，试试清空筛选。</p>
         ) : (
           <ul className="recents-list">
-            {recents.map((r) => (
+            {shownRecents.map((r) => (
               <li key={r.path} className="recent-item" onClick={() => openRecent(r.path, r.kind)}>
                 <span className={`recent-icon ${KIND_META[r.kind].cls}`}>{KIND_META[r.kind].icon}</span>
                 <div className="recent-meta">

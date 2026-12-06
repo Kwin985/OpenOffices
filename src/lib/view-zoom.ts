@@ -1,4 +1,4 @@
-// 视图缩放（v0.174 Writer / v0.178 Impress）——只作用于屏幕上的纸面/舞台，
+// 视图缩放（v0.174 Writer / v0.178 Impress / v0.262 PDF）——只作用于屏幕上的纸面/舞台，
 // 不进文档、不进导出。
 //
 // 为什么单独一个模块：缩放值要在「Ctrl+滚轮 / 加减按钮 / 下拉 / 100% 复位」四个入口
@@ -32,6 +32,21 @@ export function zoomStep(z: number, dir: -1 | 1): number {
 /** Ctrl+滚轮：上滚放大一档、下滚缩小一档。与加减按钮同一条刻度。 */
 export function zoomByWheel(z: number, deltaY: number): number {
   return zoomStep(z, deltaY < 0 ? 1 : -1)
+}
+
+// ── PDF 的连续缩放（v0.262）──
+// PDF 是 canvas 重栅格化，不套 Writer/Impress 的七档制；但它自己有四个入口
+// （工具条 ＋/－、Ctrl+滚轮、Ctrl+＋/－、右键菜单），必须共用同一枚步进与同一对边界。
+// 此前 Ctrl+滚轮走 1.1、按钮走 1.2，同一条缩放轴上会滚出两串不同的百分比。
+export const PDF_SCALE_MIN = 0.5
+export const PDF_SCALE_MAX = 3
+export const PDF_SCALE_STEP = 1.2
+
+/** 按方向走一档并夹回 [0.5, 3]，保留三位小数（50% → 60% → 72% …）。 */
+export function pdfScaleBy(scale: number, up: boolean): number {
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1
+  const next = up ? s * PDF_SCALE_STEP : s / PDF_SCALE_STEP
+  return Math.min(PDF_SCALE_MAX, Math.max(PDF_SCALE_MIN, Math.round(next * 1000) / 1000))
 }
 
 export function zoomPct(z: number): string {

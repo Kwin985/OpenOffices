@@ -58,11 +58,15 @@ export function pptContextItems(s: PptCtxState): CtxItem[] {
   if (s.onShape) {
     out.push(
       { id: 'editText', label: s.editing ? '结束编辑' : '编辑文字', ...(!s.isText && !s.isChart ? { disabled: true } : {}) },
-      { id: 'duplicate', label: '复制形状' },
+      { id: 'copyShape', label: '复制形状（Ctrl+C）' },
+      { id: 'cutShape', label: '剪切形状（Ctrl+X）' },
+      { id: 'duplicate', label: '再制形状（Ctrl+D）' },
       { id: 'delete', label: '删除形状' },
       { id: 'sep-shape', label: '', separator: true },
       { id: 'layerUp', label: '上移一层' },
       { id: 'layerDown', label: '下移一层' },
+      { id: 'layerFront', label: '置于顶层' },
+      { id: 'layerBack', label: '置于底层' },
       ...(s.isChart ? [
         { id: 'sep-chart', label: '', separator: true },
         { id: 'chartData', label: '编辑图表数据' },
@@ -84,6 +88,28 @@ export function pptContextItems(s: PptCtxState): CtxItem[] {
     { id: 'nextSlide', label: '下一页', ...(!s.hasNext ? { disabled: true } : {}) },
   )
   return out
+}
+
+// ── Impress 缩略图右键菜单（v0.290）──
+// 复制/删除/上下移/置顶置底都只作用于右键落下的那一页；删除仍进 deck 撤销栈，
+// 与工具栏「删页」同一条 commitDeck 路径。
+export interface PptSlideCtxState {
+  index: number
+  total: number
+}
+
+export function pptSlideContextItems(s: PptSlideCtxState): CtxItem[] {
+  const invalid = s.index < 0 || s.index >= s.total
+  const only = invalid || s.total <= 1
+  return [
+    { id: 'duplicateSlide', label: '复制此页', ...(invalid ? { disabled: true } : {}) },
+    { id: 'deleteSlide', label: '删除此页', ...(only ? { disabled: true } : {}) },
+    { id: 'sep-slide-move', label: '', separator: true },
+    { id: 'moveSlideUp', label: '上移一页', ...(invalid || s.index === 0 ? { disabled: true } : {}) },
+    { id: 'moveSlideDown', label: '下移一页', ...(invalid || s.index === s.total - 1 ? { disabled: true } : {}) },
+    { id: 'moveSlideFront', label: '置于最前', ...(invalid || s.index === 0 ? { disabled: true } : {}) },
+    { id: 'moveSlideBack', label: '置于最后', ...(invalid || s.index === s.total - 1 ? { disabled: true } : {}) },
+  ]
 }
 
 export function contextItems(s: CtxState): CtxItem[] {
@@ -113,4 +139,62 @@ export function contextItems(s: CtxState): CtxItem[] {
     )
   }
   return out
+}
+
+// ── PDF 内容区右键菜单（v0.262）──
+// 正文右键只列「按下去立刻看得见」的视图/文字动作；页面写操作走缩略图自己的菜单
+// （v0.288，只放复制/插空白/旋转这类不删页动作），删除/合并/拆分仍留侧栏。
+export interface PdfCtxState {
+  /** 右键那一刻页内有没有选中文字 */
+  hasSelection: boolean
+  /** 文档是否已打开 */
+  hasDoc: boolean
+  canZoomIn: boolean
+  canZoomOut: boolean
+  atActualSize: boolean
+  hasPrev: boolean
+  hasNext: boolean
+}
+
+export function pdfContextItems(s: PdfCtxState): CtxItem[] {
+  return [
+    { id: 'copy', label: '复制选中文字', ...(!s.hasSelection ? { disabled: true } : {}) },
+    { id: 'selectAllText', label: '全选本页文字', ...(!s.hasDoc ? { disabled: true } : {}) },
+    { id: 'sep-text', label: '', separator: true },
+    { id: 'zoomIn', label: '放大（Ctrl+＋）', ...(!s.hasDoc || !s.canZoomIn ? { disabled: true } : {}) },
+    { id: 'zoomOut', label: '缩小（Ctrl+－）', ...(!s.hasDoc || !s.canZoomOut ? { disabled: true } : {}) },
+    { id: 'actualSize', label: '实际大小（Ctrl+0）', ...(!s.hasDoc || s.atActualSize ? { disabled: true } : {}) },
+    { id: 'sep-zoom', label: '', separator: true },
+    { id: 'fitWidth', label: '适合页宽', ...(!s.hasDoc ? { disabled: true } : {}) },
+    { id: 'fitPage', label: '适合整页', ...(!s.hasDoc ? { disabled: true } : {}) },
+    { id: 'sep-nav', label: '', separator: true },
+    { id: 'prevPage', label: '上一页', ...(!s.hasPrev ? { disabled: true } : {}) },
+    { id: 'nextPage', label: '下一页', ...(!s.hasNext ? { disabled: true } : {}) },
+    { id: 'sep-print', label: '', separator: true },
+    { id: 'print', label: '打印…', ...(!s.hasDoc ? { disabled: true } : {}) },
+  ]
+}
+
+// ── PDF 缩略图右键菜单（v0.288）──
+// 缩略图是页操作最自然的把手，但这里只放**不删页**的动作：跳转、复制、插空白、左右转。
+// 删除/合并/拆分仍在「页面」栏，保留选中页与二次确认的语境；复制/插页/旋转都只改页树，
+// 可由源文件重新打开或再转回。
+export interface PdfPageCtxState {
+  page: number
+  total: number
+  hasDoc: boolean
+  busy: boolean
+}
+
+export function pdfPageContextItems(s: PdfPageCtxState): CtxItem[] {
+  const invalid = !s.hasDoc || s.page < 1 || s.page > s.total
+  const off = invalid || s.busy
+  return [
+    { id: 'gotoPage', label: `跳到第 ${s.page} 页`, ...(invalid ? { disabled: true } : {}) },
+    { id: 'sep-page-ops', label: '', separator: true },
+    { id: 'duplicatePage', label: '复制此页', ...(off ? { disabled: true } : {}) },
+    { id: 'insertBlankAfter', label: '在此页后插入空白页', ...(off ? { disabled: true } : {}) },
+    { id: 'rotateLeftPage', label: '左转 90°', ...(off ? { disabled: true } : {}) },
+    { id: 'rotateRightPage', label: '右转 90°', ...(off ? { disabled: true } : {}) },
+  ]
 }

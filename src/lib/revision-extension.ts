@@ -108,8 +108,21 @@ export function rejectRevisions(editor: Editor): number {
 }
 
 /** 剩余修订处数（按文字段计）：工具栏提示与「还有没定稿完」的判断用 */
+export function revisionCountIn(doc: PMNode): number {
+  let n = 0
+  doc.descendants((node) => {
+    if (!node.isText || !node.marks.length) return
+    // 一枚文字节点同时挂两种修订时旧口径会各数一次（两次 revisionRanges 相加），
+    // 这里保留同一语义，不把「双标记」合并成一枚。
+    for (const mark of node.marks) {
+      if (mark.type.name === 'revIns' || mark.type.name === 'revDel') n++
+    }
+  })
+  return n
+}
+
 export function revisionCount(editor: Editor): number {
-  return revisionRanges(editor.state.doc, 'revIns').length + revisionRanges(editor.state.doc, 'revDel').length
+  return revisionCountIn(editor.state.doc)
 }
 
 // ---- 修订模式：本应用里改字也留痕（v0.101） ----

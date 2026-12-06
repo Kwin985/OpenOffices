@@ -403,6 +403,28 @@ button {
   margin-bottom: 10px;
 }
 
+.recents-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.recents-filter .tb-input {
+  flex: 1;
+  width: auto;
+  max-width: 360px;
+}
+
+.recents-filter .tb-select {
+  flex: 0 0 auto;
+}
+
+.recents-count {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
 .sync-pass {
   flex: 0 0 220px;
   padding: 5px 9px;
@@ -708,6 +730,76 @@ button {
 .doc-status-item.is-active {
   color: var(--accent);
   font-weight: 600;
+}
+
+/* v0.268 字数统计面板：模态压在正文上，Esc/点遮罩关闭 */
+.doc-stats-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.42);
+}
+
+.doc-stats-card {
+  width: min(420px, calc(100vw - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  color: var(--text);
+}
+
+.doc-stats-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.doc-stats-scope {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.doc-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.doc-stats-cell {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.doc-stats-cell span {
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.doc-stats-cell b {
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-stats-note {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
 }
 
 .chart-pop {
@@ -1958,6 +2050,104 @@ button {
   line-height: 20px;
 }
 
+/* v0.287 导航两页：结构 / 书签。下划线页签比两个并排按钮更省高度 */
+.doc-outline-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+}
+
+.doc-outline-tab {
+  flex: 1;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  padding: 6px 4px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.doc-outline-tab.on {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+/* v0.289 结构页标题筛选：与书签新建行同高，清空按钮只在有查询时出现 */
+.doc-outline-search {
+  display: flex;
+  gap: 4px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.doc-outline-search .tb-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.doc-outline-search-clear {
+  flex-shrink: 0;
+}
+
+.doc-bm-add {
+  display: flex;
+  gap: 4px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.doc-bm-add .tb-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.doc-bm-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.doc-bm-item .doc-bm-jump {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.doc-bm-name,
+.doc-bm-text {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.doc-bm-name {
+  font-weight: 600;
+}
+
+.doc-bm-text {
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.doc-bm-del {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.doc-bm-del:hover {
+  color: #c0392b;
+}
+
 .doc-outline-list {
   flex: 1;
   min-height: 0;
@@ -2063,6 +2253,34 @@ button {
   cursor: default;
 }
 
+/* v0.288 缩略图右键：目标页头，菜单主体沿用 doc-ctx-menu */
+.pdf-thumb-menu {
+  min-width: 208px;
+}
+
+.pdf-thumb-menu-head {
+  padding: 3px 10px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* v0.290 Impress 缩略图右键：头行显示目标页，其余沿用 doc-ctx-menu */
+.ppt-thumb-ctx {
+  min-width: 188px;
+}
+
+.ppt-thumb-ctx-head {
+  padding: 3px 10px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .doc-ctx-sep {
   height: 1px;
   margin: 4px 6px;
@@ -2145,6 +2363,37 @@ button {
   margin-bottom: 8px;
 }
 
+/* v0.300：批注正文搜索——独占一行，不让复选框/作者下拉在窄侧栏里被挤扁 */
+.doc-comments-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.doc-comments-search .tb-input {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.doc-comments-search-clear {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.doc-comments-search-clear:hover {
+  background: var(--bg);
+  color: var(--accent);
+}
+
 /* v0.195：批注侧栏筛选条——复选框与作者下拉同一行，窄侧栏里下拉收得住 */
 .doc-comments-tools {
   display: flex;
@@ -2170,10 +2419,27 @@ button {
   flex: 1;
 }
 
+/* v0.306：三项筛选可叠加，窄侧栏里重置按钮不抢作者下拉的宽度 */
+.doc-comments-tools .doc-comments-reset {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .doc-comment-empty {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   color: var(--text-2);
   font-size: 12px;
   padding: 8px 2px;
+}
+
+.doc-comment-empty .tb-btn {
+  padding: 2px 6px;
+  font-size: 11px;
 }
 
 .doc-comment-card {
@@ -2447,11 +2713,74 @@ button {
   gap: 10px;
 }
 
+/* v0.303：缩略图标题筛选条。吸顶并通栏，滚动缩略图时输入框仍够得着 */
+.ppt-thumb-filter {
+  position: sticky;
+  top: -10px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: -10px -10px 0;
+  padding: 8px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.ppt-thumb-filter .tb-input {
+  width: 100%;
+  height: 24px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.ppt-thumb-filter-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.ppt-thumb-filter-clear {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.ppt-thumb-filter-clear:hover {
+  color: var(--accent);
+}
+
+.ppt-thumb-hidden {
+  display: none;
+}
+
+.ppt-thumb-empty {
+  padding: 6px 2px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
 .ppt-thumb {
   display: flex;
   gap: 6px;
   align-items: flex-start;
   cursor: pointer;
+}
+
+/* v0.284：缩略图拖动排序；落点用虚线框，和当前页的实线框区分 */
+.ppt-thumb[draggable='true'] {
+  cursor: grab;
+}
+
+.ppt-thumb[draggable='true']:active {
+  cursor: grabbing;
 }
 
 .ppt-thumb-no {
@@ -2474,6 +2803,12 @@ button {
 
 .ppt-thumb-active .ppt-thumb-mini {
   outline: 2px solid var(--ppt);
+}
+
+/* 落点虚线框放在当前页实线框之后：目标恰好是当前页时也要看得见拖放落点 */
+.ppt-thumb-drop .ppt-thumb-mini {
+  outline: 2px dashed var(--ppt);
+  outline-offset: 2px;
 }
 
 .ppt-stage-wrap {
@@ -3037,6 +3372,22 @@ button {
   align-items: center;
   justify-content: center;
   font-size: 2.4vmin;
+}
+
+/* v0.266 放映器黑屏/白屏：B 或 . 黑屏，W 或 , 白屏，再按一次或点一下恢复。
+   压在舞台、备注与右下操作条之上，黑屏时不漏出页码/按钮。 */
+.ppt-present-blank {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+}
+
+.ppt-present-blank.black {
+  background: #000;
+}
+
+.ppt-present-blank.white {
+  background: #fff;
 }
 
 .ppt-present-stage {
@@ -3804,6 +4155,13 @@ button {
   color: var(--accent);
 }
 
+.tab-ctxmenu button:disabled {
+  background: transparent;
+  color: var(--text-2);
+  opacity: 0.5;
+  cursor: default;
+}
+
 .editor-loading {
   flex: 1;
   display: flex;
@@ -3873,6 +4231,29 @@ button {
   background: #fff;
   border: 1px solid var(--border);
   box-shadow: 0 2px 12px rgba(31, 41, 55, 0.12);
+}
+
+/* v0.309：/Link 注解的透明热区。悬停才显形，标注/改字模式让位给绘制与命中判定 */
+.pdf-link {
+  position: absolute;
+  z-index: 3;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+}
+
+.pdf-link:hover {
+  background: rgba(44, 102, 212, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(44, 102, 212, 0.55);
+}
+
+.pdf-page.anno-mode .pdf-link,
+.pdf-page.textedit-mode .pdf-link {
+  pointer-events: none;
 }
 
 /* pdf.js 文字层：透明字形叠在 canvas 上供选择复制；字号由 TextLayer 内联给出 */
@@ -3987,6 +4368,276 @@ button {
   border-bottom-color: var(--accent);
 }
 
+/* v0.308：PDF 文档属性（180px 侧栏里竖排字段，只读项跟在编辑项后面） */
+.pdf-info {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  font-size: 12px;
+}
+
+.pdf-info-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-weight: 600;
+}
+
+.pdf-info-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+}
+
+.pdf-info-row > span {
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.pdf-info-row .tb-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.pdf-info-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px;
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.pdf-info-meta > div {
+  display: flex;
+  gap: 6px;
+  line-height: 1.45;
+}
+
+.pdf-info-meta span {
+  flex: 0 0 40px;
+  color: var(--text-2);
+}
+
+.pdf-info-meta b {
+  flex: 1;
+  min-width: 0;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.pdf-info-a11y {
+  margin: 10px 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.pdf-info-a11y-head {
+  margin-bottom: 5px;
+  font-weight: 600;
+}
+
+.pdf-info-a11y .ok {
+  color: #2e8b57;
+}
+
+.pdf-info-a11y .warn {
+  color: #b26a00;
+}
+
+.pdf-info-a11y p {
+  margin: 6px 0 0;
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* v0.310：属性页里的当前页结构树。只读基线，行高/缩进按 180px 侧栏收紧 */
+.pdf-struct {
+  margin: 10px 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.pdf-struct-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-weight: 600;
+}
+
+.pdf-struct-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.pdf-struct-head-acts .link-btn {
+  font-size: 11px;
+}
+
+.pdf-struct-sum {
+  margin-top: 4px;
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.pdf-struct-tree {
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.pdf-struct-row {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  min-height: 18px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.pdf-struct-fold,
+.pdf-struct-fold-spacer {
+  flex: 0 0 14px;
+  width: 14px;
+}
+
+.pdf-struct-fold {
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.pdf-struct-role {
+  flex: 0 1 auto;
+  max-width: 74px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.pdf-struct-lang {
+  flex: 0 0 auto;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-2);
+  font-size: 9px;
+}
+
+.pdf-struct-alt {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.pdf-struct-counts {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.pdf-struct-empty,
+.pdf-struct-more {
+  margin-top: 5px;
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.pdf-struct-hint {
+  margin: 6px 0 0;
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+/* v0.311：无结构树页的版面块回退。只读文字项近似分块，不是结构树/OCR */
+.pdf-layout-list {
+  max-height: 220px;
+  overflow: auto;
+  margin-top: 5px;
+  border-top: 1px solid var(--border);
+}
+
+.pdf-layout-block {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.pdf-layout-index {
+  flex: 0 0 16px;
+  color: var(--text-2);
+  text-align: right;
+}
+
+.pdf-layout-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.pdf-layout-meta {
+  flex: 0 0 auto;
+  color: var(--text-2);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.pdf-info-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.pdf-info-actions .tb-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+}
+
+.pdf-info-hint {
+  margin-top: 8px;
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .pdf-thumbs {
   flex: 1;
   overflow-y: auto;
@@ -4012,6 +4663,21 @@ button {
   border-color: var(--accent);
 }
 
+.pdf-thumb[draggable='true'] {
+  cursor: grab;
+}
+
+.pdf-thumb[draggable='true']:active {
+  cursor: grabbing;
+}
+
+/* 拖放落点：虚线框不能被 .pdf-thumb 的 overflow:hidden 裁掉，outline 画在盒子外 */
+.pdf-thumb.pdf-thumb-drop {
+  border-color: var(--accent);
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+}
+
 .pdf-thumb canvas {
   display: block;
 }
@@ -4032,6 +4698,101 @@ button {
   flex: 1;
   overflow-y: auto;
   padding: 6px 0;
+}
+
+.pdf-outline-row {
+  display: flex;
+  align-items: center;
+}
+
+.pdf-outline-row .pdf-outline-item {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  padding-left: 0;
+}
+
+.pdf-outline-fold,
+.pdf-outline-fold-spacer {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 22px;
+}
+
+.pdf-outline-fold {
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.pdf-outline-fold:hover {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.pdf-outline-fold-spacer {
+  display: block;
+}
+
+.pdf-outline-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pdf-outline-search {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  font-size: 12px;
+}
+
+.pdf-outline-search-clear {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.pdf-outline-search-clear:hover {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.pdf-outline-fold-all {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pdf-outline-fold-all:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pdf-outline-count {
+  padding: 4px 10px;
+  color: var(--text-2);
+  font-size: 11px;
 }
 
 .pdf-outline-item {
@@ -4543,6 +5304,23 @@ button {
   flex: 1;
   overflow-y: auto;
   padding: 4px 0;
+}
+
+.pdf-annos-tools {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pdf-annos-tools .tb-select {
+  flex: 0 0 auto;
+  max-width: 112px;
+  height: 24px;
+  padding: 0 2px;
+  font-size: 12px;
 }
 
 .pdf-anno-item {

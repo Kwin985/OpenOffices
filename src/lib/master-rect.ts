@@ -51,6 +51,32 @@ const clamp = (v: number, lo: number, hi: number) =>
   Number.isFinite(v) ? Math.min(hi, Math.max(lo, round3(v))) : lo
 
 /**
+ * v0.263：方向键微调用的步长（归一化舞台比例）。0.002 在 960×540 舞台上约
+ * 横向 1.9px、纵向 1.1px——比 1px 略大，单按一下肉眼能看见；Shift 十倍。
+ * 按住方向键的一串由历史栈的 `shape.nudge` 合并键收成一步撤销。
+ */
+export const NUDGE_STEP = 0.002
+export const NUDGE_STEP_BIG = 0.02
+
+/** 方向键 → 归一化位移；不是方向键时给 null（调用方据此不 preventDefault）。 */
+export function nudgeDelta(key: string, big = false): { dx: number; dy: number } | null {
+  const s = big ? NUDGE_STEP_BIG : NUDGE_STEP
+  switch (key) {
+    case 'ArrowLeft': return { dx: -s, dy: 0 }
+    case 'ArrowRight': return { dx: s, dy: 0 }
+    case 'ArrowUp': return { dx: 0, dy: -s }
+    case 'ArrowDown': return { dx: 0, dy: s }
+    default: return null
+  }
+}
+
+/** 平移并夹回与拖拽相同的 -0.5..1.5 边界；保留三位小数，避免按住方向键攒出浮点尾巴。
+ *  泛型只为保住 SlideShape 的 id/kind 等字段——这个函数只碰 x/y。 */
+export function moveRect<T extends MasterRect>(rect: T, dx: number, dy: number): T {
+  return { ...rect, x: clamp(rect.x + dx, -0.5, 1.5), y: clamp(rect.y + dy, -0.5, 1.5) }
+}
+
+/**
  * dx / dy 是**相对舞台宽高的比例**（组件用 `(clientX - startX) / stage.width` 算好，
  * 这样 CSS zoom 下缩放过的 getBoundingClientRect 自动被抵消，与形状拖拽同款）。
  *
@@ -61,7 +87,7 @@ export function dragRect(rect: MasterRect, mode: DragMode, dx: number, dy: numbe
   if (mode === 'resize') {
     return { ...rect, w: clamp(rect.w + dx, MIN_W, 1.5), h: clamp(rect.h + dy, MIN_H, 1.5) }
   }
-  return { ...rect, x: clamp(rect.x + dx, -0.5, 1.5), y: clamp(rect.y + dy, -0.5, 1.5) }
+  return moveRect(rect, dx, dy)
 }
 
 /** 归一化 → 舞台上的百分比 CSS（字符串百分比，React style 直接吃） */

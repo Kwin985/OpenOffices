@@ -47,10 +47,9 @@ async function main() {
     /const \[cmOnlyOpen, setCmOnlyOpen\] = useState\(false\)/.test(ui) &&
     /const \[cmAuthor, setCmAuthor\] = useState\(''\)/.test(ui))
   check('作者下拉按显示口径去重', /Array\.from\(new Set\(comments\.map\(\(c\) => c\.author \|\| '我'\)\)\)/.test(ui))
-  check('渲染走 shownComments 而不是 comments',
-    /\{\[\.\.\.shownComments\]/.test(ui) && !/\{\[\.\.\.comments\]\s*\.sort/.test(ui))
+  check('渲染走排序后的 shownComments', /\{shownCommentsSorted\.map\(/.test(ui) && !/\{\[\.\.\.comments\]\s*\.sort/.test(ui))
   check('筛选条件传给纯函数',
-    /filterDocComments\(comments, \{ openOnly: cmOnlyOpen, author: cmAuthor \}\)/.test(ui))
+    /filterDocComments\(comments, \{[\s\S]{0,80}openOnly: cmOnlyOpen,[\s\S]{0,80}author: cmAuthor,[\s\S]{0,80}query: cmQuery,[\s\S]{0,80}anchorText: commentAnchors/.test(ui))
   check('复选框与作者下拉都在', /type="checkbox" checked=\{cmOnlyOpen\}/.test(ui) &&
     /<select className="tb-input" value=\{cmAuthor\}/.test(ui) &&
     /<option value="">全部作者<\/option>/.test(ui))

@@ -43,10 +43,10 @@ check('未用的 cid 不在集合', !used.has(2))
 
 // ③ UI 接线断言
 const ui = fs.readFileSync(new URL('../src/components/DocEditor.tsx', import.meta.url), 'utf8')
-check('导入 revisionCount', ui.includes('rejectRevisions, revisionCount, revModeOnState'))
+check('导入 revisionCountIn', ui.includes('revisionCountIn, revModeOnState'))
 check('工具条显示待裁决数', ui.includes('接受修订${pendingRevs') && ui.includes('拒绝修订${pendingRevs'))
-check('pendingRevs 走 revisionCount', ui.includes('const pendingRevs = editor ? revisionCount(editor) : 0'))
-check('导入 usedCommentCids', ui.includes('removeCommentMark, usedCommentCids'))
+check('pendingRevs 按 doc 引用缓存', ui.includes('const revDoc = editor?.state.doc') && ui.includes('useMemo(() => (revDoc ? revisionCountIn(revDoc) : 0), [revDoc])'))
+check('导入 usedCommentCids', /removeCommentMark,\s*usedCommentCids/.test(ui))
 check('nextCid 取两处并集', ui.includes('const used = new Set(comments.map((c) => c.id))') && ui.includes('for (const id of usedCommentCids(editor)) used.add(id)'))
 check('nextCid 找最小未用 id', ui.includes('while (used.has(id)) id++'))
 

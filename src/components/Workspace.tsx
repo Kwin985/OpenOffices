@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApp, type DocKind, type Tab } from '../store'
-import { requestCloseTab } from '../lib/open'
+import { requestCloseTab, reopenClosedTab } from '../lib/open'
 import { saveTab } from '../lib/registry'
 import { loadEditor, peekEditor, type EditorComp } from '../lib/editors'
+import { nextTabId, tabsToCloseRight } from '../lib/tab-cycle'
 
 // 编辑器不经 React.lazy + Suspense：自己持有已解析的组件（见 lib/editors）。
 // React 对 Suspense 边界有一条「兜底至少可见 ~300ms」的节流，同一次构建的 A/B 实测：
@@ -33,6 +34,7 @@ const KIND_CLS: Record<DocKind, string> = { doc: 'kind-doc', sheet: 'kind-sheet'
 export default function Workspace() {
   const tabs = useApp((s) => s.tabs)
   const activeId = useApp((s) => s.activeId)
+  const closedCount = useApp((s) => s.closedTabs.length)
   const setActive = useApp((s) => s.setActive)
   const openTab = useApp((s) => s.openTab)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -57,7 +59,45 @@ export default function Workspace() {
     }
   }, [ctx])
 
+  // v0.291：Ctrl+Tab / Ctrl+Shift+Tab 在任意标签里循环切换。
+  // 捕获阶段先拿键并 stopPropagation，避免 Ctrl+Tab 落进编辑器后被当成缩进/制表；
+  // 输入框里也照常生效。Alt 组合让给系统（Ctrl+Alt+Tab 是 Windows 的窗口切换）。
+  useEffect(() => {
+    if (tabs.length === 0) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey) return
+      if (!(e.ctrlKey || e.metaKey) || e.key !== 'Tab') return
+      e.preventDefault()
+      e.stopPropagation()
+      const id = nextTabId(tabs, activeId, e.shiftKey ? -1 : 1)
+      if (id && id !== activeId) setActive(id)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [tabs, activeId, setActive])
+
+  // v0.292：Ctrl+W 关闭当前标签。与 Ctrl+Tab 一样在捕获阶段拦，脏文件仍走
+  // requestCloseTab() 的原生确认；Shift/Alt 组合让给系统，长按重复只吃默认行为、
+  // 不重复执行，避免一次按键弹出多枚确认框或误触系统级关窗。
+  useEffect(() => {
+    if (!activeId) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || e.shiftKey) return
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'w') return
+      // 先吃掉默认行为，再决定要不要执行：长按产生的 repeat 不能再落到
+      // WebView 的默认 Ctrl+W（那会变成关窗口），但也不重复弹关闭确认。
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.repeat) return
+      void requestCloseTab(activeId)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [activeId])
+
   const active = tabs.find((t) => t.id === activeId)
+  const ctxAt = ctx ? tabs.findIndex((t) => t.id === ctx.id) : -1
+  const rightCount = ctxAt >= 0 ? tabs.length - ctxAt - 1 : 0
 
   const newTab = (kind: DocKind) => {
     const titles: Record<DocKind, string> = { doc: '未命名文档', sheet: '未命名表格', ppt: '未命名演示', pdf: 'PDF 查看' }
@@ -71,9 +111,18 @@ export default function Workspace() {
     }
   }
 
+  // v0.292：右键「关闭右侧」按快照从左到右挨个走既有确认；用户在某枚脏文件上
+  // 点取消就停手，不越过那次拒绝继续关后面的。
+  const closeRight = async (keepId: string) => {
+    for (const id of tabsToCloseRight(useApp.getState().tabs, keepId)) {
+      await requestCloseTab(id)
+      if (useApp.getState().tabs.some((t) => t.id === id)) break
+    }
+  }
+
   return (
     <div className="workspace">
-      <div className="tabbar">
+      <div className="tabbar" title="Ctrl+Tab 切换标签，Ctrl+Shift+Tab 反向切换，Ctrl+W 关闭当前标签，Ctrl+Shift+T 恢复关闭的标签">
         {tabs.map((t) => (
           <div
             key={t.id}
@@ -116,6 +165,18 @@ export default function Workspace() {
           <button onClick={() => { saveTab(ctx.id); setCtx(null) }}>保存</button>
           <button onClick={() => { void requestCloseTab(ctx.id); setCtx(null) }}>关闭标签</button>
           <button onClick={() => { void closeOthers(ctx.id); setCtx(null) }}>关闭其他标签</button>
+          <button
+            disabled={rightCount === 0}
+            onClick={() => { void closeRight(ctx.id); setCtx(null) }}
+          >
+            关闭右侧标签{rightCount > 0 ? ` (${rightCount})` : ''}
+          </button>
+          <button
+            disabled={closedCount === 0}
+            onClick={() => { reopenClosedTab(); setCtx(null) }}
+          >
+            恢复关闭的标签{closedCount > 0 ? ` (${closedCount})` : ''}
+          </button>
         </div>
       )}
       <div className="editor-area">

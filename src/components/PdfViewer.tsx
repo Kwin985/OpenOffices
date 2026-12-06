@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import * as pdfjsLib from 'pdfjs-dist'
 import { TextLayer } from 'pdfjs-dist'
 import { recognizeCanvas, ocrToPageText, disposeOcrWorker, hasTextLayer, OCR_LANGS, type OcrLang } from '../lib/pdf-ocr'
@@ -14,10 +15,26 @@ import { saveBusyTimer, saveDoneTimer } from '../lib/save-status'
 import { failRaw, failStatus, statusText, statusTip } from '../lib/fail-msg'
 import { exportPdfWithOverlay } from '../lib/pdfprint'
 import { PWD_MEMORY_NOTE, pwdCancelledText, pwdPromptText, pwdReason, type PwdReason } from '../lib/pdf-password'
-import { findCountText, shouldPublish, type FindStatus } from '../lib/pdf-search'
+import { countTextHits, findCountText, shouldPublish, type FindStatus } from '../lib/pdf-search'
+import {
+  allPdfOutlineParentsCollapsed,
+  filterPdfOutline,
+  outlineParentIndices,
+  toggleAllPdfOutlineCollapsed,
+  togglePdfOutlineCollapsed,
+  visiblePdfOutline,
+} from '../lib/pdf-outline'
+import {
+  filterPdfAnnos,
+  pdfAnnoKindCounts,
+  PDF_ANNO_FILTER_KINDS,
+  PDF_ANNO_KIND_LABEL,
+  type PdfAnnoFilterKind,
+} from '../lib/pdf-anno-filter'
 // v0.176 查找替换：规划与定位是纯函数，这里只做几何/底色适配与入队
 import { replacementPlan, locateReplace } from '../lib/pdf-replace'
 import { PDF_OBJECTS_PER_TICK } from '../lib/pdf-ticks'
+import { pageHasOverlay } from '../lib/pdf-page-overlay'
 import {
   clampPdfPage,
   fromDisplayPoints,
@@ -31,7 +48,41 @@ import {
   type PdfRect,
   type TextItemGeom,
 } from '../lib/pdf-geo'
-import { fitZoom, type FitMode } from '../lib/view-zoom'
+import { fitZoom, pdfScaleBy, PDF_SCALE_MAX as SCALE_MAX, PDF_SCALE_MIN as SCALE_MIN, type FitMode } from '../lib/view-zoom'
+import { pdfContextItems, pdfPageContextItems, clampMenuPos, type CtxItem } from '../lib/context-menu'
+import { pageScrollTarget, pageAtViewportTop, visiblePageRange } from '../lib/pdf-scroll'
+import { thumbScrollTop } from '../lib/thumb-scroll'
+import {
+  EMPTY_PDF_INFO,
+  PDF_INFO_EDITABLES,
+  applyPdfInfo,
+  normalizePdfInfo,
+  pdfDateLabel,
+  pdfInfoAccessibility,
+  pdfInfoDirtyFields,
+  pdfInfoFromInfo,
+  type PdfDocInfo,
+  type PdfInfoEditableKey,
+  type PdfMarkInfo,
+} from '../lib/pdf-info'
+import { resolvePdfDestPage, sanitizePdfLinkUrl } from '../lib/pdf-links'
+import {
+  collapseAllPdfStruct,
+  normalizePdfStructTree,
+  pdfStructLeafCountLabel,
+  pdfStructParentKeys,
+  pdfStructRoleLabel,
+  pdfStructSummary,
+  togglePdfStructCollapsed,
+  visiblePdfStructRows,
+  type PdfStructNode,
+} from '../lib/pdf-struct'
+import { layoutTextBlocks, type PdfLayoutBlock } from '../lib/pdf-layout'
+import { annoNudgeDelta, nudgeAnno } from '../lib/pdf-anno-move'
+import { duplicateAnno } from '../lib/pdf-anno-clone'
+import { groupByPage } from '../lib/page-index'
+import { createFrameGate } from '../lib/frame-gate'
+import { createUndoStack, type UndoStack } from '../lib/history'
 
 import { sampleBackdrop, applyTextEdits, type TextEdit } from '../lib/pdf-text-edit'
 import {
@@ -60,9 +111,6 @@ interface Props {
   tab: Tab
 }
 
-const SCALE_MIN = 0.5
-const SCALE_MAX = 3
-const SCALE_STEP = 1.2
 // 全文搜索：命中上限防大文档卡死；输入防抖
 const SEARCH_MAX_HITS = 500
 const SEARCH_DEBOUNCE_MS = 200
@@ -74,6 +122,8 @@ const BITMAP_CACHE_MAX = 8
 const BITMAP_CACHE_PX = 32_000_000
 // 侧栏缩略图固定宽度（CSS px）：与主视图缩放无关
 const THUMB_W = 120
+// 第一页尺寸还没读回来时的占位，保持同一对象，侧栏行缓存不会因字面量换引用失效
+const DEFAULT_PAGE_SIZE = { w: 595, h: 842 }
 // 大纲条目上限：恶意/异常深文档防御
 const OUTLINE_MAX = 1000
 
@@ -122,6 +172,21 @@ interface PdfAnno {
   data?: string
 }
 
+// v0.309：/Link 注解转成页面上的点击热区；url 与 targetPage 至多一个。
+interface PdfLink {
+  id: string
+  page: number
+  rects: AnnoRect[]
+  url?: string
+  targetPage?: number
+}
+
+// 没有标注/表单的页共用同一枚空数组：每页 `?? []` 会在每次 render 里新分配 2300 个数组。
+const NO_ANNOS: PdfAnno[] = []
+const NO_FORMS: FormWidget[] = []
+const NO_EDITS: TextEdit[] = []
+const NO_LINKS: PdfLink[] = []
+
 // 文本框（v0.128）：PDF 没有"可编辑的文字层"这回事——页面内容流里的文字是一串
 // 「在这个坐标画这个字形」，改一个字要重排整行。所有真正的 PDF 编辑器（Acrobat/WPS/预览）
 // 走的都是同一条路：**另起一枚 /FreeText 注解**叠在原文字上，字由阅读器按 /DA 自己画。
@@ -135,6 +200,37 @@ const isShape = (a: PdfAnno) => SHAPE_KINDS.has(a.kind)
 const SHAPE_LABEL: Record<string, string> = { rect: '▭ 矩形', ellipse: '◯ 椭圆', line: '↗ 直线', ink: '✏ 手绘' }
 // 图章落章默认宽度（pt）：A4 上约半指宽，落完还能拖
 const STAMP_W_PT = 140
+
+// v0.281：页壳单独 memo。空页只随页号/尺寸/工具变，滚动换 curPage 时整棵页壳复用，
+// 不再让 React 每帧重走 2300 个 div+canvas+textlayer；有标注/表单/草稿的页才带 children。
+const PdfPageShell = memo(function PdfPageShell({
+  n,
+  width,
+  height,
+  tool,
+  onTextPick,
+  children,
+}: {
+  n: number
+  width: number
+  height: number
+  tool: 'text' | 'anno' | 'textedit'
+  onTextPick: ((e: React.MouseEvent<HTMLDivElement>, n: number) => void) | null
+  children?: React.ReactNode
+}) {
+  return (
+    <div
+      data-page={n}
+      className={`pdf-page${tool === 'anno' ? ' anno-mode' : ''}${tool === 'textedit' ? ' textedit-mode' : ''}`}
+      style={{ width, height }}
+      onClickCapture={onTextPick ? (e) => onTextPick(e, n) : undefined}
+    >
+      <canvas className="pdf-canvas" />
+      <div className="pdf-textlayer" />
+      {children}
+    </div>
+  )
+})
 
 // 点集 → 左上原点包围盒
 function bboxOf(pts: number[][][]): AnnoRect {
@@ -213,6 +309,10 @@ function PdfViewer({ tab }: Props) {
   const [status, setStatus] = useState<string>(tab.path ? '正在加载…' : '未关联文件')
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
   const [scale, setScale] = useState(1.25)
+  // v0.262：工具条 ＋/－、Ctrl+滚轮、Ctrl+＋/－、右键菜单共用这一对入口，
+  // 步进与边界只在 view-zoom.ts 的 pdfScaleBy 里写一遍
+  const zoomIn = () => setScale((s) => pdfScaleBy(s, true))
+  const zoomOut = () => setScale((s) => pdfScaleBy(s, false))
   const [sizes, setSizes] = useState<Record<number, { w: number; h: number }>>({})
   const [curPage, setCurPage] = useState(1)
   // OCR（v0.232）：按页识别扫描件，结果进 pageTexts 让搜索可及；文本留在面板供复制
@@ -228,7 +328,7 @@ function PdfViewer({ tab }: Props) {
   const [matches, setMatches] = useState<Match[]>([])
   const [activeIdx, setActiveIdx] = useState(-1)
   // 搜索这一趟走到哪儿了：扫完之前界面只报"扫到第几页"，绝不报"无匹配"
-  const [findStatus, setFindStatus] = useState<FindStatus>({ scanning: null, capped: false })
+  const [findStatus, setFindStatus] = useState<FindStatus>({ scanning: null, counting: null, capped: false })
   // 组件卸载后循环还挂在 await 上：seq 只分辨"换词了"，不分辨"人不在了"，所以写界面之前先看这一位。
   // setup 里也要置回来——开发模式的 StrictMode 会跑挂→清→再挂，只在 cleanup 里置 false 就把第二次挂载也关了
   const aliveRef = useRef(true)
@@ -242,7 +342,46 @@ function PdfViewer({ tab }: Props) {
     }
   }, [])
   const [sideOpen, setSideOpen] = useState(false)
-  const [sideTab, setSideTab] = useState<'thumbs' | 'outline' | 'annos' | 'pages'>('thumbs')
+  const [sideTab, setSideTab] = useState<'thumbs' | 'outline' | 'annos' | 'pages' | 'info'>('thumbs')
+  // v0.308：文档属性（取自 pdf.js 的 info 字典与 /MarkInfo）。draft 只在侧栏里改，
+  // 写回时和标注/改字/表单值同走 writeAnnosTo，保存失败不会假装成功。
+  const [pdfInfo, setPdfInfo] = useState<PdfDocInfo>(EMPTY_PDF_INFO)
+  const [pdfDraft, setPdfDraft] = useState<PdfDocInfo>(EMPTY_PDF_INFO)
+  const [pdfMarkInfo, setPdfMarkInfo] = useState<PdfMarkInfo | null>(null)
+  const [infoLoading, setInfoLoading] = useState(false)
+  const [infoSaving, setInfoSaving] = useState(false)
+  const [infoError, setInfoError] = useState('')
+  const infoDocRef = useRef<PDFDocumentProxy | null>(null)
+  const infoLoadSeq = useRef(0)
+  const infoDraftForSaveRef = useRef<PdfDocInfo | null>(null)
+  const infoDirty = useMemo(() => pdfInfoDirtyFields(pdfInfo, pdfDraft), [pdfInfo, pdfDraft])
+  const infoAccess = useMemo(() => pdfInfoAccessibility(pdfInfo, pdfMarkInfo), [pdfInfo, pdfMarkInfo])
+  // v0.310：当前页的 tagged PDF 结构树。只读，跟随属性页与当前页加载；
+  // 结构树里的 content/object/annotation 叶不建节点，只累计到父节点。
+  const [structTree, setStructTree] = useState<PdfStructNode | null>(null)
+  const [structLoading, setStructLoading] = useState(false)
+  const [structError, setStructError] = useState('')
+  const [structCollapsed, setStructCollapsed] = useState<Set<string>>(() => new Set())
+  const [structReload, setStructReload] = useState(0)
+  const structSeq = useRef(0)
+  // v0.311：结构树读不到时，按 pdf.js 文字项位置做版面块回退。不是 OCR，也不是结构树。
+  const [layoutBlocks, setLayoutBlocks] = useState<PdfLayoutBlock[]>([])
+  const [layoutTruncated, setLayoutTruncated] = useState(false)
+  const [layoutTotal, setLayoutTotal] = useState(0)
+  const [layoutLoading, setLayoutLoading] = useState(false)
+  const [layoutError, setLayoutError] = useState('')
+  const structSummary = useMemo(() => pdfStructSummary(structTree), [structTree])
+  const structParents = useMemo(() => pdfStructParentKeys(structTree), [structTree])
+  const structView = useMemo(
+    () => visiblePdfStructRows(structTree, structCollapsed),
+    [structTree, structCollapsed],
+  )
+  const structAllCollapsed =
+    structParents.length > 0 &&
+    (structCollapsed.has('0') || structParents.every((k) => structCollapsed.has(k)))
+  // Ctrl+S 与页面操作走的是另一个 effect/回调，读不到当时的 pdfDraft；用 ref 让
+  // “属性改了但还没按属性页的写回”也能随下一次普通保存一起落盘。
+  infoDraftForSaveRef.current = infoDirty.length ? normalizePdfInfo(pdfDraft) : null
   // 页面管理：勾选的页号（1-based）+ 忙标志 + 重载计数（页面写盘后重新读文件）
   const [pageSel, setPageSel] = useState<Set<number>>(new Set())
   const [pageSpec, setPageSpec] = useState('')
@@ -250,8 +389,38 @@ function PdfViewer({ tab }: Props) {
   const [reloadKey, setReloadKey] = useState(0)
   // 重载后仍停在操作前那一页（否则每次页面操作都跳回第 1 页）
   const keepPageRef = useRef(0)
+  // v0.285：缩略图拖动排序。源页/落点元素/补发 click 的抑制窗口都放 ref：
+  // dragover 只改落点那一枚 DOM 的 class，不 setState，免得 2300 页侧栏在拖动中重造行。
+  const pageDragFromRef = useRef<number | null>(null)
+  const pageDropElRef = useRef<HTMLDivElement | null>(null)
+  const suppressPageClickUntilRef = useRef(0)
+  const pageBusyRef = useRef(pageBusy)
+  pageBusyRef.current = pageBusy
+  // 页面操作函数每次渲染都会换引用；行元素是 useMemo 缓存的，走 ref 取最新那一枚。
+  const movePageToRef = useRef<(from: number, to: number) => void>(() => {})
   const [outline, setOutline] = useState<OutlineEntry[]>([])
+  // v0.293：大纲标题筛选只读已加载的 outline，不重跑 pdf.js 的 getOutline；
+  // 空查询返回原数组引用，见 lib/pdf-outline.ts。
+  const [outlineQuery, setOutlineQuery] = useState('')
+  // v0.295：折叠状态按原 outline 下标记；筛选时走完整命中列表，不套折叠。
+  const [outlineCollapsed, setOutlineCollapsed] = useState<Set<number>>(() => new Set())
+  const outlineFiltering = outlineQuery.trim().length > 0
+  const shownOutline = useMemo(() => filterPdfOutline(outline, outlineQuery), [outline, outlineQuery])
+  const visibleOutline = useMemo(
+    () => visiblePdfOutline(outline, outlineCollapsed),
+    [outline, outlineCollapsed],
+  )
+  const outlineParents = useMemo(() => outlineParentIndices(outline), [outline])
+  const outlineAllCollapsed = useMemo(
+    () => allPdfOutlineParentsCollapsed(outline, outlineCollapsed),
+    [outline, outlineCollapsed],
+  )
   const [annos, setAnnos] = useState<PdfAnno[]>([])
+  // v0.309：/Link 注解不混进 annos（它不可编辑、不写回），单独一层点击热区。
+  const [links, setLinks] = useState<PdfLink[]>([])
+  // v0.299/301：标注侧栏的正文搜索与类型筛选。只影响列表显示，页面覆盖层仍吃完整 annos。
+  const [annoQuery, setAnnoQuery] = useState('')
+  const [annoKind, setAnnoKind] = useState<PdfAnnoFilterKind>('all')
   // —— 真·原地改字：草稿（正在改的那一条）与已提交的清单。提交后不进 annos，
   // 因为它是"烧进内容流"的破坏性操作，保存时才真正落盘（落盘前只是页面上的虚线框）
   const [textEdits, setTextEdits] = useState<TextEdit[]>([])
@@ -259,6 +428,11 @@ function PdfViewer({ tab }: Props) {
   const [teInput, setTeInput] = useState('')
   const [teErr, setTeErr] = useState('')
   const [pop, setPop] = useState<AnnoPop | null>(null)
+  // v0.262：内容区右键菜单。打开时把「右键那一刻选中的文字」快照进 state——
+  // 菜单按钮拿到焦点后 document.getSelection() 可能已经塌掉，复制要认的是快照。
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null)
+  // v0.288：缩略图右键菜单与正文文字菜单分开：这里带目标页号，命令走 pageOp 的显式页。
+  const [thumbMenu, setThumbMenu] = useState<{ x: number; y: number; page: number } | null>(null)
   const [noteOpen, setNoteOpen] = useState('')
   const [tool, setTool] = useState<'text' | 'anno' | 'textedit'>('text')
   type DrawKind = 'rect' | 'ellipse' | 'line' | 'ink' | 'stamp' | 'textbox'
@@ -272,6 +446,53 @@ function PdfViewer({ tab }: Props) {
   const [selAnno, setSelAnno] = useState<string | null>(null)
   const annosRef = useRef(annos)
   annosRef.current = annos
+  // v0.269 标注撤销/重做：存的是「上一份 annos 数组」的引用。改标注的每一条路径都
+  // 返回新数组（filter/map/展开），旧数组天然是不可变快照；图片 dataURL 跨快照共享。
+  // 只覆盖标注这一层：文字改字与页操作是一次性写盘，明确不进这条历史。
+  const annoHistRef = useRef<UndoStack<PdfAnno[]> | null>(null)
+  if (!annoHistRef.current) annoHistRef.current = createUndoStack<PdfAnno[]>({ limit: 50, coalesceMs: 700 })
+  const annoHist = annoHistRef.current
+  const annoPrevRef = useRef<PdfAnno[]>(annos)
+  const annoKeyRef = useRef<string | undefined>(undefined)
+  const annoApplyRef = useRef(false)
+  const annoResetRef = useRef(false)
+  const [, bumpAnnoHist] = useReducer((n: number) => n + 1, 0)
+  const undoAnnoRef = useRef<() => void>(() => {})
+  const redoAnnoRef = useRef<() => void>(() => {})
+  const nudgeAnnoRef = useRef<(id: string, dx: number, dy: number) => void>(() => {})
+  const duplicateAnnoRef = useRef<() => void>(() => {})
+
+  // 所有用户侧标注改动都走这里：先写合并键，再 setAnnos；记账在提交后的 effect 里。
+  // 不能把记账塞进 setAnnos 的 updater——v0.79 量过 updater 一次按键可能跑两遍。
+  const editAnnos = (fn: (prev: PdfAnno[]) => PdfAnno[], key?: string) => {
+    annoKeyRef.current = key
+    setAnnos(fn)
+  }
+
+  useEffect(() => {
+    if (annoResetRef.current) {
+      annoResetRef.current = false
+      annoPrevRef.current = annos
+      annoKeyRef.current = undefined
+      annoApplyRef.current = false
+      annoHist.clear()
+      bumpAnnoHist()
+      return
+    }
+    if (annoApplyRef.current) {
+      annoApplyRef.current = false
+      annoPrevRef.current = annos
+      annoKeyRef.current = undefined
+      return
+    }
+    if (annoPrevRef.current !== annos) {
+      // 被合并窗口吃掉的 pointermove/键入不改栈深，也就不必再为按钮可用态多刷一帧。
+      if (annoHist.record(annoPrevRef.current, annoKeyRef.current)) bumpAnnoHist()
+      annoPrevRef.current = annos
+      annoKeyRef.current = undefined
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [annos])
   // 读侧的就绪账：内存里那份列表只有在这个 doc 上「整片读完并-publish 过」才是文件的视图；
   // 之前（正在加载…、逐页扫描中、读到一半失败、reload 换出新 doc 之后）它只是用户在窗口里的增量。
   // 记的是「哪一份 doc 已经读完」而不是「哪一份还在读」——初值为空，所以挂载后第一件事就是没读全。
@@ -300,6 +521,26 @@ function PdfViewer({ tab }: Props) {
   const [formWidgets, setFormWidgets] = useState<FormWidget[]>([])
   const formWidgetsRef = useRef(formWidgets)
   formWidgetsRef.current = formWidgets
+  // v0.272：一次线性分桶，页面渲染只取桶。依赖数组只认整份数组的引用，选中/缩放等
+  // 不换数组的 render 不会重建；拖标注每帧只重建这一份 Map，不再每页扫全表。
+  const annosByPage = useMemo(() => groupByPage(annos), [annos])
+  const linksByPage = useMemo(() => groupByPage(links), [links])
+  const annoFiltering = annoQuery.trim().length > 0 || annoKind !== 'all'
+  const shownAnnos = useMemo(
+    () => filterPdfAnnos(annos, annoQuery, annoKind),
+    [annos, annoQuery, annoKind],
+  )
+  const annoCounts = useMemo(() => pdfAnnoKindCounts(annos), [annos])
+  // 标注被删到一条不剩时把查询与类型一并复位：筛选条随 annos 隐藏，留着旧条件会让
+  // 下一条新标注莫名落在“没有匹配”的空态里。
+  useEffect(() => {
+    if (annos.length === 0) {
+      setAnnoQuery('')
+      setAnnoKind('all')
+    }
+  }, [annos.length])
+  const formsByPage = useMemo(() => groupByPage(formWidgets), [formWidgets])
+  const editsByPage = useMemo(() => groupByPage(textEdits), [textEdits])
   // 值账：全限定名 → 当前值。初值来自文件，之后以用户的编辑为准；
   // 写回只写 touched 里点过名的字段——文件里的值 pdf.js 读不全的（密码框、富文本）一个字节都不动
   const [formValues, setFormValues] = useState<Record<string, string | boolean | string[]>>({})
@@ -317,6 +558,7 @@ function PdfViewer({ tab }: Props) {
   const markDirty = useApp((s) => s.markDirty)
   const scrollRef = useRef<HTMLDivElement>(null)
   const thumbsRef = useRef<HTMLDivElement>(null)
+  const pagesRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const docRef = useRef<PDFDocumentProxy | null>(null)
   docRef.current = doc
@@ -440,6 +682,129 @@ function PdfViewer({ tab }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, reloadKey])
 
+  // v0.308：换文档先把属性面板复位——否则上一份 PDF 的标题会在新文件里
+  // 被 Ctrl+S 当成“待写属性”写进去。
+  useEffect(() => {
+    infoLoadSeq.current += 1
+    infoDocRef.current = null
+    setPdfInfo(EMPTY_PDF_INFO)
+    setPdfDraft(EMPTY_PDF_INFO)
+    setPdfMarkInfo(null)
+    setInfoError('')
+    setInfoLoading(false)
+    // 结构树是上一份 doc 的页对象产物，换文件必须作废；页面号重置由下面的加载 effect 负责。
+    structSeq.current += 1
+    setStructTree(null)
+    setStructError('')
+    setStructLoading(false)
+    setStructCollapsed(new Set())
+    setLayoutBlocks([])
+    setLayoutTruncated(false)
+    setLayoutTotal(0)
+    setLayoutLoading(false)
+    setLayoutError('')
+  }, [doc])
+
+  const loadPdfInfo = async (d: PDFDocumentProxy) => {
+    const seq = ++infoLoadSeq.current
+    setInfoLoading(true)
+    setInfoError('')
+    try {
+      const [meta, mark] = await Promise.all([
+        d.getMetadata(),
+        d.getMarkInfo().catch(() => null),
+      ])
+      if (seq !== infoLoadSeq.current) return
+      const next = pdfInfoFromInfo(meta.info as Record<string, unknown>)
+      setPdfInfo(next)
+      setPdfDraft(next)
+      setPdfMarkInfo(mark)
+      infoDocRef.current = d
+    } catch (e) {
+      if (seq !== infoLoadSeq.current) return
+      infoDocRef.current = null
+      setInfoError(failStatus(e, '读取文档属性失败'))
+    } finally {
+      if (seq === infoLoadSeq.current) setInfoLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!doc || sideTab !== 'info' || infoDocRef.current === doc) return
+    void loadPdfInfo(doc)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, sideTab])
+
+  const refreshPdfInfo = () => {
+    if (!doc) return
+    infoDocRef.current = null
+    void loadPdfInfo(doc)
+  }
+
+  // v0.310：只读当前页的结构树。页码变了就作废旧请求；失败只报“读不到”，
+  // 不把 null（未标记/该页无 StructParents）说成页面内容不可访问。
+  const loadPdfStruct = async (d: PDFDocumentProxy, page: number) => {
+    const seq = ++structSeq.current
+    setStructLoading(true)
+    setStructError('')
+    setStructTree(null)
+    setStructCollapsed(new Set())
+    setLayoutBlocks([])
+    setLayoutTruncated(false)
+    setLayoutTotal(0)
+    setLayoutLoading(false)
+    setLayoutError('')
+    try {
+      const p = await d.getPage(page)
+      if (seq !== structSeq.current) return
+      const raw = await p.getStructTree()
+      if (seq !== structSeq.current) return
+      const tree = normalizePdfStructTree(raw)
+      setStructTree(tree)
+      if (!tree) {
+        // 未标记页：按文字项几何近似抽块。这里不是 OCR，也不生成结构树。
+        setStructLoading(false)
+        setLayoutLoading(true)
+        try {
+          const geoms = await loadPageGeom(d, page)
+          if (seq !== structSeq.current) return
+          const layout = layoutTextBlocks(geoms)
+          setLayoutBlocks(layout.blocks)
+          setLayoutTruncated(layout.truncated)
+          setLayoutTotal(layout.totalBlocks)
+        } catch (e) {
+          if (seq === structSeq.current) setLayoutError(failStatus(e, '读取版面文字失败'))
+        } finally {
+          if (seq === structSeq.current) setLayoutLoading(false)
+        }
+      }
+    } catch (e) {
+      if (seq !== structSeq.current) return
+      setStructError(failStatus(e, '读取页面结构失败'))
+    } finally {
+      if (seq === structSeq.current) setStructLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!doc || sideTab !== 'info') return
+    void loadPdfStruct(doc, curPage)
+    return () => {
+      // 离开属性页/换页/刷新时作废在途读取，旧页的结构树不能落到新页上。
+      structSeq.current += 1
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, curPage, sideTab, structReload])
+
+  const refreshPdfStruct = () => {
+    if (!doc || sideTab !== 'info') return
+    setStructReload((n) => n + 1)
+  }
+
+  const setInfoField = (key: PdfInfoEditableKey, value: string) => {
+    setPdfDraft((d) => ({ ...d, [key]: value }))
+  }
+
   // 后台补齐每页尺寸（元数据级 getPage，快）：滚动条长度与占位高度尽早精确。
   // 攒批刷新：逐页 setSizes 会让全页占位随每页重渲染一次，批内合并为一次
   useEffect(() => {
@@ -496,12 +861,17 @@ function PdfViewer({ tab }: Props) {
     setQuery('')
     setMatches([])
     setActiveIdx(-1)
-    setFindStatus({ scanning: null, capped: false })
+    setFindStatus({ scanning: null, counting: null, capped: false })
     setSearchOpen(false)
     setOutline([])
+    setOutlineCollapsed(new Set())
     // "页面"是工作区而不是内容视图：页面操作后重载要留在原页签
     setSideTab((t) => (t === 'pages' ? t : 'thumbs'))
+    annoResetRef.current = true
     setAnnos([])
+    setLinks([])
+    setAnnoQuery('')
+    setAnnoKind('all')
     setPop(null)
     setNoteOpen('')
     setTool('text')
@@ -577,6 +947,8 @@ function PdfViewer({ tab }: Props) {
     if (announce) setStatus('正在重新导入标注…')
     ;(async () => {
       const out: PdfAnno[] = []
+      // v0.309：/Link 与标注同一次 getAnnotations 顺路收；不另扫一遍整本。
+      const linkOut: PdfLink[] = []
       // widget（AcroForm 的字段块）与标注同一次 getAnnotations 就有：顺路收，不为表单多付一趟
       const wOut: FormWidget[] = []
       for (let n = 1; n <= d.numPages && !run.cancelled; n++) {
@@ -597,6 +969,9 @@ function PdfViewer({ tab }: Props) {
           contentsObj?: { str?: string }
           lineCoordinates?: number[]
           inkLists?: ArrayLike<ArrayLike<number>>
+          url?: string
+          unsafeUrl?: string
+          dest?: unknown
           hidden?: boolean
         }[]
         for (const a of list) {
@@ -605,6 +980,14 @@ function PdfViewer({ tab }: Props) {
           const tl = { x: x1, y: base.h - y2, w: x2 - x1, h: y2 - y1 }
           const r = toDisplayRect(tl, rot, base)
           const txt = a.contentsObj?.str ?? ''
+          if (a.subtype === 'Link') {
+            if (a.hidden === true) continue
+            // 外部链接先过协议白名单；没有安全 URL 才尝试内部 /Dest。
+            const url = sanitizePdfLinkUrl(a.url ?? a.unsafeUrl)
+            const targetPage = url ? undefined : await resolvePdfDestPage(d, a.dest)
+            if (url || targetPage) linkOut.push({ id: nid(), page: n, rects: [r], url, targetPage })
+            continue
+          }
           if (a.subtype === 'Highlight') {
             out.push({ id: nid(), kind: 'highlight', page: n, rects: [r], color: rgbHex(a.color), text: txt })
           } else if (a.subtype === 'Text') {
@@ -657,7 +1040,10 @@ function PdfViewer({ tab }: Props) {
       }
       if (!run.cancelled) {
         // 收尾是「并」不是「替」：窗口内用户新画的那几枚已经在内存里，整片替换就把它们抹掉了
+        // 导入是基线变化而不是一次编辑：先立 reset 旗，别把「文件里读出来的」记成可撤销的一步。
+        annoResetRef.current = true
         setAnnos((cur) => [...out, ...cur])
+        setLinks(linkOut)
         // 表单：widget 账整片替换；值账以文件为准重建、但用户点过名的字段保留他改的值
         // （与标注「并」的同一句天理：合并那半拍里用户的输入不许被旧文件洗掉）
         const ws = groupWidgets(wOut)
@@ -705,6 +1091,7 @@ function PdfViewer({ tab }: Props) {
   }
 
   useEffect(() => {
+    setLinks([])
     if (doc) readAnnos(doc)
     return () => {
       const r = annosRunRef.current
@@ -833,6 +1220,8 @@ function PdfViewer({ tab }: Props) {
   // —— 缩略图：固定小宽独立渲染，进视口即画、离开即释放（量小不上位图缓存）——
   const thumbEl = (n: number) =>
     thumbsRef.current?.querySelector<HTMLElement>(`[data-thumb="${n}"]`) ?? null
+  const pageRowEl = (n: number) =>
+    pagesRef.current?.querySelector<HTMLElement>(`[data-page-row="${n}"]`) ?? null
 
   const renderThumb = async (n: number) => {
     const d = docRef.current
@@ -908,23 +1297,56 @@ function PdfViewer({ tab }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc, sideOpen, sideTab, doc?.numPages])
 
-  // 当前页缩略图跟随视口（active 样式由渲染侧 className 给出）
+  // v0.307：当前页在缩略图/页列表里跟随。只算侧栏容器自己的 scrollTop，
+  // 不再用 scrollIntoView——后者会连带滚动外层页面，长文档跳页时会把阅读位置拽走。
   useEffect(() => {
-    if (!sideOpen || sideTab !== 'thumbs') return
-    thumbEl(curPage)?.scrollIntoView({ block: 'nearest' })
+    if (!sideOpen || (sideTab !== 'thumbs' && sideTab !== 'pages')) return
+    const host = sideTab === 'thumbs' ? thumbsRef.current : pagesRef.current
+    const el = sideTab === 'thumbs' ? thumbEl(curPage) : pageRowEl(curPage)
+    if (!host || !el) return
+    const hr = host.getBoundingClientRect()
+    const er = el.getBoundingClientRect()
+    const next = thumbScrollTop({
+      top: er.top - hr.top + host.scrollTop,
+      height: er.height,
+      scrollTop: host.scrollTop,
+      viewport: host.clientHeight,
+      margin: 8,
+    })
+    if (next !== null && Math.abs(next - host.scrollTop) > 1) host.scrollTop = next
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [curPage, sideOpen, sideTab, doc])
+
+  // v0.280：侧栏行元素按数据缓存，换页只改旧/新两枚 active class。
+  useEffect(() => {
+    if (!sideOpen || (sideTab !== 'thumbs' && sideTab !== 'pages')) return
+    const root = sideTab === 'thumbs' ? thumbsRef.current : pagesRef.current
+    if (!root) return
+    root.querySelectorAll('.pdf-thumb.active, .pdf-page-row.active').forEach((el) => el.classList.remove('active'))
+    const target = root.querySelector<HTMLElement>(
+      sideTab === 'thumbs' ? `[data-thumb="${curPage}"]` : `[data-page-row="${curPage}"]`,
+    )
+    target?.classList.add('active')
+  }, [curPage, sideOpen, sideTab, doc?.numPages])
 
   // 缩放变化：占位尺寸由 style 重算；可见页释放后按新 scale 重画（done 槽位不重入，需先 free）
   useEffect(() => {
     if (!doc || !scrollRef.current) return
     const sr = scrollRef.current.getBoundingClientRect()
-    const visible = [...scrollRef.current.querySelectorAll<HTMLElement>('[data-page]')]
-      .filter((el) => {
-        const r = el.getBoundingClientRect()
-        return r.bottom > sr.top - PRERENDER_MARGIN_PX && r.top < sr.bottom + PRERENDER_MARGIN_PX
-      })
-      .map((el) => Number(el.dataset.page))
+    // v0.277：页顶/页底单调，二分出首尾页，只给可见段发 free/render；
+    // 不再把 2300 页逐一 getBoundingClientRect 过滤。
+    const pages = scrollRef.current.children
+    const range = visiblePageRange(
+      pages.length,
+      (i) => pages[i].getBoundingClientRect(),
+      sr.top,
+      sr.bottom,
+      PRERENDER_MARGIN_PX,
+    )
+    const visible: number[] = []
+    if (range) {
+      for (let i = range.first; i <= range.last; i++) visible.push(i + 1)
+    }
     visible.forEach((n) => freePage(n))
     queueMicrotask(() => visible.forEach((n) => void renderPage(n)))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -938,12 +1360,14 @@ function PdfViewer({ tab }: Props) {
     const onScroll = () => {
       cancelAnimationFrame(raf)
       raf = requestAnimationFrame(() => {
-        const top = el.getBoundingClientRect().top + 2
-        let cur = 1
-        for (const p of el.querySelectorAll<HTMLElement>('[data-page]')) {
-          if (p.getBoundingClientRect().top <= top) cur = Number(p.dataset.page)
-          else break
-        }
+        // v0.275：容器里只有页占位，children 顺序就是页序；页顶单调，
+        // 二分定位当前页，不再从第 1 页逐页 getBoundingClientRect。
+        const pages = el.children
+        const cur = pageAtViewportTop(
+          pages.length,
+          (i) => pages[i].getBoundingClientRect().top,
+          el.getBoundingClientRect().top + 2,
+        )
         setCurPage(cur)
       })
     }
@@ -955,7 +1379,7 @@ function PdfViewer({ tab }: Props) {
   }, [doc])
 
   // —— 全文搜索：文本索引按页惰性缓存，命中定位到页内文字层 span 区间 ——
-  const loadPageText = async (d: PDFDocumentProxy, n: number): Promise<PageText> => {
+  const loadPageText = async (d: PDFDocumentProxy, n: number, cache = true): Promise<PageText> => {
     const hit = pageTexts.current.get(n)
     if (hit) return hit
     const p = await d.getPage(n)
@@ -968,7 +1392,8 @@ function PdfViewer({ tab }: Props) {
       acc += s.length
     }
     const t: PageText = { items, full: items.join(''), starts }
-    pageTexts.current.set(n, t)
+    // v0.283：统计总数会扫完整本，未命中的页只数不囤——否则 2300 页全文会一直挂在缓存里
+    if (cache) pageTexts.current.set(n, t)
     return t
   }
   // OCR 当前页：从页面 DOM 拿已渲染的 canvas（当前页一定在 DOM 里，比 LRU 位图缓存可靠），
@@ -1100,13 +1525,20 @@ function PdfViewer({ tab }: Props) {
     setTeErr('')
   }
 
+  // v0.281：页壳吃稳定回调，点击时才读最新的 tePick；否则每次渲染换函数会把 memo 打穿
+  const tePickRef = useRef(tePick)
+  tePickRef.current = tePick
+  const onPageTextPick = useCallback((e: React.MouseEvent<HTMLDivElement>, n: number) => {
+    void tePickRef.current(e, n)
+  }, [])
+
   const runSearch = async (raw: string, seq: number) => {
     const d = docRef.current
     const q = raw.trim().toLowerCase()
     if (!d || !q) {
       setMatches([])
       setActiveIdx(-1)
-      setFindStatus({ scanning: null, capped: false })
+      setFindStatus({ scanning: null, counting: null, capped: false })
       return
     }
     const total = d.numPages
@@ -1153,7 +1585,7 @@ function PdfViewer({ tab }: Props) {
         sinceHits = 0
         sincePages = 0
         setMatches([...found])
-        setFindStatus({ scanning: { scanned: n, total }, capped })
+        setFindStatus({ scanning: { scanned: n, total }, counting: null, capped })
         if (!focused && found.length) {
           focused = true
           focusFirst()
@@ -1162,13 +1594,48 @@ function PdfViewer({ tab }: Props) {
     }
     if (seq !== searchSeq.current || !aliveRef.current) return
     setMatches(found)
-    setFindStatus({ scanning: null, capped })
+    setFindStatus({ scanning: null, counting: null, capped })
     if (!found.length) {
       setActiveIdx(-1)
       return
     }
     // 命中一直等到扫完才出现（或中途只发过没命中的进度）时，这一趟的最后一次定位仍要说得出
     if (!focused) focusFirst()
+  }
+
+  /**
+   * v0.283：用户主动「统计总数」。默认搜索在 500 条处截断以省时间；这里只数不存，
+   * 从第 1 页扫到末页，matches 仍只保留前 500 条。换词/换文档/卸载任一处让 seq 变，
+   * 这一趟在下一页 await 之后自行退出；取字失败则退回「500+」未知总数那一档，按钮可重试。
+   */
+  const countAllHits = async () => {
+    const d = docRef.current
+    const q = query.trim().toLowerCase()
+    if (!d || !q || !findStatus.capped || findStatus.counting) return
+    const seq = searchSeq.current
+    const total = d.numPages
+    let hits = 0
+    let lastAt = performance.now()
+    let sincePages = 0
+    setFindStatus({ scanning: null, counting: { scanned: 0, total }, capped: true })
+    try {
+      for (let n = 1; n <= total; n++) {
+        const t = await loadPageText(d, n, false)
+        if (seq !== searchSeq.current || !aliveRef.current) return
+        hits += countTextHits(t.full, q)
+        sincePages++
+        if (shouldPublish(performance.now(), lastAt, 0, sincePages)) {
+          lastAt = performance.now()
+          sincePages = 0
+          setFindStatus({ scanning: null, counting: { scanned: n, total }, capped: true })
+        }
+      }
+      if (seq !== searchSeq.current || !aliveRef.current) return
+      setFindStatus({ scanning: null, counting: null, capped: true, totalHits: hits })
+    } catch {
+      if (seq !== searchSeq.current || !aliveRef.current) return
+      setFindStatus({ scanning: null, counting: null, capped: true })
+    }
   }
 
   /**
@@ -1316,7 +1783,9 @@ function PdfViewer({ tab }: Props) {
     setMatches([])
     setActiveIdx(-1)
     setFindStatus(
-      query.trim() ? { scanning: { scanned: 0, total: doc.numPages }, capped: false } : { scanning: null, capped: false }
+      query.trim()
+        ? { scanning: { scanned: 0, total: doc.numPages }, counting: null, capped: false }
+        : { scanning: null, counting: null, capped: false }
     )
     const timer = setTimeout(() => void runSearch(query, seq), SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(timer)
@@ -1335,10 +1804,7 @@ function PdfViewer({ tab }: Props) {
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey) return
       e.preventDefault()
-      setScale((s) => {
-        const next = e.deltaY < 0 ? s * 1.1 : s / 1.1
-        return Math.min(SCALE_MAX, Math.max(SCALE_MIN, +next.toFixed(3)))
-      })
+      setScale((s) => pdfScaleBy(s, e.deltaY < 0))
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
@@ -1346,6 +1812,8 @@ function PdfViewer({ tab }: Props) {
 
   const searchOpenRef = useRef(searchOpen)
   searchOpenRef.current = searchOpen
+  // v0.262：Ctrl+A 的落点（定义在 doneRef 就绪之后，这里只存最新函数）
+  const selectPageTextRef = useRef<() => void>(() => {})
   const gotoMatchRef = useRef(gotoMatch)
   gotoMatchRef.current = gotoMatch
   useEffect(() => {
@@ -1355,6 +1823,75 @@ function PdfViewer({ tab }: Props) {
         e.preventDefault()
         gotoMatchRef.current(e.shiftKey ? -1 : 1)
         return
+      }
+      // v0.262：Ctrl+＋/－/0 缩放、Ctrl+A 全选本页文字。
+      // 缩放四入口（按钮/滚轮/键盘/右键）共用 pdfScaleBy；Ctrl+A 在输入框里让给浏览器。
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.key === '=' || e.key === '+') {
+          e.preventDefault()
+          zoomIn()
+          return
+        }
+        if (e.key === '-' || e.key === '_') {
+          e.preventDefault()
+          zoomOut()
+          return
+        }
+        if (e.key === '0') {
+          e.preventDefault()
+          setScale(1)
+          return
+        }
+        if (e.key.toLowerCase() === 'a') {
+          const el = document.activeElement as HTMLElement | null
+          const tag = (el?.tagName ?? '').toLowerCase()
+          if (tag !== 'input' && tag !== 'textarea' && el?.isContentEditable !== true) {
+            e.preventDefault()
+            selectPageTextRef.current()
+            return
+          }
+        }
+      }
+      // v0.265：PageUp/PageDown 滚一屏、Home/End 到文档顶/底。不跳「下一页」——
+      // 放大后一页比视口高，跳页会吃掉下半截。Ctrl/Alt/Shift 不认（Ctrl+PageUp/
+      // PageDown 是外壳切标签）；输入框里的这几个键仍是文本/数值编辑，整段让开。
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        const el = document.activeElement as HTMLElement | null
+        const tag = (el?.tagName ?? '').toLowerCase()
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && el?.isContentEditable !== true) {
+          const host = scrollRef.current
+          const target = host
+            ? pageScrollTarget(e.key, host.scrollTop, host.clientHeight, host.scrollHeight)
+            : null
+          if (target !== null) {
+            e.preventDefault()
+            host!.scrollTo({ top: target })
+            return
+          }
+        }
+      }
+      // v0.269：标注模式里 Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y 只回放标注这一层。
+      // 输入框/文本框里仍是原生文本撤销；不在标注模式时不抢键，交回外壳。
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && /^[zy]$/i.test(e.key) && toolRef.current === 'anno') {
+        const el = document.activeElement as HTMLElement | null
+        const tag = (el?.tagName ?? '').toLowerCase()
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && el?.isContentEditable !== true) {
+          e.preventDefault()
+          if (/^y$/i.test(e.key) || e.shiftKey) redoAnnoRef.current()
+          else undoAnnoRef.current()
+          return
+        }
+      }
+      // v0.271：标注模式里 Ctrl+D 再制选中标注；没有选中项时不抢浏览器的 Ctrl+D。
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^d$/i.test(e.key) &&
+        toolRef.current === 'anno' && !drawToolRef.current && selRef.current) {
+        const el = document.activeElement as HTMLElement | null
+        const tag = (el?.tagName ?? '').toLowerCase()
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && el?.isContentEditable !== true) {
+          e.preventDefault()
+          duplicateAnnoRef.current()
+          return
+        }
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault()
@@ -1372,6 +1909,64 @@ function PdfViewer({ tab }: Props) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+
+  // v0.262：右键菜单只在这时挂监听：点菜单外 / Esc / 页面滚动都收起，成对移除不常驻。
+  useEffect(() => {
+    if (!ctxMenu) return
+    const close = () => setCtxMenu(null)
+    const onDown = (e: PointerEvent) => {
+      if (!(e.target as HTMLElement)?.closest('.doc-ctx-menu')) close()
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        close()
+      }
+    }
+    const el = scrollRef.current
+    window.addEventListener('pointerdown', onDown)
+    window.addEventListener('keydown', onKey, true)
+    el?.addEventListener('scroll', close, { passive: true })
+    return () => {
+      window.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('keydown', onKey, true)
+      el?.removeEventListener('scroll', close)
+    }
+  }, [ctxMenu])
+
+  // v0.288：缩略图菜单的点外/Esc/滚动收起。缩略图栏自己也会滚，所以两处 scroll 都听。
+  useEffect(() => {
+    if (!thumbMenu) return
+    const close = () => setThumbMenu(null)
+    const onDown = (e: PointerEvent) => {
+      if (!(e.target as HTMLElement)?.closest('.pdf-thumb-menu')) close()
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        close()
+      }
+    }
+    const el = scrollRef.current
+    const thumbs = thumbsRef.current
+    window.addEventListener('pointerdown', onDown)
+    window.addEventListener('keydown', onKey, true)
+    el?.addEventListener('scroll', close, { passive: true })
+    thumbs?.addEventListener('scroll', close, { passive: true })
+    return () => {
+      window.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('keydown', onKey, true)
+      el?.removeEventListener('scroll', close)
+      thumbs?.removeEventListener('scroll', close)
+    }
+  }, [thumbMenu])
+
+  // 离开缩略图栏时立即收起，避免菜单还指着一枚已经不可见的缩略图。
+  useEffect(() => {
+    if (!sideOpen || sideTab !== 'thumbs') setThumbMenu(null)
+  }, [sideOpen, sideTab])
 
   // —— 标注重叠层：固定于页内，PDF pt × scale 换算，缩放天然跟随 ——
 
@@ -1431,7 +2026,7 @@ function PdfViewer({ tab }: Props) {
 
   const addHighlight = (color: string) => {
     if (!pop) return
-    setAnnos((a) => [...a, { id: nid(), kind: 'highlight', page: pop.page, rects: pop.rects, color, text: pop.text }])
+    editAnnos((a) => [...a, { id: nid(), kind: 'highlight', page: pop.page, rects: pop.rects, color, text: pop.text }])
     markDirty(tab.id, true)
     document.getSelection()?.removeAllRanges()
     setPop(null)
@@ -1444,7 +2039,7 @@ function PdfViewer({ tab }: Props) {
     }
     const last = pop.rects[pop.rects.length - 1]
     const r = { x: last.x + last.w + 2, y: last.y, w: 16, h: 16 }
-    setAnnos((a) => [
+    editAnnos((a) => [
       ...a,
       { id: nid(), kind: 'note', page: pop.page, rects: [r], color: ANNO_COLORS[0], text: pop.text, content: pop.content.trim() },
     ])
@@ -1454,27 +2049,90 @@ function PdfViewer({ tab }: Props) {
   }
 
   const removeAnno = (id: string) => {
-    setAnnos((a) => a.filter((x) => x.id !== id))
+    editAnnos((a) => a.filter((x) => x.id !== id))
     markDirty(tab.id, true)
     setNoteOpen('')
     if (selRef.current === id) setSelAnno(null)
   }
 
   const updateNote = (id: string, content: string) => {
-    setAnnos((a) => a.map((x) => (x.id === id ? { ...x, content } : x)))
+    editAnnos((a) => a.map((x) => (x.id === id ? { ...x, content } : x)), `note:${id}`)
     markDirty(tab.id, true)
   }
 
   const recolorAnno = (id: string, color: string) => {
-    setAnnos((a) => a.map((x) => (x.id === id ? { ...x, color } : x)))
+    editAnnos((a) => a.map((x) => (x.id === id ? { ...x, color } : x)), `color:${id}`)
     markDirty(tab.id, true)
   }
 
   /** 改一枚标注上的任意几个字段（文本框用它改字与字号） */
   const updateAnno = (id: string, patch: Partial<PdfAnno>) => {
-    setAnnos((a) => a.map((x) => (x.id === id ? { ...x, ...patch } : x)))
+    editAnnos((a) => a.map((x) => (x.id === id ? { ...x, ...patch } : x)), `patch:${id}`)
     markDirty(tab.id, true)
   }
+
+  // 方向键微调：矩形与折线一起平移；`nudge:<id>` 让按住的这一串只留一步撤销。
+  const nudgeSelected = (id: string, dx: number, dy: number) => {
+    if (!annosRef.current.some((a) => a.id === id)) return
+    editAnnos((a) => a.map((x) => (x.id === id ? nudgeAnno(x, dx, dy) : x)), `nudge:${id}`)
+    markDirty(tab.id, true)
+  }
+  nudgeAnnoRef.current = nudgeSelected
+
+  // 再制：新 id + 右下错开 8pt；选中副本，连续 Ctrl+D 会一圈圈错开而不是叠死。
+  const duplicateSelected = () => {
+    const id = selRef.current
+    if (!id) return
+    const src = annosRef.current.find((a) => a.id === id)
+    if (!src) return
+    const nextId = nid()
+    const copy = duplicateAnno(src, nextId)
+    editAnnos((list) => [...list, copy])
+    setSelAnno(nextId)
+    setNoteOpen('')
+    setTextBoxOpen('')
+    setPop(null)
+    markDirty(tab.id, true)
+    doneRef.current?.show([], '已再制标注')
+  }
+  duplicateAnnoRef.current = duplicateSelected
+
+  // 撤销/重做只回放标注这一层；页面几何与表单值不在快照里，也不该被这条历史假装覆盖。
+  const applyAnnoHistory = (next: PdfAnno[], label: string) => {
+    annoApplyRef.current = true
+    setAnnos(next)
+    // 撤销改色/拖动时别把仍在的选中项一起收掉；只有回放后那枚真没了才清。
+    const keep = selRef.current
+    if (!keep || !next.some((a) => a.id === keep)) setSelAnno(null)
+    setNoteOpen('')
+    setTextBoxOpen('')
+    setPop(null)
+    setDraft(null)
+    markDirty(tab.id, true)
+    doneRef.current?.show([], label)
+    bumpAnnoHist()
+  }
+
+  const undoAnno = () => {
+    const next = annoHist.undo(annosRef.current)
+    if (!next) {
+      doneRef.current?.show([], '没有可撤销的标注编辑')
+      return
+    }
+    applyAnnoHistory(next, '已撤销标注编辑')
+  }
+
+  const redoAnno = () => {
+    const next = annoHist.redo(annosRef.current)
+    if (!next) {
+      doneRef.current?.show([], '没有可重做的标注编辑')
+      return
+    }
+    applyAnnoHistory(next, '已重做标注编辑')
+  }
+
+  undoAnnoRef.current = undoAnno
+  redoAnnoRef.current = redoAnno
 
   // 表单值编辑：进了 touched 账才会在保存时写回文件
   const setFormValue = (name: string, v: string | boolean | string[]) => {
@@ -1547,7 +2205,7 @@ function PdfViewer({ tab }: Props) {
       const w = STAMP_W_PT
       const h = w / img.ratio
       const r = { x: pt[0] - w / 2, y: pt[1] - h / 2, w, h }
-      setAnnos((list) => [...list, { id: nid(), kind: 'stamp', page: n, rects: [r], color: ANNO_COLORS[0], data: img.src }])
+      editAnnos((list) => [...list, { id: nid(), kind: 'stamp', page: n, rects: [r], color: ANNO_COLORS[0], data: img.src }])
       markDirty(tab.id, true)
       e.stopPropagation()
       return
@@ -1559,7 +2217,7 @@ function PdfViewer({ tab }: Props) {
       const h = fs * 1.6
       const r = { x: pt[0], y: pt[1] - fs * 1.2, w, h }
       const id = nid()
-      setAnnos((list) => [
+      editAnnos((list) => [
         ...list,
         { id, kind: 'textbox', page: n, rects: [r], color: ANNO_COLORS[0], content: '', fs },
       ])
@@ -1611,21 +2269,22 @@ function PdfViewer({ tab }: Props) {
       return
     }
     const polys = d.polys.map((s) => s.map((p) => [...p]))
-    setAnnos((list) => [...list, { id: nid(), kind: d.kind, page: d.page, rects: [bboxOf(polys)], polys, color: ANNO_COLORS[0] }])
+    editAnnos((list) => [...list, { id: nid(), kind: d.kind, page: d.page, rects: [bboxOf(polys)], polys, color: ANNO_COLORS[0] }])
     markDirty(tab.id, true)
     setDraft(null)
   }
 
   useEffect(() => {
-    const onMove = (e: PointerEvent) => {
+    // v0.272：pointermove 只记最新点，rAF 每帧最多提交一次；抬手前 flush 最后一小段。
+    const moveGate = createFrameGate<{ x: number; y: number }>((pt) => {
       const d = dragRef.current
       if (!d) return
-      const dx = e.clientX - d.sx
-      const dy = e.clientY - d.sy
+      const dx = pt.x - d.sx
+      const dy = pt.y - d.sy
       if (!d.moved && Math.hypot(dx, dy) < 3) return
       d.moved = true
       const sc = scaleRef.current
-      setAnnos((list) =>
+      editAnnos((list) =>
         list.map((a) =>
           a.id === d.id
             ? {
@@ -1637,10 +2296,16 @@ function PdfViewer({ tab }: Props) {
               }
             : a,
         ),
+        `move:${d.id}`,
       )
       markDirty(tab.id, true)
+    })
+    const onMove = (e: PointerEvent) => {
+      if (!dragRef.current) return
+      moveGate.push({ x: e.clientX, y: e.clientY })
     }
     const onUp = () => {
+      moveGate.flush()
       const d = dragRef.current
       if (!d) return
       if (d.moved) suppressClick.current = d.id
@@ -1649,6 +2314,7 @@ function PdfViewer({ tab }: Props) {
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     return () => {
+      moveGate.cancel()
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
     }
@@ -1671,19 +2337,45 @@ function PdfViewer({ tab }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // v0.270：选中标注后方向键微调 1pt、Shift 十倍。只在标注模式且没端起画笔时接管；
+  // 输入框/下拉/可编辑区让位，带 Ctrl/Meta/Alt 的组合也放回外壳或系统。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      const d = annoNudgeDelta(e.key, e.shiftKey)
+      if (!d) return
+      if (toolRef.current !== 'anno' || drawToolRef.current) return
+      const id = selRef.current
+      if (!id) return
+      const t = e.target as HTMLElement
+      if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return
+      if (t instanceof HTMLSelectElement || t.isContentEditable) return
+      e.preventDefault()
+      nudgeAnnoRef.current(id, d.dx, d.dy)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   // —— 标注写回：pdf-lib 删旧自有注解（Highlight/Text/Square/…，留链接等）→ 按模型重加 → 覆盖原文件 ——
   // 页面操作（旋转/删除/合并）写盘前也要先把内存标注落进去，所以抽成函数给两处共用
-  const writeAnnosTo = async (path: string) => {
+  const writeAnnosTo = async (path: string, infoOverride?: PdfDocInfo) => {
       // 就绪账记的是「哪一份 doc 已经整片读完」：doc 还没来、正在逐页扫、读到一半失败、reload 换出新 doc——
       // 这几种在内存里都不是文件的视图，而这一趟是「整片清旧注解 + 按内存重加」，此刻写就是在覆盖文件
       // 两条写通道（Ctrl+S 那一路与工具条的页面操作）都只认这一处：抛出去，各自现成的 catch 会说这一句
       const d = docRef.current
       if (!d || annosReadRef.current !== d) throw new Error('标注还没读全，这一趟没写文件（现在存会抹掉还没读进来的标注），等读全再存')
       const list = annosRef.current
+      const info = infoOverride ?? infoDraftForSaveRef.current
       // pdf-lib 1.17 无高层标注 API：用 context 手建 /Annot 字典（Highlight/Text 标准注解，其他阅读器可见）
       const { PDFDocument, PDFName, PDFDict, PDFHexString, PDFBool } = await import('pdf-lib')
       const bytes = await readBytes(path)
       const pdoc = await PDFDocument.load(bytes, { updateMetadata: false, parseSpeed: PDF_OBJECTS_PER_TICK })
+      // v0.308：属性写回和标注同走这一趟，避免“属性已写、待保存的标注还在内存”的两套账。
+      // Creator/Producer/日期不在这里改：那些是文件来源，不是用户可以自封的字段。
+      if (info) {
+        applyPdfInfo(pdoc, info)
+      }
       const stampAccounts: string[] = []
       const teAccounts: string[] = []
       const pages = pdoc.getPages()
@@ -1908,13 +2600,54 @@ function PdfViewer({ tab }: Props) {
       })
       await writeBytes(path, out)
       markDirty(tab.id, false)
+      if (info) {
+        setPdfInfo(info)
+        setPdfDraft(info)
+      }
   }
   const writeAnnosRef = useRef(writeAnnosTo)
   writeAnnosRef.current = writeAnnosTo
 
+  const savePdfInfo = async () => {
+    const path = tab.path
+    if (!path || !doc || !infoDirty.length || infoSaving) return
+    setInfoSaving(true)
+    setStatus('正在写入文档属性…')
+    try {
+      const next = normalizePdfInfo(pdfDraft)
+      await writeAnnosRef.current(path, next)
+      setStatus('文档属性已写回')
+      setTimeout(() => setStatus(''), 3000)
+    } catch (e) {
+      setStatus(failStatus(e, '文档属性写入失败'))
+    } finally {
+      setInfoSaving(false)
+    }
+  }
+
   // 「已保存」那句的收尾时钟（与表格头共用 lib/save-status.ts 那一份）
   const doneRef = useRef<ReturnType<typeof saveDoneTimer> | null>(null)
   if (!doneRef.current) doneRef.current = saveDoneTimer(setStatus)
+
+  // v0.262：全选当前页的文字层。只选 pdf.js 铺出来的这一页，不跨页——
+  // 跨页全选的 DOM Range 在逐页虚拟渲染下并不可靠，而且用户要的多半是「这一页的正文」。
+  // 扫描件没有文字层（或还没铺好）时说清出路，不假装选中了 0 个字。
+  const selectPageText = () => {
+    const n = curPageRef.current
+    const layer = pageEl(n)?.querySelector<HTMLElement>('.pdf-textlayer')
+    if (!layer || !layer.textContent?.trim()) {
+      setStatus('本页没有可选文字（扫描件可先用 OCR）')
+      return
+    }
+    const range = document.createRange()
+    range.selectNodeContents(layer)
+    const sel = window.getSelection()
+    if (!sel) return
+    sel.removeAllRanges()
+    sel.addRange(range)
+    doneRef.current!.show([], `已选中第 ${n} 页文字`)
+  }
+  selectPageTextRef.current = selectPageText
 
   // —— 打印：逐页栅格化（144 DPI）→ 内存标注/图章/表单值画进位图（所见即所得）→
   // PrintToPdf 落盘一份打印版 PDF。逐张 canvas 立刻转 JPEG 释放位图，大文档才不至于攒爆内存 ——
@@ -2108,18 +2841,24 @@ function PdfViewer({ tab }: Props) {
   const pageOp = async (
     label: string,
     run: (path: string, pages: number[]) => Promise<string>,
+    explicitPages?: number[],
+    keepPage?: number,
   ) => {
     const path = tab.path
     if (!path || !doc || pageBusy) return
     const pages = [...pageSel]
       .filter((n) => n >= 1 && n <= doc.numPages)
       .sort((a, b) => a - b)
-    const targets = pages.length ? pages : [Math.min(curPage, doc.numPages)]
+    const targets = explicitPages?.length
+      ? explicitPages
+      : pages.length
+        ? pages
+        : [Math.min(curPage, doc.numPages)]
     setPageBusy(true)
     setStatus(`${label}…`)
     try {
       await writeAnnosRef.current(path)
-      keepPageRef.current = curPage
+      keepPageRef.current = keepPage ?? curPage
       const msg = await run(path, targets)
       setPageSel(new Set())
       reloadDoc()
@@ -2196,6 +2935,25 @@ function PdfViewer({ tab }: Props) {
         : '已在边界，页序未变'
     })
 
+  // v0.285：缩略图拖到目标位置（0-based 页下标）。单页重排仍走已经验过页树搬运的
+  // movePagesInPlace：delta = to - from，等价于把这一页逐格挪到目标位；落点页在重载后
+  // 保持可见，而不是仍停在原来的页号（内容和页号已经错位）。
+  // pageOp 的 explicitPages 让「选中了多页但只拖其中一页」时只搬被拖的那一页。
+  const opMoveTo = (from: number, to: number) => {
+    const total = doc?.numPages ?? 0
+    if (pageBusy || from === to || from < 0 || to < 0 || from >= total || to >= total) return
+    void pageOp(
+      '拖动排序页面',
+      async (path, pages) => {
+        const { moved } = await movePagesInPlace(path, pages, to - from)
+        return moved ? `已把第 ${from + 1} 页拖到第 ${to + 1} 位` : '页序未变'
+      },
+      [from + 1],
+      to + 1,
+    )
+  }
+  movePageToRef.current = opMoveTo
+
   const opExtract = async () => {
     if (!tab.path) return
     const stem = baseName(tab.path).replace(/\.pdf$/i, '')
@@ -2227,14 +2985,14 @@ function PdfViewer({ tab }: Props) {
     })
   }
 
-  const togglePage = (n: number) => {
+  const togglePage = useCallback((n: number) => {
     setPageSel((s) => {
       const next = new Set(s)
       if (next.has(n)) next.delete(n)
       else next.add(n)
       return next
     })
-  }
+  }, [])
 
   // "1-3,5" 这类表达式一次性换成勾选集合；全空即清空选择
   const applySpec = () => {
@@ -2438,6 +3196,8 @@ function PdfViewer({ tab }: Props) {
   }
 
   // 无障碍（v0.239）：图标按钮没有可读名，用 title 作 aria-label；切换态用 aria-pressed / aria-disabled 播报。
+  const canUndoAnno = annoHist.canUndo()
+  const canRedoAnno = annoHist.canRedo()
   const btn = (label: string, onClick: () => void, disabled = false, title?: string) => (
     <button key={label + title} type="button" className="tb-btn"
       onClick={onClick} disabled={disabled} title={title}
@@ -2448,9 +3208,24 @@ function PdfViewer({ tab }: Props) {
 
   // v0.184：跳页统一在这里钳制（与 Writer 打印预览共用 clampPage 单一事实源）。
   // 此前工具条里散着 Math.max / Math.min / 「越界就不跳」三种口径，首页/末页更没有入口
-  const gotoPage = (n: number) => {
-    const el = pageEl(clampPdfPage(n, doc?.numPages ?? 1))
+  const gotoPage = useCallback((n: number) => {
+    const el = scrollRef.current?.querySelector<HTMLElement>(
+      `[data-page="${clampPdfPage(n, docRef.current?.numPages ?? 1)}"]`,
+    )
     el?.scrollIntoView({ block: 'start' })
+  }, [])
+
+  // v0.309：链接热区。URL 已在读侧过白名单，这里不再二次解释；内部目标直接跳页。
+  const openPdfLink = async (l: PdfLink) => {
+    if (l.url) {
+      try {
+        await openUrl(l.url)
+      } catch (e) {
+        setStatus(failStatus(e, '打开链接失败'))
+      }
+      return
+    }
+    if (l.targetPage) gotoPage(l.targetPage)
   }
 
   // v0.185：自动缩放两档，与 Impress 共用 view-zoom 的 fitZoom。页面尺寸取
@@ -2466,12 +3241,185 @@ function PdfViewer({ tab }: Props) {
     setScale(Math.min(SCALE_MAX, Math.max(SCALE_MIN, z)))
   }
 
-  const est = sizes[1] ?? { w: 595, h: 842 }
+  const est = sizes[1] ?? DEFAULT_PAGE_SIZE
   const numPages = doc?.numPages ?? 0
+  // v0.280：只建当前打开的那一栏；行元素只在页数/尺寸/选中集变化时重建。
+  // curPage 只由上面的 effect 改两枚 active class，滚动换页不再重造 2300 行。
+  // 建行时读 curPageRef，行重建后仍能直接带出当前页高亮。
+  const thumbRows = useMemo(() => {
+    if (!sideOpen || sideTab !== 'thumbs') return []
+    return Array.from({ length: numPages }, (_, i) => i + 1).map((n) => {
+      const sz = sizes[n] ?? est
+      return (
+        <div
+          key={n}
+          data-thumb={n}
+          draggable={numPages > 1}
+          title={numPages < 2 ? undefined : '拖动调整页序（单页）；多选整体平移请用「页面」栏 ↑/↓'}
+          className={`pdf-thumb${n === curPageRef.current ? ' active' : ''}`}
+          style={{ height: Math.floor((THUMB_W * sz.h) / sz.w) }}
+          onDragStart={(e) => {
+            if (pageBusyRef.current || numPages < 2) {
+              e.preventDefault()
+              return
+            }
+            pageDragFromRef.current = n - 1
+            e.dataTransfer.effectAllowed = 'move'
+            e.dataTransfer.setData('text/plain', String(n - 1))
+          }}
+          onDragOver={(e) => {
+            if (pageDragFromRef.current === null) return
+            e.preventDefault()
+            e.dataTransfer.dropEffect = 'move'
+            const prev = pageDropElRef.current
+            if (prev && prev !== e.currentTarget) prev.classList.remove('pdf-thumb-drop')
+            pageDropElRef.current = e.currentTarget
+            e.currentTarget.classList.add('pdf-thumb-drop')
+          }}
+          onDrop={(e) => {
+            const from = pageDragFromRef.current
+            pageDragFromRef.current = null
+            pageDropElRef.current?.classList.remove('pdf-thumb-drop')
+            pageDropElRef.current = null
+            if (from === null) return
+            e.preventDefault()
+            // drop 后 WebView 可能补发 click；窗口内的 click 不切页，免得落点被抢成当前页
+            suppressPageClickUntilRef.current = performance.now() + 300
+            movePageToRef.current(from, n - 1)
+          }}
+          onDragEnd={() => {
+            pageDragFromRef.current = null
+            pageDropElRef.current?.classList.remove('pdf-thumb-drop')
+            pageDropElRef.current = null
+          }}
+          onClick={() => {
+            if (performance.now() < suppressPageClickUntilRef.current) return
+            gotoPage(n)
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            setCtxMenu(null)
+            setThumbMenu({ x: e.clientX, y: e.clientY, page: n })
+          }}
+        >
+          <canvas />
+          <span className="pdf-thumb-no">{n}</span>
+        </div>
+      )
+    })
+  }, [sideOpen, sideTab, numPages, sizes, est, gotoPage])
+  const pageRows = useMemo(() => {
+    if (!sideOpen || sideTab !== 'pages') return []
+    return Array.from({ length: numPages }, (_, i) => i + 1).map((n) => {
+      const sz = sizes[n] ?? est
+      return (
+        <div
+          key={n}
+          data-page-row={n}
+          className={`pdf-page-row${n === curPageRef.current ? ' active' : ''}${pageSel.has(n) ? ' sel' : ''}`}
+          onClick={() => togglePage(n)}
+        >
+          <input type="checkbox" checked={pageSel.has(n)} readOnly />
+          <button
+            className="pdf-page-jump"
+            title="滚到此页"
+            onClick={(e) => {
+              e.stopPropagation()
+              gotoPage(n)
+            }}
+          >
+            第 {n} 页
+          </button>
+          <span className="pdf-page-dim">
+            {Math.round(sz.w)}×{Math.round(sz.h)}
+          </span>
+        </div>
+      )
+    })
+  }, [sideOpen, sideTab, numPages, sizes, est, pageSel, gotoPage, togglePage])
   const nav = pageNav(curPage, numPages)
   // 闸门此刻关着（这一份 doc 还没整片读完）⇒ 写回会被拒，而侧栏要给用户一枚能办事的把手而不是让他猜。
   // 吃的是**状态** annosRead 而不是那枚渲染期镜像：这里要的是「界面此刻承不承认已读全」
   const annosPending = doc !== null && annosRead !== doc
+  // v0.283：500 条截断的两种「不全」——总数还没数，或已经数出比已列更多。
+  // 替换范围必须跟着这两档说实话，不能把「已列 500 条」写成「全部」。
+  const cappedUnknown = findStatus.capped && findStatus.totalHits === undefined
+  const replaceOnlyListed = cappedUnknown || (findStatus.totalHits ?? 0) > matches.length
+
+  // v0.262：右键菜单执行口。菜单只列视图/文字动作，写盘类（旋转/删除/合并）留在侧栏。
+  // 选中的文字在打开菜单那一刻已快照进 ctxMenu.text，按钮抢焦点也不影响复制。
+  const copyCtxText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      doneRef.current!.show([], '已复制选中文字')
+    } catch (err) {
+      setStatus(failStatus(err, '复制失败'))
+    }
+  }
+  const runCtx = (id: string, menu: { text: string }) => {
+    switch (id) {
+      case 'copy': void copyCtxText(menu.text); break
+      case 'selectAllText': selectPageText(); break
+      case 'zoomIn': zoomIn(); break
+      case 'zoomOut': zoomOut(); break
+      case 'actualSize': setScale(1); break
+      case 'fitWidth': void fitTo('width'); break
+      case 'fitPage': void fitTo('page'); break
+      case 'prevPage': gotoPage(nav.prev); break
+      case 'nextPage': gotoPage(nav.next); break
+      case 'print': void doPrint(); break
+    }
+  }
+
+  // v0.288：缩略图右键的显式页操作。每条都只针对右键落下的那一页，
+  // 不用 pageSel 定目标，避免「侧栏里还选着 3 页」时误把整组搬走；
+  // pageOp 成功后仍按它自己的口径清空选择并重载。
+  const runThumbPageCtx = (id: string, page: number) => {
+    const total = docRef.current?.numPages ?? 0
+    if (!tab.path || page < 1 || page > total) return
+    if (id === 'gotoPage') {
+      gotoPage(page)
+      return
+    }
+    if (pageBusyRef.current) return
+    if (id === 'duplicatePage') {
+      void pageOp(
+        '复制此页',
+        async (path, pages) => {
+          const { total: after, copied } = await duplicatePagesInPlace(path, pages)
+          return copied ? `已复制第 ${page} 页，共 ${after} 页` : '没有可复制的页'
+        },
+        [page],
+        page,
+      )
+      return
+    }
+    if (id === 'insertBlankAfter') {
+      void pageOp(
+        '插入空白页',
+        async (path, pages) => {
+          const after = await insertBlankPagesInPlace(path, pages, 1)
+          return `已在此页后插入 1 页空白页，共 ${after} 页`
+        },
+        [page],
+        page,
+      )
+      return
+    }
+    if (id === 'rotateLeftPage' || id === 'rotateRightPage') {
+      const delta = id === 'rotateLeftPage' ? -90 : 90
+      void pageOp(
+        '旋转此页',
+        async (path, pages) => {
+          await rotatePagesInPlace(path, pages, delta)
+          return `已旋转第 ${page} 页 ${delta > 0 ? '顺时针' : '逆时针'} 90°`
+        },
+        [page],
+        page,
+      )
+    }
+  }
 
   return (
     <div className="editor-pane">
@@ -2480,7 +3428,7 @@ function PdfViewer({ tab }: Props) {
           title={statusTip(status)}>
           {statusText(status)}
         </span>
-        <span className="editor-hint">PDF · 选文字加高亮/便签（Ctrl+S 存回文件，表单值与图章一并写回） · ✎ 标注：拖移/改色/删除，▭◯↗✏ 拖拽绘制，🖼 图章点击落章 · 🖨 打印 · Ctrl+滚轮缩放 · Ctrl+F 搜索 · ☰ 侧栏</span>
+        <span className="editor-hint">PDF · 选文字加高亮/便签（Ctrl+S 存回文件，表单值与图章一并写回） · ✎ 标注：拖移/方向键微调（Shift 十倍）/Ctrl+D 再制/改色/删除，▭◯↗✏ 拖拽绘制，🖼 图章点击落章 · 🖨 打印 · PageUp/PageDown 翻页 · Home/End 首末 · Ctrl+滚轮 / Ctrl+＋－0 缩放 · Ctrl+A 全选本页文字 · Ctrl+F 搜索 · ☰ 侧栏</span>
       </div>
       <div className="pdf-toolbar">
         {btn('⏮', () => gotoPage(nav.first), !doc || !nav.canPrev, '首页（第 1 页）')}
@@ -2505,10 +3453,10 @@ function PdfViewer({ tab }: Props) {
         {/* 没打开成功（含刚取消密码）时唯一的出路入口：按同一轮路径重来一遍 */}
         {!doc && tab.path && btn('↻', () => reloadDoc(), false, '重新打开这份 PDF（设了密码的会再问一次）')}
         <span className="tb-sep" />
-        {btn('－', () => setScale((s) => Math.max(SCALE_MIN, +(s / SCALE_STEP).toFixed(3))), scale <= SCALE_MIN, '缩小')}
+        {btn('－', zoomOut, scale <= SCALE_MIN + 0.001, '缩小（Ctrl+－）')}
         <span className="pdf-zoom">{Math.round(scale * 100)}%</span>
-        {btn('＋', () => setScale((s) => Math.min(SCALE_MAX, +(s * SCALE_STEP).toFixed(3))), scale >= SCALE_MAX, '放大')}
-        {btn('100%', () => setScale(1))}
+        {btn('＋', zoomIn, scale >= SCALE_MAX - 0.001, '放大（Ctrl+＋）')}
+        {btn('100%', () => setScale(1), Math.abs(scale - 1) < 0.001, '实际大小（Ctrl+0）')}
         {btn('↔', () => void fitTo('width'), !doc, '适合页宽：按当前页宽铺满窗口')}
         {btn('⤢', () => void fitTo('page'), !doc, '适合整页：当前页连高一起装下')}
         <span className="tb-sep" />
@@ -2582,6 +3530,11 @@ function PdfViewer({ tab }: Props) {
               >
                 🆎
               </button>
+              <span className="tb-sep" />
+              {btn('↶', undoAnno, !canUndoAnno, '撤销标注编辑 (Ctrl+Z)')}
+              {btn('↷', redoAnno, !canRedoAnno, '重做标注编辑 (Ctrl+Shift+Z / Ctrl+Y)')}
+              <span className="tb-sep" />
+              {btn('⧉', duplicateSelected, !selAnno, '再制标注 (Ctrl+D)')}
             </>
           )}
         </span>
@@ -2625,17 +3578,37 @@ function PdfViewer({ tab }: Props) {
                 }
               }}
             />
-            <span className="pdf-search-count">
+            <span
+              className="pdf-search-count"
+              title={
+                findStatus.counting
+                  ? '正在扫完全文统计总数；改搜索词可取消'
+                  : cappedUnknown
+                    ? '默认只保留前 500 条命中；点「统计总数」继续扫完全文'
+                    : replaceOnlyListed
+                      ? `全文共 ${findStatus.totalHits} 处，仅前 ${matches.length} 条可跳转`
+                      : undefined
+              }
+            >
               {findCountText(
                 {
                   scanning: findStatus.scanning,
+                  counting: findStatus.counting,
                   hits: matches.length,
                   active: activeIdx,
                   capped: findStatus.capped,
+                  totalHits: findStatus.totalHits,
                 },
                 query.trim() !== ''
               )}
             </span>
+            {cappedUnknown &&
+              btn(
+                findStatus.counting ? '统计中…' : '统计总数',
+                () => void countAllHits(),
+                !doc || findStatus.counting !== null,
+                '继续扫完剩余页，统计全文命中总数；大文件可能需要几秒，默认搜索不会自动扫'
+              )}
             {btn('▲', () => gotoMatch(-1), !matches.length, '上一个匹配 (Shift+Enter)')}
             {btn('▼', () => gotoMatch(1), !matches.length, '下一个匹配 (Enter)')}
             <span className="pdf-replace">
@@ -2653,7 +3626,14 @@ function PdfViewer({ tab }: Props) {
                 }}
               />
               {btn('替换', () => void replaceMatches(false), !matches.length || !replaceText.trim(), '把当前命中排进改字队列，保存时写回')}
-              {btn('全部替换', () => void replaceMatches(true), !matches.length || !replaceText.trim(), '把全部命中排进改字队列，保存时写回')}
+              {btn(
+                replaceOnlyListed ? `替换前 ${matches.length} 条` : '全部替换',
+                () => void replaceMatches(true),
+                !matches.length || !replaceText.trim(),
+                replaceOnlyListed
+                  ? `只替换已列出的 ${matches.length} 条；剩余命中未列入，不会一起改`
+                  : '把全部命中排进改字队列，保存时写回'
+              )}
             </span>
             {btn('✕', () => {
               setSearchOpen(false)
@@ -2690,24 +3670,17 @@ function PdfViewer({ tab }: Props) {
               >
                 页面
               </button>
+              <button
+                className={`side-tab${sideTab === 'info' ? ' on' : ''}`}
+                onClick={() => setSideTab('info')}
+                title="文档属性与可访问性基线"
+              >
+                属性
+              </button>
             </div>
             {sideTab === 'thumbs' ? (
               <div className="pdf-thumbs" ref={thumbsRef}>
-                {Array.from({ length: numPages }, (_, i) => i + 1).map((n) => {
-                  const sz = sizes[n] ?? est
-                  return (
-                    <div
-                      key={n}
-                      data-thumb={n}
-                      className={`pdf-thumb${n === curPage ? ' active' : ''}`}
-                      style={{ height: Math.floor((THUMB_W * sz.h) / sz.w) }}
-                      onClick={() => gotoPage(n)}
-                    >
-                      <canvas />
-                      <span className="pdf-thumb-no">{n}</span>
-                    </div>
-                  )
-                })}
+                {thumbRows}
               </div>
             ) : sideTab === 'pages' ? (
               <div className="pdf-pages">
@@ -2725,32 +3698,8 @@ function PdfViewer({ tab }: Props) {
                   {btn('选中', applySpec)}
                   {btn('清空', () => setPageSel(new Set()))}
                 </div>
-                <div className="pdf-pages-list">
-                  {Array.from({ length: numPages }, (_, i) => i + 1).map((n) => {
-                    const sz = sizes[n] ?? est
-                    return (
-                      <div
-                        key={n}
-                        className={`pdf-page-row${n === curPage ? ' active' : ''}${pageSel.has(n) ? ' sel' : ''}`}
-                        onClick={() => togglePage(n)}
-                      >
-                        <input type="checkbox" checked={pageSel.has(n)} readOnly />
-                        <button
-                          className="pdf-page-jump"
-                          title="滚到此页"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            gotoPage(n)
-                          }}
-                        >
-                          第 {n} 页
-                        </button>
-                        <span className="pdf-page-dim">
-                          {Math.round(sz.w)}×{Math.round(sz.h)}
-                        </span>
-                      </div>
-                    )
-                  })}
+                <div className="pdf-pages-list" ref={pagesRef}>
+                  {pageRows}
                 </div>
                 <div className="pdf-pages-acts">
                   {btn('⟲ 左转', () => opRotate(-90), pageBusy, '逆时针 90°（未选中时对当前页）')}
@@ -2766,8 +3715,218 @@ function PdfViewer({ tab }: Props) {
                 </div>
                 <div className="pdf-pages-hint">
                   {pageSel.size ? `已选 ${pageSel.size} 页` : '未选中页时对当前页生效'} ·
-                  操作直接覆盖原文件，页面上的标注跟随所在页
+                  缩略图可直接拖动排序 · 操作直接覆盖原文件，页面上的标注跟随所在页
                 </div>
+              </div>
+            ) : sideTab === 'info' ? (
+              <div className="pdf-info">
+                <div className="pdf-info-head">
+                  <span>文档属性</span>
+                  <button className="link-btn" onClick={refreshPdfInfo} disabled={infoLoading}>
+                    刷新
+                  </button>
+                </div>
+                {!doc ? (
+                  <div className="pdf-outline-empty">文档还没加载完…</div>
+                ) : infoLoading ? (
+                  <div className="pdf-outline-empty">正在读取文档属性…</div>
+                ) : infoError ? (
+                  <div className="pdf-outline-empty">{infoError}</div>
+                ) : (
+                  <>
+                    {PDF_INFO_EDITABLES.map((f) => (
+                      <label className="pdf-info-row" key={f.key}>
+                        <span>{f.label}</span>
+                        {f.multiline ? (
+                          <textarea
+                            className="tb-input"
+                            rows={2}
+                            placeholder={f.placeholder}
+                            aria-label={`文档${f.label}`}
+                            value={pdfDraft[f.key]}
+                            onChange={(e) => setInfoField(f.key, e.target.value)}
+                          />
+                        ) : (
+                          <input
+                            className="tb-input"
+                            type="text"
+                            placeholder={f.placeholder}
+                            aria-label={`文档${f.label}`}
+                            value={pdfDraft[f.key]}
+                            onChange={(e) => setInfoField(f.key, e.target.value)}
+                          />
+                        )}
+                      </label>
+                    ))}
+                    <div className="pdf-info-meta">
+                      <div><span>格式</span><b>{pdfInfo.formatVersion || '未知'}</b></div>
+                      <div><span>页数</span><b>{doc?.numPages ?? '—'}</b></div>
+                      <div><span>创建</span><b>{pdfDateLabel(pdfInfo.creationDate) || '—'}</b></div>
+                      <div><span>修改</span><b>{pdfDateLabel(pdfInfo.modDate) || '—'}</b></div>
+                      <div><span>创建者</span><b>{pdfInfo.creator || '—'}</b></div>
+                      <div><span>生成器</span><b>{pdfInfo.producer || '—'}</b></div>
+                      <div><span>线性化</span><b>{pdfInfo.linearized ? '是' : '否'}</b></div>
+                    </div>
+                    <div className="pdf-info-a11y">
+                      <div className="pdf-info-a11y-head">可访问性基线</div>
+                      <div className={infoAccess.hasTitle ? 'ok' : 'warn'}>标题：{infoAccess.hasTitle ? '已填' : '为空'}</div>
+                      <div className={infoAccess.marked ? 'ok' : 'warn'}>结构标记：{infoAccess.marked ? '已标记' : '未标记'}</div>
+                      {infoAccess.suspects && <div className="warn">标记内容含 Suspects</div>}
+                      <p>只读信息字典与 /MarkInfo；PDF/UA 还需要结构树、语言与替代文本，这里不冒充合规认证。</p>
+                    </div>
+                    <div className="pdf-struct">
+                      <div className="pdf-struct-head">
+                        <span>当前页结构</span>
+                        <span className="pdf-struct-head-acts">
+                          {structParents.length > 0 && (
+                            <button
+                              className="link-btn"
+                              onClick={() =>
+                                setStructCollapsed(
+                                  structAllCollapsed ? new Set() : collapseAllPdfStruct(structTree),
+                                )
+                              }
+                            >
+                              {structAllCollapsed ? '全展开' : '全折叠'}
+                            </button>
+                          )}
+                          <button className="link-btn" onClick={refreshPdfStruct} disabled={structLoading}>
+                            刷新
+                          </button>
+                        </span>
+                      </div>
+                      {structLoading ? (
+                        <div className="pdf-outline-empty">正在读取第 {curPage} 页结构…</div>
+                      ) : structError ? (
+                        <div className="pdf-outline-empty">{structError}</div>
+                      ) : !structTree ? (
+                        <>
+                          <div className="pdf-struct-empty">
+                            第 {curPage} 页没有结构树。可能是未标记 PDF，或这一页没有 /StructParents；
+                            这里只报读不到，不推断内容不可访问。
+                          </div>
+                          {layoutLoading ? (
+                            <div className="pdf-struct-empty">正在按版面抽块…</div>
+                          ) : layoutError ? (
+                            <div className="pdf-struct-empty">{layoutError}</div>
+                          ) : layoutBlocks.length ? (
+                            <>
+                              <div className="pdf-struct-sum">
+                                按版面抽到 {layoutBlocks.length} 块（近似顺序，不是结构树/OCR）
+                              </div>
+                              <div className="pdf-layout-list">
+                                {layoutBlocks.map((b, i) => (
+                                  <div className="pdf-layout-block" key={b.id}>
+                                    <span className="pdf-layout-index">{i + 1}</span>
+                                    <span className="pdf-layout-text" title={b.text}>
+                                      {b.text}
+                                    </span>
+                                    <span className="pdf-layout-meta">{b.itemCount} 项</span>
+                                  </div>
+                                ))}
+                              </div>
+                              {layoutTruncated && (
+                                <div className="pdf-struct-more">
+                                  {layoutTotal > layoutBlocks.length
+                                    ? `只显示前 ${layoutBlocks.length} / ${layoutTotal} 块；`
+                                    : '过长的块内文字已截断。'}
+                                </div>
+                              )}
+                              <p className="pdf-struct-hint">
+                                按 pdf.js 文字项位置近似分块；扫描件无文字层时不做 OCR，阅读顺序也不保证。
+                              </p>
+                            </>
+                          ) : (
+                            <div className="pdf-struct-empty">
+                              这一页没有可抽取的文字层（可能是扫描件；不做 OCR）。
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <div className="pdf-struct-sum">
+                            第 {curPage} 页 · {structSummary.total} 个节点 · 深度 {structSummary.maxDepth}
+                            {structSummary.altCount ? ` · Alt ${structSummary.altCount}` : ''}
+                            {structSummary.langCount ? ` · Lang ${structSummary.langCount}` : ''}
+                          </div>
+                          <div className="pdf-struct-tree">
+                            {structView.rows.map((row) => {
+                              const leaf = pdfStructLeafCountLabel(row.node)
+                              return (
+                                <div
+                                  className="pdf-struct-row"
+                                  key={row.key}
+                                  style={{ paddingLeft: 6 + row.depth * 10 }}
+                                >
+                                  {row.hasChildren ? (
+                                    <button
+                                      type="button"
+                                      className="pdf-struct-fold"
+                                      aria-expanded={!structCollapsed.has(row.key)}
+                                      title={structCollapsed.has(row.key) ? '展开结构节点' : '折叠结构节点'}
+                                      onClick={() =>
+                                        setStructCollapsed((cur) =>
+                                          togglePdfStructCollapsed(cur, row.key),
+                                        )
+                                      }
+                                    >
+                                      {structCollapsed.has(row.key) ? '▸' : '▾'}
+                                    </button>
+                                  ) : (
+                                    <span className="pdf-struct-fold-spacer" aria-hidden="true" />
+                                  )}
+                                  <span className="pdf-struct-role" title={row.node.role}>
+                                    {pdfStructRoleLabel(row.node.role)}
+                                  </span>
+                                  {row.node.lang && (
+                                    <span className="pdf-struct-lang" title="语言">
+                                      {row.node.lang}
+                                    </span>
+                                  )}
+                                  {row.node.alt && (
+                                    <span className="pdf-struct-alt" title={row.node.alt}>
+                                      Alt: {row.node.alt}
+                                    </span>
+                                  )}
+                                  {leaf && <span className="pdf-struct-counts">{leaf}</span>}
+                                </div>
+                              )
+                            })}
+                          </div>
+                          {structView.truncated && (
+                            <div className="pdf-struct-more">
+                              只显示前 {structView.rows.length} 行；完整结构树请用专门的 PDF/UA 工具查看。
+                            </div>
+                          )}
+                          <p className="pdf-struct-hint">
+                            只读当前页 /StructTreeRoot 基线；不生成标记、不写结构树，完整 PDF/UA
+                            校验与语言覆盖仍不在承诺内。
+                          </p>
+                        </>
+                      )}
+                    </div>
+                    <div className="pdf-info-actions">
+                      <button
+                        className="tb-btn"
+                        disabled={!infoDirty.length || infoSaving}
+                        onClick={() => void savePdfInfo()}
+                        title="把四个可编辑字段写回 PDF；会先保存待写的标注、改字与表单值"
+                      >
+                        {infoSaving ? '写入中…' : infoDirty.length ? `写回 (${infoDirty.length})` : '写回'}
+                      </button>
+                      <button
+                        className="tb-btn"
+                        disabled={!infoDirty.length || infoSaving}
+                        onClick={() => setPdfDraft(pdfInfo)}
+                      >
+                        还原
+                      </button>
+                    </div>
+                    <div className="pdf-info-hint">
+                      写回会先保存待写的标注、改字与表单值，并直接覆盖原文件；建议先备份。
+                    </div>
+                  </>
+                )}
               </div>
             ) : sideTab === 'annos' ? (
               <>
@@ -2780,51 +3939,198 @@ function PdfViewer({ tab }: Props) {
                     annosScanning,
                     '标注没读全的这段时间里存盘与页面操作都会被拒（现在写是在覆盖文件）。点这里重跑导入；正在读时按它不会另起一趟，已经读全了也不会重读'
                   )}
-                {annos.length ? (
-                  <div className="pdf-annos">
-                    {annos.map((a) => (
-                      <div key={a.id} className={`pdf-anno-item${selAnno === a.id ? ' sel' : ''}`}>
-                        <span className="pdf-anno-dot" style={{ background: a.color }} />
-                        <button
-                          className="pdf-anno-jump"
-                          title={isShape(a) ? SHAPE_LABEL[a.kind] : a.kind === 'note' ? (a.content ?? '') : (a.text ?? '')}
-                          onClick={() => {
-                            setTool('anno')
-                            setDrawTool(null)
-                            setSelAnno(a.id)
-                            gotoPage(a.page)
-                          }}
-                        >
-                          <span className="pdf-anno-page">P{a.page}</span>
-                          <span className="pdf-anno-sum">{isShape(a) ? SHAPE_LABEL[a.kind] : a.kind === 'note' ? a.content : a.text || '(高亮)'}</span>
-                        </button>
-                        <button className="pdf-anno-del" title="删除标注" onClick={() => removeAnno(a.id)}>
-                          ✕
-                        </button>
-                      </div>
-                    ))}
+                {annos.length > 0 && (
+                  <div className="pdf-annos-tools" title="按原文、内容、类型或页码筛选：只影响侧栏显示，不改动 PDF 与页面标注">
+                    <input
+                      className="tb-input pdf-outline-search"
+                      type="text"
+                      placeholder="筛选标注文字/类型/页码"
+                      aria-label="筛选标注"
+                      value={annoQuery}
+                      onChange={(e) => setAnnoQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          setAnnoQuery('')
+                        }
+                      }}
+                    />
+                    <select
+                      className="tb-select pdf-annos-kind"
+                      value={annoKind}
+                      aria-label="按标注类型筛选"
+                      onChange={(e) => setAnnoKind(e.target.value as PdfAnnoFilterKind)}
+                    >
+                      {PDF_ANNO_FILTER_KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {k === 'all' ? '全部' : PDF_ANNO_KIND_LABEL[k]} ({annoCounts[k]})
+                        </option>
+                      ))}
+                    </select>
+                    {annoFiltering && (
+                      <button
+                        className="pdf-outline-search-clear"
+                        type="button"
+                        title="清空标注筛选"
+                        onClick={() => {
+                          setAnnoQuery('')
+                          setAnnoKind('all')
+                        }}
+                      >
+                        ✕
+                      </button>
+                    )}
                   </div>
+                )}
+                {annoFiltering && (
+                  <div className="pdf-outline-count">命中 {shownAnnos.length} / 共 {annos.length} 条标注</div>
+                )}
+                {annos.length ? (
+                  shownAnnos.length ? (
+                    <div className="pdf-annos">
+                      {shownAnnos.map((a) => (
+                        <div key={a.id} className={`pdf-anno-item${selAnno === a.id ? ' sel' : ''}`}>
+                          <span className="pdf-anno-dot" style={{ background: a.color }} />
+                          <button
+                            className="pdf-anno-jump"
+                            title={isShape(a) ? SHAPE_LABEL[a.kind] : a.kind === 'note' ? (a.content ?? '') : (a.text ?? '')}
+                            onClick={() => {
+                              setTool('anno')
+                              setDrawTool(null)
+                              setSelAnno(a.id)
+                              gotoPage(a.page)
+                            }}
+                          >
+                            <span className="pdf-anno-page">P{a.page}</span>
+                            <span className="pdf-anno-sum">{isShape(a) ? SHAPE_LABEL[a.kind] : a.kind === 'note' ? a.content : a.text || '(高亮)'}</span>
+                          </button>
+                          <button className="pdf-anno-del" title="删除标注" onClick={() => removeAnno(a.id)}>
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="pdf-outline-empty">
+                      {annoQuery.trim() ? `没有匹配「${annoQuery.trim()}」的标注` : '该类型暂无标注'}
+                    </div>
+                  )
                 ) : (
                   <div className="pdf-outline-empty">选中文字后可加高亮或便签</div>
                 )}
               </>
             ) : outline.length ? (
-              <div className="pdf-outline">
-                {outline.map((o, i) => (
-                  <button
-                    key={i}
-                    className={`pdf-outline-item${o.page === curPage ? ' active' : ''}`}
-                    style={{ paddingLeft: 8 + o.depth * 14 }}
-                    disabled={o.page === null}
-                    title={o.page === null ? '无跳转目标' : `第 ${o.page} 页`}
-                    onClick={() => {
-                      if (o.page !== null) gotoPage(o.page)
+              <>
+                <div className="pdf-outline-tools" title="按标题收窄大纲：只影响侧栏显示，不改变 PDF 与跳转目标">
+                  <input
+                    className="tb-input pdf-outline-search"
+                    type="text"
+                    placeholder="筛选大纲标题"
+                    aria-label="筛选大纲标题"
+                    value={outlineQuery}
+                    onChange={(e) => setOutlineQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation()
+                        setOutlineQuery('')
+                      }
                     }}
-                  >
-                    {o.title}
-                  </button>
-                ))}
-              </div>
+                  />
+                  {!outlineFiltering && outlineParents.length > 0 && (
+                    <button
+                      className="pdf-outline-fold-all"
+                      type="button"
+                      title={outlineAllCollapsed ? '展开全部章节' : '折叠全部章节'}
+                      onClick={() =>
+                        setOutlineCollapsed((cur) => toggleAllPdfOutlineCollapsed(outline, cur))
+                      }
+                    >
+                      {outlineAllCollapsed ? '全展开' : '全折叠'}
+                    </button>
+                  )}
+                  {outlineFiltering && (
+                    <button
+                      className="pdf-outline-search-clear"
+                      type="button"
+                      title="清空大纲筛选"
+                      onClick={() => setOutlineQuery('')}
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+                {outlineFiltering && (
+                  <div className="pdf-outline-count">
+                    命中 {shownOutline.length} / 共 {outline.length} 条大纲
+                  </div>
+                )}
+                {outlineFiltering ? (
+                  shownOutline.length ? (
+                    <div className="pdf-outline">
+                      {shownOutline.map((o, i) => (
+                        <button
+                          key={i}
+                          className={`pdf-outline-item${o.page === curPage ? ' active' : ''}`}
+                          style={{ paddingLeft: 8 + o.depth * 14 + 18 }}
+                          disabled={o.page === null}
+                          title={o.page === null ? '无跳转目标' : `第 ${o.page} 页`}
+                          onClick={() => {
+                            if (o.page !== null) gotoPage(o.page)
+                          }}
+                        >
+                          {o.title}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="pdf-outline-empty">没有匹配「{outlineQuery.trim()}」的大纲</div>
+                  )
+                ) : (
+                  <div className="pdf-outline">
+                    {visibleOutline.map((row) => {
+                      const o = row.entry
+                      return (
+                        <div
+                          key={row.index}
+                          className="pdf-outline-row"
+                          style={{ paddingLeft: 8 + o.depth * 14 }}
+                        >
+                          {row.hasChildren ? (
+                            <button
+                              type="button"
+                              className="pdf-outline-fold"
+                              title={row.collapsed ? '展开子标题' : '收起子标题'}
+                              aria-label={row.collapsed ? '展开子标题' : '收起子标题'}
+                              aria-expanded={!row.collapsed}
+                              onClick={() =>
+                                setOutlineCollapsed((cur) =>
+                                  togglePdfOutlineCollapsed(cur, row.index),
+                                )
+                              }
+                            >
+                              {row.collapsed ? '▸' : '▾'}
+                            </button>
+                          ) : (
+                            <span className="pdf-outline-fold-spacer" aria-hidden="true" />
+                          )}
+                          <button
+                            className={`pdf-outline-item${o.page === curPage ? ' active' : ''}`}
+                            style={{ paddingLeft: 0 }}
+                            disabled={o.page === null}
+                            title={o.page === null ? '无跳转目标' : `第 ${o.page} 页`}
+                            onClick={() => {
+                              if (o.page !== null) gotoPage(o.page)
+                            }}
+                          >
+                            {o.title}
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </>
             ) : (
               <div className="pdf-outline-empty">此 PDF 无大纲</div>
             )}
@@ -2833,6 +4139,20 @@ function PdfViewer({ tab }: Props) {
         <div
           className="pdf-scroll"
           ref={scrollRef}
+          onContextMenu={(e) => {
+            // 输入类控件保留浏览器自己的右键菜单（改字/表单/搜索框）
+            const t = e.target as HTMLElement
+            if (t.closest('input, textarea, .pdf-anno-edit, .pdf-te-pop')) return
+            if (!docRef.current) return
+            e.preventDefault()
+            const sel = window.getSelection()
+            const anchor = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).commonAncestorContainer : null
+            const inside = !!anchor && !!scrollRef.current?.contains(anchor)
+            const text = inside && sel && !sel.isCollapsed ? sel.toString().trim() : ''
+            setPop(null)
+            setThumbMenu(null)
+            setCtxMenu({ x: e.clientX, y: e.clientY, text })
+          }}
           onPointerDown={drawPointerDown}
           onPointerMove={drawPointerMove}
           onPointerUp={drawPointerUp}
@@ -2846,18 +4166,54 @@ function PdfViewer({ tab }: Props) {
           {doc &&
             Array.from({ length: numPages }, (_, i) => i + 1).map((n) => {
             const sz = sizes[n] ?? est
-            const pageAnnos = annos.filter((a) => a.page === n)
-            const pageForms = formWidgets.filter((w) => w.page === n)
+            const pageAnnos = annosByPage.get(n) ?? NO_ANNOS
+            const pageForms = formsByPage.get(n) ?? NO_FORMS
+            const pageEdits = editsByPage.get(n) ?? NO_EDITS
+            const pageLinks = linksByPage.get(n) ?? NO_LINKS
+            // 没有叠加内容的页把 children 保持为 null，memo 页壳才能整棵跳过
+            const hasOverlay = pageHasOverlay(
+              n,
+              pageAnnos.length,
+              pageForms.length,
+              pageEdits.length,
+              teDraft?.page,
+              draft?.page,
+              selA?.page,
+              tool,
+            ) || pageLinks.length > 0
               return (
-                <div
+                <PdfPageShell
                   key={n}
-                  data-page={n}
-                  className={`pdf-page${tool === 'anno' ? ' anno-mode' : ''}${tool === 'textedit' ? ' textedit-mode' : ''}`}
-                  style={{ width: Math.floor(sz.w * scale), height: Math.floor(sz.h * scale) }}
-                  onClickCapture={tool === 'textedit' ? (e) => void tePick(e, n) : undefined}
+                  n={n}
+                  width={Math.floor(sz.w * scale)}
+                  height={Math.floor(sz.h * scale)}
+                  tool={tool}
+                  onTextPick={tool === 'textedit' ? onPageTextPick : null}
                 >
-                  <canvas className="pdf-canvas" />
-                  <div className="pdf-textlayer" />
+                  {hasOverlay && (
+                    <>
+                  {pageLinks.map((l) =>
+                    l.rects.map((r, i) => (
+                      <button
+                        key={`${l.id}-${i}`}
+                        type="button"
+                        className="pdf-link"
+                        style={{
+                          left: r.x * scale,
+                          top: r.y * scale,
+                          width: Math.max(r.w * scale, 2),
+                          height: Math.max(r.h * scale, 2),
+                        }}
+                        title={l.url ? `打开链接：${l.url}` : `跳到第 ${l.targetPage} 页`}
+                        aria-label={l.url ? `打开链接 ${l.url}` : `跳到第 ${l.targetPage} 页`}
+                        onClick={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          void openPdfLink(l)
+                        }}
+                      />
+                    )),
+                  )}
                   {tool === 'textedit' && teDraft && teDraft.page === n && (
                     <div
                       className="pdf-te-draft"
@@ -2869,9 +4225,7 @@ function PdfViewer({ tab }: Props) {
                       }}
                     />
                   )}
-                  {textEdits
-                    .filter((e) => e.page === n)
-                    .map((e, i) => (
+                  {pageEdits.map((e, i) => (
                       <div
                         key={`te-${i}`}
                         className="pdf-te-pending"
@@ -3238,11 +4592,73 @@ function PdfViewer({ tab }: Props) {
                       </button>
                     </div>
                   )}
-                </div>
+                    </>
+                  )}
+                </PdfPageShell>
               )
             })}
         </div>
       </div>
+      {ctxMenu && (() => {
+        const items: CtxItem[] = pdfContextItems({
+          hasSelection: !!ctxMenu.text,
+          hasDoc: !!doc,
+          canZoomIn: scale < SCALE_MAX - 0.001,
+          canZoomOut: scale > SCALE_MIN + 0.001,
+          atActualSize: Math.abs(scale - 1) < 0.001,
+          hasPrev: nav.canPrev,
+          hasNext: nav.canNext,
+        })
+        const pos = clampMenuPos(ctxMenu.x, ctxMenu.y, window.innerWidth, window.innerHeight, 220, 430)
+        return (
+          <div className="doc-ctx-menu" style={{ left: pos.x, top: pos.y }}>
+            {items.map((it) => it.separator ? (
+              <div key={it.id} className="doc-ctx-sep" />
+            ) : (
+              <button type="button"
+                key={it.id}
+                className="doc-ctx-item"
+                disabled={it.disabled}
+                onClick={() => {
+                  setCtxMenu(null)
+                  runCtx(it.id, ctxMenu)
+                }}
+              >
+                {it.label}
+              </button>
+            ))}
+          </div>
+        )
+      })()}
+      {thumbMenu && (() => {
+        const items = pdfPageContextItems({
+          page: thumbMenu.page,
+          total: numPages,
+          hasDoc: !!doc,
+          busy: pageBusy,
+        })
+        const pos = clampMenuPos(thumbMenu.x, thumbMenu.y, window.innerWidth, window.innerHeight, 218, 230)
+        return (
+          <div className="doc-ctx-menu pdf-thumb-menu" style={{ left: pos.x, top: pos.y }}>
+            <div className="pdf-thumb-menu-head">第 {thumbMenu.page} 页 · 写回原文件</div>
+            {items.map((it) => it.separator ? (
+              <div key={it.id} className="doc-ctx-sep" />
+            ) : (
+              <button type="button"
+                key={it.id}
+                className="doc-ctx-item"
+                disabled={it.disabled}
+                onClick={() => {
+                  setThumbMenu(null)
+                  runThumbPageCtx(it.id, thumbMenu.page)
+                }}
+              >
+                {it.label}
+              </button>
+            ))}
+          </div>
+        )
+      })()}
       {pwdAsk && (
         <div className="pdf-pwd-mask" role="dialog" aria-modal="true" aria-label="输入 PDF 密码">
           <div className="pdf-pwd-card">

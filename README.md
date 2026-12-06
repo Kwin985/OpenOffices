@@ -4810,6 +4810,2177 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.311（借鉴 Weavon 的未标记 PDF 输入侧：按版面抽块只读回退、当前页结构面板补空档）
+
+Weavon 的 PDF 输入侧对 tagged PDF 读 `/StructTreeRoot`，未标记页面按版式抽块
+（[Weavon README](https://github.com/weavon/weavon)）。v0.310 只覆盖前者：未标记
+PDF 或该页没有 `/StructParents` 时，属性页只能报“没有结构树”。本轮补上后者，仍是
+**只读近似摘录**：不是结构树、不是 OCR，也不写回 PDF。
+
+- **纯函数**：新增 `src/lib/pdf-layout.ts`，`layoutTextBlocks(items, opts)` 接收
+  `pdf-geo.ts` 已有的 `TextItemGeom`（显示空间、左上原点、已旋转），过滤空白项与
+  非有限/零宽高/非正字号；先按垂直中心再按 x 排序，按垂直中心差超过
+  `max(1.5, maxSize*0.55)` 或水平间隙超过 `max(3, maxSize*2.5)` 分行；行内按 x
+  拼接，明显间距补空格、CJK 相邻不补、显式空格不重复；再按垂直间距
+  `max(3, maxSize*1.6)` 与水平重叠 `minWidth*0.15` 并块，水平不重叠即分栏。
+  另加“x 回退即分栏”保护：垂直中心相近但下一项起点退回上一项左边时，不靠行内
+  x 排序把两栏拼成一条假行。
+- **上限与截断**：默认最多 80 块、每块最多 600 字符；块数超出或块内文字超长时
+  `truncated=true`，`totalBlocks` 保留截断前的真实块数；输出块按上到下、左到右，
+  `id` 稳定为 `b1...bn`。不修改输入，不用 `Math.min(...array)` 展开大数组。
+- **加载**：`PdfViewer.tsx` 的 `loadPdfStruct` 在 `getStructTree()` 归一化后先落
+  `structTree`；只有 `!tree` 时才把结构 loading 收掉、置版面 loading，调用既有
+  `loadPageGeom(d, page)` 取当前页文字项几何，再 `layoutTextBlocks(geoms)`。
+  有结构树时不额外跑文字抽取；扫描件没有文字层时不做 OCR。
+- **作废与复位**：版面请求仍复用 `structSeq`，结果写入前检查序号；换文档复位
+  blocks/truncated/total/loading/error；换页、属性页开关与刷新由既有 effect 触发
+  重读，旧页结果不落到新页。
+- **显示**：属性页“当前页结构”在 `!structTree` 时保留“没有结构树……不推断内容
+  不可访问”，随后显示“正在按版面抽块…”，或摘要“按版面抽到 N 块（近似顺序，
+  不是结构树/OCR）”。每块显示序号、文字（title 全文，CSS 三行截断）、`N 项`；
+  块数截断与块内文字截断分开提示；空文字层显示“这一页没有可抽取的文字层
+  （可能是扫描件；不做 OCR）”。底部固定说明按 pdf.js 文字项位置近似分块，
+  扫描件无文字层不做 OCR、阅读顺序不保证。
+- **不越权**：不新增侧栏页签，仍放在“属性”页；不生成/写 `/StructTreeRoot`、
+  `/ParentTree`、`/MarkInfo`，不把版面块反写成 PDF 内容或结构；多栏顺序是启发式，
+  不承诺 PDF/UA 阅读顺序。
+
+边界：只处理当前页；版面块是“看起来像一段”的近似，不是语义段落；窄栏/表格
+大间隙可能被保守拆开，跨栏标题可能归到其中一栏；不做 OCR、不做版面重建、不做
+阅读顺序校验；未标记页仍无法判断内容是否可访问。
+
+**守卫**：`scripts/test-pdf-layout.mjs` 72 项——空输入/空白/零宽/NaN/输入不改写、
+单块文字/行/包围盒/项数/字号/id、行内空格/CJK/显式空格/大间隙、两行并块/段落
+拆块/两栏/表格两列/右栏先到左栏回退不拼行、maxBlocks/maxChars 截断与边界、
+块排序；以及 `PdfViewer` 的 layout 状态、纯函数接线、换文档复位、`!tree` 分支、
+`loadPageGeom` 调用、序号守卫、列表渲染、无文字层、免责声明、不参与写回与 CSS。
+同时把 v0.310 的 `test-pdf-struct` 的“结构树归一化”断言从旧的直接
+`setStructTree(normalizePdfStructTree(raw))` 改为当前的 `const tree = ...;
+setStructTree(tree)`，117 项不回退。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（18.17s，5623 modules）；PDF 定向回归
+**27 份 1301 项全过**——新增 `test-pdf-layout` 72，v0.310 的其余 26 份 1229 项未回退。
+本轮改 `src/lib/pdf-layout.ts`（新增）、`src/components/PdfViewer.tsx`、
+`src/index.css`、`scripts/test-pdf-layout.mjs`（新增）、
+`scripts/test-pdf-struct.mjs`（同步断言）与 README；Writer、Impress、Sheet、首页
+及 Rust 零改动。
+
+## v0.310（借鉴 Weavon 的 tagged PDF 输入侧：当前页结构树只读面板、Alt/Lang 与内容块计数）
+
+Weavon 的 PDF 输入侧会读 tagged PDF 的 `/StructTreeRoot`，未标记页面再按版式抽块
+（[Weavon README](https://github.com/weavon/weavon)）。本项目仍不是排版引擎，也不做
+OCR；本轮只把 pdf.js 已能读出的**当前页**结构树放进“属性”页，补上 v0.308 只有
+`/MarkInfo` 布尔基线、看不到实际结构的那一层。面板只读，不生成标记、不写
+`/StructTreeRoot`，也不把“读到了结构树”说成 PDF/UA 合规。
+
+- **纯函数**：新增 `src/lib/pdf-struct.ts`。`normalizePdfStructTree` 把 pdf.js
+  `page.getStructTree()` 的序列化形状收成 `PdfStructNode`：保留 `role/alt/lang/bbox`
+  与结构子节点，把 `content/object/annotation` 叶分别累计为三个计数；空 role 不建
+  结构节点、非对象子项与未知叶类型丢弃（带合法 `type` 的叶仍计数），深度超过 64 层只保留当前节点，避免坏树爆栈。
+  `pdfStructSummary` 汇总节点数、最大深度、Alt/Lang 节点数与三类叶计数；
+  `pdfStructParentKeys` / `visiblePdfStructRows` 负责按路径键折叠与拍平，默认最多
+  300 行并报告截断；`pdfStructRoleLabel` 把常用标准 role 映射成中文，
+  `pdfStructLeafCountLabel` 生成“内容 3 · 对象 1 · 注解 1”这样的短文案。
+- **加载**：`PdfViewer.tsx` 的“属性”页新增“当前页结构”区。只有 `sideTab === 'info'`
+  时才 `doc.getPage(curPage).getStructTree()`，普通阅读不额外跑这趟；页码、文档、
+  属性页开关或手动刷新都会触发重读。`structSeq` 作废旧请求，effect 清理时也递增
+  序号，旧页的结构树不会落到新页上；换文档同时清空树、折叠态、错误与 loading。
+- **显示**：摘要行显示当前页节点数、最大深度、Alt/Lang 节点数；树行显示中文 role
+  与原始 role 的 title、`Lang` 标签、`Alt` 文本、直属叶计数。支持逐节点折叠与
+  “全折叠/全展开”，超过 300 行只显示前 300 行并提示用专门的 PDF/UA 工具查看完整树。
+- **读不到时**：`getStructTree()` 返回 `null`（未标记 PDF，或该页没有
+  `/StructParents`）时只写“第 N 页没有结构树……这里只报读不到，不推断内容不可访问”；
+  读取异常单独进 `structError`。面板底部明确“只读当前页 `/StructTreeRoot` 基线；
+  不生成标记、不写结构树，完整 PDF/UA 校验与语言覆盖仍不在承诺内”。
+
+边界：只展示当前页，不合并整本文档结构；不解析结构树里的 MCID 到文字层，也不做
+版面回退或 OCR（未标记页的版面回退由 v0.311 补上）；role 只做常用标准名映射，
+未知 role 原样显示；不写 `/StructTreeRoot`、
+`/ParentTree`、`/MarkInfo` 或任何标记内容，仍不声称 PDF/UA-1 合规。
+
+**守卫**：`scripts/test-pdf-struct.mjs` 117 项——归一化（null/非对象/空 role/children
+缺省/Alt/Lang/bbox/三类叶/未知叶/空 role 叶/输入不改写/80 层截断）、汇总（空树、
+节点数、最大深度、Alt/Lang/叶计数）、父键与拍平（根/中间节点折叠、兄弟保留、
+limit 截断与边界）、折叠集合不可变与全折叠、role 中文映射与未知回退、叶子文案；
+以及 `PdfViewer` 的结构状态、纯函数接线、换文档作废、`getStructTree()` 单点调用、
+请求序号、只在属性页加载、页码重载、手动刷新、折叠/全折叠、Alt/Lang/计数渲染、
+空结构免责声明、截断提示、不写结构树声明与 CSS。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（22.65s，5622 modules）；PDF 定向回归
+**26 份 1229 项全过**——新增 `test-pdf-struct` 117，v0.309 的 `test-pdf-links` 75
+与其余 24 份 1037 项未回退。本轮改 `src/lib/pdf-struct.ts`（新增）、
+`src/components/PdfViewer.tsx`、`src/index.css`、新增守卫脚本与 README；Writer、
+Impress、Sheet、首页及 Rust 零改动。
+
+## v0.309（借鉴 Weavon 的 PDF 链接能力：/Link 注解可点击、外链协议白名单、内页 /Dest 跳转）
+
+Weavon v0.2 的 embedded PDF engine 把 links 与 `/Outlines` 一起当作标准输出
+（[Weavon README](https://github.com/weavon/weavon)）。本项目借的是查看侧这一层：
+PDF 里的 `/Link` 注解不再只是页面上看不见的矩形，而是可点击的外链或内页跳转；
+本轮不写链接、不做书签编辑，也不把“能点链接”说成完整的 PDF 导航能力。
+
+- **纯函数**：新增 `src/lib/pdf-links.ts`。`sanitizePdfLinkUrl` 只放行
+  `http/https/mailto/tel`，拒绝 `javascript/data/file/vbscript`、相对路径、空协议与
+  控制字符；`resolvePdfDestPage` 把字符串 `/Dest` 先交给 `doc.getDestination`，
+  数组 `/Dest` 取首项页引用交给 `doc.getPageIndex`，统一返回 1-based 页号，解析不了
+  返回 `undefined`。
+- **读取**：`PdfViewer.tsx` 的 `readAnnos` 在既有 `p.getAnnotations({intent:'display'})`
+  同一趟里顺路收 `Link`，不额外扫一遍整本。隐藏链接跳过；有安全 URL 时优先外链，
+  没有安全 URL 才尝试内部 `/Dest`；两者都没有就不生成热区。链接只进独立的 `links`
+  账，不混进 `annos`，因此不参与标注删除/撤销，也不会被标注写回带进 PDF。
+- **交互**：页面叠加层新增 `.pdf-link` 透明按钮，按当前缩放把链接矩形摆到 canvas 上；
+  悬停显示淡蓝底和描边，点击外链走 `@tauri-apps/plugin-opener` 的 `openUrl`，失败写
+  状态栏；点击内部链接复用 `gotoPage` 跳到目标页。链接热区在标注/原地改字模式下
+  `pointer-events:none`，不抢绘制与命中判定。
+- **换文档复位**：打开新 PDF 或页面操作重载时清空 `links`，再由新的标注扫描重建，
+  避免上一份文件的链接热区落到新文件上。
+- **不越权**：只读链接注解，不新增/删除 `/Annots`、不写 `/Dest`、不做 `/Outlines`
+  书签编辑；外链交给系统默认程序打开，应用内不内嵌网页；不做登录态、相对链接或
+  PDF 内嵌浏览器的兼容承诺。链接矩形只按显示空间定位，不还原 link border 样式。
+
+**守卫**：`scripts/test-pdf-links.mjs` 75 项——协议白名单（http/https/mailto/tel、
+大小写、首尾空白、空协议/无主机、javascript/data/file/vbscript/ftp/相对路径/控制
+字符/非字符串）、`/Dest` 字符串与数组解析、坏名字/坏页引用/空值与首项非页引用、
+1-based 页号、`getDestination` 与 `getPageIndex` 参数；以及 `PdfViewer` 的独立
+`links` 状态、`linksByPage`、换文档复位、单趟 `getAnnotations`、Link 分支与 hidden
+跳过、URL 白名单优先、内部 Dest 兜底、`linkOut` 不落标注、读完成落账、`openPdfLink`
+外链/内页两路、缩放定位、尺寸下限、阻止冒泡、链接按钮标题、叠加层开关与
+`.pdf-link` 的定位/悬停/模式让位 CSS。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（39.50s，5621 modules）；PDF 定向回归
+**25 份 1112 项全过**——新增 `test-pdf-links` 75，其余 24 份 1037 项未回退
+（`test-pdf-doc-info` 90、`test-pdf-side-follow` 30、`test-pdf-anno-kind` 60、
+`test-pdf-anno-filter` 60、`test-pdf-view-ops` 79、`test-pdf-anno-undo` 59、
+`test-pdf-anno-nudge` 51、`test-pdf-anno-duplicate` 44、`test-pdf-search-count` 49、
+`test-pdf-page-context` 48、`test-pdf-page-drag` 45、`test-pdf-nav` 34、
+`test-pdf-page-index` 33、`test-pdf-page-scroll` 29、`test-pdf-page-order` 28、
+`test-pdf-page-insert` 26、`test-pdf-page-position` 26、`test-pdf-page-shell` 26、
+`test-pdf-replace` 23、`test-pdf-sidebar-rows` 21、`test-pdf-visible-range` 30、
+`test-pdf-outline-filter` 49、`test-pdf-outline-collapse` 58、
+`test-pdf-outline-fold-all` 39）。本轮改 `src/lib/pdf-links.ts`（新增）、
+`src/components/PdfViewer.tsx`、`src/index.css`、新增守卫脚本与 README；Writer、
+Impress、Sheet、首页及 Rust 零改动。
+
+## v0.308（借鉴 Weavon 的 PDF 元数据思路：文档属性面板、/MarkInfo 基线、写回文件）
+
+Weavon v0.2 的 embedded PDF engine 把 PDF 的信息字典、`/Outlines`、PDF/A-2u 与
+PDF/UA-1 标记、Unicode 字体子集当成一等状态（[Weavon README](https://github.com/weavon/weavon)）。
+本项目是 PDF 查看/编辑组件，不是它的排版引擎；本轮只借“元数据与可访问性状态要能被
+看见、被写回”这一层，先补上侧栏从未有过的文档属性面板：
+
+- **纯函数**：新增 `src/lib/pdf-info.ts`。`pdfInfoFromInfo` 把 pdf.js
+  `getMetadata().info` 映射成 `PdfDocInfo`（Title/Author/Subject/Keywords/Creator/
+  Producer/CreationDate/ModDate/PDFFormatVersion/IsLinearized）；`pdfKeywordsToArray`
+  按中英文逗号、分号与换行拆关键词并保留词组内空格；`pdfDateLabel` 把 `D:YYYY…`
+  折成可读日期；`normalizePdfInfo` 只清四个可编辑字段的首尾空白；
+  `pdfInfoDirtyFields` 返回固定顺序的变更字段；`applyPdfInfo` 是 pdf-lib 的窄写入口
+  （只调 Title/Author/Subject/Keywords 四个 setter，不碰 Creator/Producer/日期）。
+- **侧栏属性页**：`PdfViewer.tsx` 的 sideTab 增加 `info`，页签「属性」。打开时并行读
+  `doc.getMetadata()` 与 `doc.getMarkInfo()`；标题/作者/主题/关键词可编辑，格式/页数/
+  创建/修改/创建者/生成器/线性化只读。切换文档或 reload 会清空旧属性，避免把上一份
+  PDF 的标题写进新文件；面板内「刷新」可重读。
+- **可访问性基线**：只显示信息字典里能看见的两件事——标题是否为空、`/MarkInfo` 是否
+  `Marked`，以及 `Suspects` 是否置位。界面明写“PDF/UA 还需要结构树、语言与替代文本，
+  这里不冒充合规认证”；不伪造 `/StructTreeRoot`、`/Lang` 或 Alt 文本。
+- **写回**：`writeAnnosTo(path, infoOverride?)` 在 pdf-lib 载入后若有属性就调用
+  `applyPdfInfo`，再走既有的标注/改字/表单写回与 `writeBytes`；属性保存和普通保存
+  共用一趟，不会出现“属性已写、待保存标注还在内存”的两套账。`infoDraftForSaveRef`
+  让 Ctrl+S 与页面操作也能带上未按属性页写回的改动；保存成功后同步 `pdfInfo` 快照，
+  失败则保留草稿并显示原错误。
+- **不越权**：Creator/Producer/日期不可编辑；不新增 PDF/A/UA 声称、不写大纲、不嵌字体、
+  不改页面内容。写回仍直接覆盖原文件，面板底部明确提示先备份。
+
+边界：属性面板只读 pdf.js 暴露的信息字典与 `/MarkInfo`；XMP 里的同名属性不在这里
+编辑；PDF/UA 的完整校验、结构树生成、语言与替代文本都不在本轮承诺内；`Subtype` 或
+未知信息字典条目不展示、不删除。
+
+**守卫**：`scripts/test-pdf-doc-info.mjs` 90 项——信息字典映射（中文/空项/null/数组/
+数字/布尔/未知对象/线性化）、关键词十一种分隔与空格保留、归一化只清四个字段、
+变更字段顺序与只读字段排除、`applyPdfInfo` 的 mock 调用顺序与空关键词、真 pdf-lib
+中文标题/作者/主题/关键词往返、`pdfDateLabel` 边界、`/MarkInfo` 可访问性口径；以及
+`PdfViewer` 的 import、info 页签、并行读取、请求序号守卫、换文档复位、字段表渲染、
+textarea、写回按钮/归一化/统一保存链、`writeAnnosTo` 可选属性、Ctrl+S 待写 ref、
+`applyPdfInfo` 接线、属性快照同步、PDF/UA 免责声明与面板 CSS。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（37.02s，5620 modules）；PDF 定向回归
+**24 份 1037 项全过**——`test-pdf-doc-info` 90、`test-pdf-side-follow` 30、
+`test-pdf-anno-kind` 60、`test-pdf-anno-filter` 60、`test-pdf-view-ops` 79、
+`test-pdf-anno-undo` 59、`test-pdf-anno-nudge` 51、`test-pdf-anno-duplicate` 44、
+`test-pdf-search-count` 49、`test-pdf-page-context` 48、`test-pdf-page-drag` 45、
+`test-pdf-nav` 34、`test-pdf-page-index` 33、`test-pdf-page-scroll` 29、
+`test-pdf-page-order` 28、`test-pdf-page-insert` 26、`test-pdf-page-position` 26、
+`test-pdf-page-shell` 26、`test-pdf-replace` 23、`test-pdf-sidebar-rows` 21、
+`test-pdf-visible-range` 30、`test-pdf-outline-filter` 49、
+`test-pdf-outline-collapse` 58、`test-pdf-outline-fold-all` 39。本轮改
+`src/lib/pdf-info.ts`（新增）、`src/components/PdfViewer.tsx`、`src/index.css`、新增
+守卫脚本与 README；Writer、Impress、Sheet、首页及 Rust 零改动。
+
+## v0.307（PDF 侧栏当前页跟随：缩略图与页列表都只滚自己的容器，不再连带拽走阅读位置）
+
+PDF 侧栏原本只有缩略图页签跟随当前页，而且用的是 `scrollIntoView({block:'nearest'})`；
+页列表页签不跟随，2300 页文档跳页后当前行可能不在视野里。更麻烦的是
+`scrollIntoView` 会连带滚动外层页面，长文档跳页时把正文阅读位置也拽走。本轮统一成
+容器内滚动：
+
+- **复用几何**：`PdfViewer.tsx` 引入 v0.304 的 `thumbScrollTop`。拿侧栏容器与目标行
+  的 `getBoundingClientRect` 换算内容坐标，`viewport` 取容器 `clientHeight`，
+  上下余量 8px；完全可见返回 `null`，越界才写侧栏自己的 `scrollTop`。
+- **两侧都跟**：effect 从只看 `sideTab === 'thumbs'` 改为
+  `sideTab === 'thumbs' || sideTab === 'pages'`；缩略图取 `thumbEl(curPage)`，页列表
+  取新增的 `pageRowEl(curPage)`，各自只动 `thumbsRef` / `pagesRef` 容器。
+- **不抢滚动**：只有 `next !== null && Math.abs(next - host.scrollTop) > 1` 才写入；
+  当前行已完全可见时一个像素都不动，用户手动滚到别处、当前行仍可见时也不会被拉回。
+- **不改页与高亮**：滚动 effect 只写 `host.scrollTop`，不改 `curPage`、页序、选中页
+  集合或标注；v0.280 的 active class effect、`data-thumb` / `data-page-row` 原样保留。
+- **可滚动前提**：`.pdf-thumbs` 与 `.pdf-pages-list` 本来都是 `flex:1` +
+  `overflow-y:auto`，无需新增 CSS；页列表的页码规格条在滚动容器外，故不需要
+  `topInset`。
+
+边界：只处理竖向滚动，不做平滑动画；只跟当前页，不跟选中页或标注；页列表只在
+`pages` 页签打开时滚，切回缩略图不会继承页列表的滚动位置；不修改 PDF 或写回文件。
+
+**守卫**：`scripts/test-pdf-side-follow.mjs` 30 项——`thumbScrollTop` 的完全可见、
+上下沿越界、零高度/零视口、已滚动内容坐标、顶部夹 0；以及 `PdfViewer` 的 import、
+`pageRowEl`/`thumbEl` 选择器、effect 覆盖两侧、host/目标分支、矩形换算、`clientHeight`、
+8px 余量、只写 `host.scrollTop`、差值 >1 守卫、依赖 `[curPage, sideOpen, sideTab, doc]`、
+不再对当前缩略图/页行调用 `scrollIntoView`；active effect、两侧 data 属性与两条 CSS
+滚动容器未回退。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（16.49s，5619 modules）；PDF 定向回归
+**23 份 947 项全过**——`test-pdf-side-follow` 30、`test-pdf-anno-kind` 60、
+`test-pdf-anno-filter` 60、`test-pdf-view-ops` 79、`test-pdf-anno-undo` 59、
+`test-pdf-anno-nudge` 51、`test-pdf-anno-duplicate` 44、`test-pdf-search-count` 49、
+`test-pdf-page-context` 48、`test-pdf-page-drag` 45、`test-pdf-nav` 34、
+`test-pdf-page-index` 33、`test-pdf-page-scroll` 29、`test-pdf-page-order` 28、
+`test-pdf-page-insert` 26、`test-pdf-page-position` 26、`test-pdf-page-shell` 26、
+`test-pdf-replace` 23、`test-pdf-sidebar-rows` 21、`test-pdf-visible-range` 30、
+`test-pdf-outline-filter` 49、`test-pdf-outline-collapse` 58、
+`test-pdf-outline-fold-all` 39。本轮改 `src/components/PdfViewer.tsx`、新增守卫脚本与
+README；`index.css`、Writer、Impress、Sheet、首页及 Rust 零改动。
+
+## v0.306（Writer 批注筛选一键重置：三项叠加时显示生效数，空结果不再走进死路）
+
+v0.195 起批注侧栏可以「只看未解决 + 按作者 + 按正文/原文搜索」三项叠加；v0.300/302
+又把搜索扩到锚文本。但三项同时生效后没有总复位：用户要么逐个清，要么在「没有符合
+筛选的批注」的空态里找不到出口。本轮补生效项计数与一键重置：
+
+- **纯函数**：`docx.ts` 新增 `DocCommentFilter` 接口（把原先内联的参数类型提出来，
+  `filterDocComments` 行为不变）与 `docCommentFilterCount(filter)`。只看未解决、作者、
+  查询各算一项；`author`/`query` 先 `trim`，空白不算；`anchorText` 只是匹配材料，
+  不算筛选条件。
+- **侧栏**：`DocEditor.tsx` 用同一组 `cmOnlyOpen`/`cmAuthor`/`cmQuery` 算
+  `cmFilterCount`；大于 0 时在`.doc-comments-tools` 末尾出现「重置筛选 (N)」，
+  `resetCommentFilters()` 一次清空三项。
+- **空态出口**：`shownComments.length === 0 && comments.length > 0` 时，空态除
+  「没有符合筛选的批注」外再给同一枚重置按钮；不改变原「批注为空」的提示。
+- **不越权**：重置只动侧栏 UI 状态，不调用任何批注增删改，不改文档里的批注、锚点、
+  修订或选区；搜索框自己的 ✕ 仍只清查询，不替用户动作者和未解决开关。
+- **布局**：`.doc-comments-reset` 固定不伸缩、11px；`.doc-comment-empty` 改为可换行
+  的 flex，窄侧栏里文字与按钮不会互相挤压。
+
+边界：计数只表示“有几项条件在生效”，不表示命中了多少条批注；命中数仍由标题里的
+「显示 N」表达。重置不做撤销；作者下拉的选项集合仍按当前批注的显示作者动态生成。
+
+**守卫**：`scripts/test-writer-comment-reset.mjs` 35 项——空对象/缺省参数/单项/三项/
+空白查询/空白作者/`openOnly=false`/`anchorText` 不计项的计数；组合筛选命中与计数
+一致、空条件返回原引用、重置后恢复全部且 0 项、不修改批注；以及 `DocEditor` 的
+import、计数表达式、重置函数三个 setter、筛选条条件按钮与 title、空态条件按钮、
+两处都调用同一函数、仍只影响侧栏、重置不碰批注，和两条 CSS 布局守卫。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（18.18s，5619 modules）；Writer 定向回归
+**18 份 648 项全过**——`test-writer-comment-reset` 35、
+`test-writer-comment-anchor-search` 39、`test-writer-comment-search` 50、
+`test-comment-filter` 21、`test-writer-comment-order` 20、
+`test-writer-bookmark-filter` 43、`test-writer-bookmarks` 75、
+`test-writer-outline-filter` 33、`test-writer-shell` 63、`test-writer-features` 29、
+`test-writer-stats` 52、`test-writer-status-bar` 37、`test-writer-ruler` 36、
+`test-writer-plain-paste` 30、`test-writer-ruler-perf` 25、
+`test-writer-revision-count` 23、`test-writer-outline-cache` 21、
+`test-writer-stats-cache` 16。本轮改 `src/lib/docx.ts`、`src/components/DocEditor.tsx`、
+`src/index.css`、新增守卫脚本与 README；Impress、PDF、Sheet、首页及 Rust 零改动。
+
+## v0.305（Impress 缩略图筛选扩到页内文字：标题/正文/备注/形状/表格/图表，仍按原下标隐藏）
+
+v0.303 的缩略图筛选只认 `slide.title`；实际做 deck 时很多页标题为空，真正记得的是正文、
+备注或某个形状里的那句话。本轮把筛选面扩到整页的用户可见文本，仍然只隐藏缩略图，
+不改页序、页号、当前页或任何页面内容：
+
+- **纯函数**：新增 `src/lib/slide-text-filter.ts` 的 `filterSlideIndicesByText(deck, query)`。
+  复用 `ppt-find.ts` 的 `pptSlots`，允许 `title`、`body`、`notes`、`shapeText`、
+  `tableCell`、`chartTitle`、`chartCat`、`chartSeries` 八类槽；演示标题（`slideIdx=-1`）、
+  形状名（`shapeName`）与替代文本（`shapeAlt`）不参与——前两者不在页面上，后者不是
+  用户看到的正文。
+- **匹配口径**：查询先 `trim` 再转小写，对每个槽做大小写不敏感子串匹配；同一页命中
+  多个槽只记一次，返回升序原下标；空查询（含纯空白）返回全部下标；不做正则、不做
+  模糊/拼音/分词，正则元字符按字面。不修改 deck，返回新数组。
+- **侧栏接线**：`PptEditor.tsx` 的 `thumbMatches` 改为
+  `new Set(filterSlideIndicesByText(deck, thumbQuery))`，依赖 `[deck, thumbQuery]`；
+  placeholder / aria 改为「筛选页内文字」，空态改为「没有匹配的页内文字」，清空按钮
+  title 改为「清空页内文字筛选」。
+- **既有行为不变**：仍按 `deck.slides.map((s, i) => ...)` 用原下标渲染，未命中只加
+  `.ppt-thumb-hidden`；右键 `index: i`、拖拽 `from`/`i`、当前页 `i === cur`、v0.304
+  的 `data-slide-index` 滚动 effect 全部保留原页号，不重排、不重映射。
+
+边界：备注参与筛选（它在演讲者视图可见），但不改变页面正文；形状名/替代文本不参与；
+只做子串匹配，不做高亮、不自动跳到首个命中；只影响缩略图可见性，不影响查找面板、
+放映顺序或导出。
+
+**守卫**：`scripts/test-impress-slide-text-filter.mjs` 43 项——空 deck/空查询/纯空白、
+标题/正文/备注/形状文字/表格单元格/图表标题·类目·系列名分别命中、演示标题与形状名/
+替代文本排除、英文大小写、首尾空白、正则元字符按字面、同页多槽去重、升序、不修改
+deck、只读 deck、返回新数组、可安全 push；以及 `PptEditor` 的 import、memo 依赖、
+placeholder/aria/清空/空态、原下标渲染、隐藏类、右键/拖拽/当前页，以及 v0.304 的
+`data-slide-index` 滚动选择器仍在。v0.303 的 40 项守卫同步改到新接线，纯标题函数
+`filterSlideIndices` 的测试仍保留。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（14.97s，5619 modules）；Impress 定向回归
+**19 份 869 项全过**——`test-impress-slide-text-filter` 43、`test-impress-thumb-scroll` 37、
+`test-impress-slide-title-filter` 40、`test-impress-slide-context` 112、
+`test-ppt-context-menu` 55、`test-impress-slide-order` 40、
+`test-impress-shape-layout` 52、`test-impress-slide-copy` 50、
+`test-impress-clipboard` 35、`test-impress-keyboard` 42、`test-impress-master` 33、
+`test-impress-perf` 49、`test-impress-zoom` 28、`test-ppt-anim-brush` 44、
+`test-ppt-anim-chart-ui` 15、`test-ppt-find` 45、`test-ppt-present-keys` 73、
+`test-ppt-ui-fields` 18、`test-ppt-undo` 58。本轮改
+`src/lib/slide-text-filter.ts`（新增）、`src/components/PptEditor.tsx`、新增守卫脚本、
+更新 v0.303 守卫断言与 README；`index.css`、Writer、PDF、Sheet、首页及 Rust 零改动。
+
+## v0.304（Impress 当前页缩略图自动滚入视野：完全可见不动，筛选隐藏时不抢滚动）
+
+用键盘翻页、查找跳页或右键菜单换页后，当前页缩略图可能已经滚出侧栏；此前后只能靠
+用户自己再找。本轮给缩略图栏补当前页自动跟随，但不做“每按一下方向键就复位”的抢滚动：
+
+- **纯函数**：新增 `src/lib/thumb-scroll.ts` 的 `thumbScrollTop(metrics)`。输入缩略图在
+  侧栏内容坐标系里的 `top`/`height`、当前 `scrollTop`、可视 `viewport`、吸顶筛选条
+  `topInset` 与上下余量 `margin`；完全可见返回 `null`，上方越界回到上沿、下方越界滚到
+  下沿，结果夹到不小于 0。零高度/零视口不滚，负余量/负 inset 按 0 处理。
+- **侧栏接线**：`PptEditor.tsx` 给每枚缩略图加 `data-slide-index={i}`；新增 effect 按
+  `cur` 查元素，用相对侧栏的 `getBoundingClientRect` 换算内容坐标，读
+  `.ppt-thumb-filter` 的实际高度作为 `topInset`，余量 8px；只在
+  `Math.abs(next - scrollTop) > 1` 时写 `scrollTop`，完全可见时一个像素都不动。
+- **与 v0.303 筛选配合**：当前页被标题筛选隐藏时 effect 直接返回，不强行滚动；查询
+  变化或清空后当前页重新可见，effect 再按 `thumbMatches` 变化把它带进视野。
+- **不改变选择**：滚入视野只动侧栏 `scrollTop`，不改 `cur`、页序、筛选条件、右键菜单
+  或拖拽账；用户手动滚到别处、当前页仍可见时也不会被拉回。
+
+边界：只处理竖向滚动，不做平滑动画；只跟随当前页，不跟随选中形状或查找命中；不做
+“始终居中”，只保证上下沿进入可视区（含 8px 余量）；不改变缩略图尺寸或侧栏宽度。
+
+**守卫**：`scripts/test-impress-thumb-scroll.mjs` 37 项——零高度/零视口、完全可见、
+上下沿正好贴边、少一像素、上方越界、滚动位置大于上沿、margin/topInset 组合、下方
+越界、超高缩略图、负余量/负 inset、顶部夹 0、undefined 余量、返回值类型、不修改输入、
+同输入同结果；以及 `PptEditor` 的 import、`data-slide-index`、effect 存在、筛选隐藏
+当前页早退、按 `cur` 查元素、读筛选条高度、相对几何换算、传 viewport/topInset/margin、
+`Math.abs(...) > 1` 守卫、依赖 `[cur, thumbFiltering, thumbMatches]`、筛选仍用原下标。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（18.77s，5619 modules）；Impress 定向回归
+**18 份 826 项全过**——`test-impress-thumb-scroll` 37、
+`test-impress-slide-title-filter` 40、`test-impress-slide-context` 112、
+`test-ppt-context-menu` 55、`test-impress-slide-order` 40、
+`test-impress-shape-layout` 52、`test-impress-slide-copy` 50、
+`test-impress-clipboard` 35、`test-impress-keyboard` 42、`test-impress-master` 33、
+`test-impress-perf` 49、`test-impress-zoom` 28、`test-ppt-anim-brush` 44、
+`test-ppt-anim-chart-ui` 15、`test-ppt-find` 45、`test-ppt-present-keys` 73、
+`test-ppt-ui-fields` 18、`test-ppt-undo` 58。本轮改
+`src/lib/thumb-scroll.ts`（新增）、`src/components/PptEditor.tsx`、新增守卫脚本与
+README；`index.css`、Writer、PDF、Sheet、首页及 Rust 零改动。
+
+## v0.303（Impress 页标题筛选：缩略图栏按标题收窄，隐藏不重排、页下标不动）
+
+演示文稿的缩略图栏此前只有滚动：几十页的 deck 想找“年度预算”或“附录”那一页，只能
+顺着缩略图扫。本轮在缩略图栏顶部加按页标题筛选，只隐藏不匹配项，不重排 deck：
+
+- **纯函数**：新增 `src/lib/slide-title-filter.ts` 的 `filterSlideIndices(slides, query)`。
+  只读 `slide.title`，查询先 `trim().toLowerCase()`，返回命中的原下标数组；空查询返回
+  全部下标，无命中返回空数组。大小写不敏感，正则元字符按字面，不修改 slides，readonly
+  可传；返回新数组，调用方可安全 push。
+- **侧栏接线**：`PptEditor.tsx` 新增 `thumbQuery`、`thumbFiltering` 与
+  `thumbMatches = new Set(filterSlideIndices(deck.slides, thumbQuery))` memo。侧栏顶部
+  显示吸顶筛选条：输入框 placeholder「筛选页标题」、`aria-label`，Esc 先
+  `preventDefault` 和 `stopPropagation` 再清空；有查询时显示「命中 X/Y」与「清空」，
+  无命中显示「没有匹配的页标题」。
+- **隐藏而不重排**：`deck.slides.map((s, i) => ...)` 仍是唯一渲染入口，未命中的缩略图
+  只加 `ppt-thumb-hidden`（`display:none`）。右键菜单的 `index: i`、拖拽的 from/i、
+  当前页的 `i === cur` 都还是原页下标，筛选不会把第 10 页变成第 3 页。
+- **样式**：`.ppt-thumb-filter` 吸顶并通栏，滚动缩略图时输入框仍够得着；`.ppt-thumb-hidden`
+  与 `.ppt-thumb-empty` 分别负责隐藏和空态。
+
+边界：只匹配幻灯片标题，不搜要点正文、备注、图表标题或演讲者备注；不做拼音、分词、
+模糊匹配或高亮，也不自动滚动到当前页。筛选是纯界面态，不改 deck、页序、标题、撤销栈
+或自动保存；拖拽排序在筛选态下仍按原页下标执行，隐藏页会跟着移动，不另造一套过滤后
+的页序。
+
+**守卫**：`scripts/test-impress-slide-title-filter.mjs` 40 项——空数组/空查询/纯空白
+返回全部下标、空标题不参与非空查询；中文标题、英文大小写、首尾空白、部分词、无命中；
+点号/星号/方括号按字面；命中下标升序、不修改 slides、只读数组、返回数组可 push、每次
+新数组；以及 `PptEditor` 的 import、`thumbQuery`/`thumbFiltering`/`thumbMatches` memo、
+筛选条位置、placeholder/aria/Esc、命中计数、清空、空态、仍按 `deck.slides.map((s, i)`、
+隐藏类条件、右键/拖拽/当前页仍用原下标；CSS 的吸顶、隐藏类与空态三条。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（22.32s，5618 modules）；Impress 定向回归
+**17 份 789 项全过**——`test-impress-slide-title-filter` 40、
+`test-impress-slide-context` 112、`test-ppt-context-menu` 55、
+`test-impress-slide-order` 40、`test-impress-shape-layout` 52、
+`test-impress-slide-copy` 50、`test-impress-clipboard` 35、`test-impress-keyboard` 42、
+`test-impress-master` 33、`test-impress-perf` 49、`test-impress-zoom` 28、
+`test-ppt-anim-brush` 44、`test-ppt-anim-chart-ui` 15、`test-ppt-find` 45、
+`test-ppt-present-keys` 73、`test-ppt-ui-fields` 18、`test-ppt-undo` 58。本轮改
+`src/lib/slide-title-filter.ts`（新增）、`src/components/PptEditor.tsx`、`src/index.css`、
+新增守卫脚本与 README；Writer、PDF、Sheet、首页及 Rust 零改动。
+
+## v0.302（Writer 批注按原文搜索：正文 + 首个锚文本，同未解决/作者取交集）
+
+v0.300 的批注搜索只看批注正文。实际审稿时更常记得的是被批注的那句原文，而不是批注
+里写了什么。本轮把 `commentAnchorsIn` 已经预扫好的首个锚文本接进搜索，不新增第二趟
+全文扫描：
+
+- **纯函数**：`src/lib/docx.ts` 的 `filterDocComments` 增加可选
+  `anchorText?: ReadonlyMap<number, { text?: string }>`。`query` 同时匹配批注正文与
+  `anchorText.get(c.id)?.text`，大小写不敏感、首尾空白裁剪、正则元字符按字面；空条件
+  （含纯空白 query）仍返回原数组引用，查询与 `openOnly`、`author` 取交集。
+- **接线**：`DocEditor.tsx` 把已有的 `commentAnchors`（`cid → CommentAnchor`）直接传给
+  纯函数，`shownComments` 的 memo 依赖补 `commentAnchors`；搜索框 placeholder 改为
+  「筛选批注内容/原文」，`aria-label` 与 title 同步说明两处都搜。
+- **不重扫正文**：锚文本来自 v0.279 的一次预扫 Map，搜索只是查 Map；不重新遍历
+  ProseMirror 文档，也不改排序、定位、解决/删除或存盘路径。
+- **锚点缺失**：原文已删的孤儿批注没有 Map 项，仍可被批注正文命中；搜索不到锚文本
+  时不会误报。
+
+边界：只使用每条批注的**首个**文字锚点（`commentAnchorsIn` 的既有口径），不是整段
+选区的完整原文；不搜作者、日期、`initials`、`id`、解决状态；不做高亮、分词、模糊或
+按锚点位置搜。搜索仍是侧栏界面态，不写回 `meta.comments`、不进撤销栈、不改正文。
+
+**守卫**：`scripts/test-writer-comment-anchor-search.mjs` 39 项——无 anchorText/带
+anchorText 的空查询与纯空白原引用，空列表、只有锚查询返回新数组；锚文本中文命中、
+英文大小写不敏感、部分词、首尾空白、无 Map 不参与、孤儿批注不误命中；正文与锚文本
+同时命中不重复、已解决批注可按锚文本命中、查询不搜作者；与未解决/作者/两者取交集，
+空作者仍为全部作者；顺序、对象引用、不修改批注数组与锚点 Map、只读批注数组、锚点
+text 可缺省；锚文本点号/星号按字面；以及 `DocEditor` 传 `anchorText`、memo 依赖、
+`commentAnchors` 定义在 `shownComments` 之前、placeholder/aria/title、存盘仍走原
+`comments`、定位/解决/删除未回退。旧 `test-writer-comment-search`（50）、
+`test-writer-comment-order`（20）、`test-comment-filter`（21）的调用/依赖断言同步到
+带 `anchorText` 的新签名，三份均未回退。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（1m26s，5617 modules）；Writer 定向回归
+**17 份 613 项全过**——`test-writer-comment-anchor-search` 39、
+`test-writer-comment-search` 50、`test-writer-comment-order` 20、`test-comment-filter` 21、
+`test-writer-bookmark-filter` 43、`test-writer-bookmarks` 75、`test-writer-outline-filter` 33、
+`test-writer-shell` 63、`test-writer-features` 29、`test-writer-stats` 52、
+`test-writer-status-bar` 37、`test-writer-ruler` 36、`test-writer-plain-paste` 30、
+`test-writer-ruler-perf` 25、`test-writer-revision-count` 23、
+`test-writer-outline-cache` 21、`test-writer-stats-cache` 16。本轮改
+`src/lib/docx.ts`、`src/components/DocEditor.tsx`、新增守卫脚本、三份既有守卫断言与
+README；`index.css`、PDF、Sheet、Impress、首页及 Rust 零改动。
+
+## v0.301（PDF 标注类型筛选：八种类型下拉带计数，与正文/页码搜索取交集）
+
+v0.299 给标注侧栏补了正文/页码搜索，但高亮、便签、矩形、图章混在一起时，仍不能
+只看某一类。本轮在搜索框旁补类型下拉，两个条件取交集：
+
+- **纯函数**：`src/lib/pdf-anno-filter.ts` 新增 `PdfAnnoKind` / `PdfAnnoFilterKind`、
+  `PDF_ANNO_FILTER_KINDS`、`PDF_ANNO_KIND_LABEL` 与 `pdfAnnoKindCounts`；
+  `filterPdfAnnos(annos, query, kind = 'all')` 先按 kind 过滤，再按搜索文本过滤。
+  空查询 + `all` 仍返回原数组引用；有任一条件返回新数组，保持顺序与对象引用，不改
+  输入，readonly 可传。
+- **计数口径**：`pdfAnnoKindCounts` 从全部标注算“全部 + 八种类型”的计数，不随当前
+  筛选缩水；未知 kind 只进 `all`，不会凭空长出一档下拉。
+- **侧栏接线**：`PdfViewer.tsx` 新增 `annoKind`、`annoFiltering`（查询或类型任一有效）、
+  `annoCounts` memo；`shownAnnos` 的 memo 改为 `filterPdfAnnos(annos, annoQuery,
+  annoKind)`，依赖补 `annoKind`。搜索框右侧加 `tb-select`，选项显示“高亮 (2)”“便签
+  (1)”这类计数，带 `aria-label`；有任一筛选时显示“命中 X / 共 Y 条标注”。
+- **清空分工**：搜索框内 Esc 只清查询，类型保留；「✕」清空按钮同时复位查询与类型。
+  换文档时 `setAnnos([])` 后清查询与类型；标注被删到一条不剩时 effect 也把两者复位，
+  避免筛选条隐藏后旧条件留在状态里。
+- **页面覆盖层不跟着筛**：`annosByPage` 仍由完整 `annos` 建，页面上的高亮、形状、图章
+  不受侧栏查询/类型影响；跳转、删除、选中态逻辑不变。
+
+边界：类型只认标注 `kind` 八种，不按颜色、作者、页码区间或形状大小分组；搜索仍只吃
+原文/内容、类型中文名/kind、P 页码与裸页码，不搜颜色、`id`、矩形坐标、图片 dataURL；
+不做高亮、分词、模糊匹配。筛选是每个 PDF 标签各自的界面态，不写 PDF、不进标注撤销栈、
+不跨重启保存；计数与筛选不改变导入标注、存盘门禁或页面操作。
+
+**守卫**：`scripts/test-pdf-anno-kind.mjs` 60 项——空数组/空查询/纯空白原引用，省略
+kind 等同 all，类型筛选返回新数组；高亮/便签/矩形/椭圆/直线/手绘/图章/文本框单选；
+类型 + 搜索取交集、类型 + 类型中文名搜索、类型 + 无匹配搜索；全部/八类计数、未知
+kind 只进 all、空数组全零、固定九项清单；八种中文标签与搜索文本面；顺序、对象引用、
+不修改输入、只读数组、泛型保留 rects；以及 `PdfViewer` 的 import、`annoKind`、
+`annoFiltering`、`shownAnnos` 的三参调用与依赖、`annoCounts` memo、类型下拉/aria/
+计数、清空复位、换文档与删空复位、类型空态、页面覆盖层仍用完整 annosByPage；CSS 的
+下拉不伸缩/最大宽度/字号三条。旧 `test-pdf-anno-filter` 的 import 与筛选标志断言
+同步到新调用，仍 60 项且未回退。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（13.72s，5617 modules）；PDF 定向回归
+**22 份 917 项全过**——`test-pdf-anno-kind` 60、`test-pdf-anno-filter` 60、
+`test-pdf-view-ops` 79、`test-pdf-anno-undo` 59、`test-pdf-anno-nudge` 51、
+`test-pdf-anno-duplicate` 44、`test-pdf-search-count` 49、`test-pdf-page-context` 48、
+`test-pdf-page-drag` 45、`test-pdf-nav` 34、`test-pdf-page-index` 33、
+`test-pdf-page-scroll` 29、`test-pdf-page-order` 28、`test-pdf-page-insert` 26、
+`test-pdf-page-position` 26、`test-pdf-page-shell` 26、`test-pdf-replace` 23、
+`test-pdf-sidebar-rows` 21、`test-pdf-visible-range` 30、`test-pdf-outline-filter` 49、
+`test-pdf-outline-collapse` 58、`test-pdf-outline-fold-all` 39。本轮改
+`src/lib/pdf-anno-filter.ts`、`src/components/PdfViewer.tsx`、`src/index.css`、新增
+守卫脚本、旧 v0.299 守卫与 README；Writer、Sheet、Impress、首页及 Rust 零改动。
+
+## v0.300（Writer 批注搜索：正文关键词与未解决/作者取交集，Esc 清空）
+
+v0.195 给批注侧栏加了“只看未解决 / 按作者”，但审稿意见攒到几十条时，想找“预算”
+或“附件”那一句仍只能从头扫。本轮在原有两条筛选旁边补一条正文搜索，三者取交集：
+
+- **纯函数**：`src/lib/docx.ts` 的 `filterDocComments(comments, opts)` 新增可选
+  `query`。查询先 `trim().toLowerCase()`，只在批注正文 `text` 上做大小写不敏感子串
+  匹配；与 `openOnly`、`author` 同时生效。空条件（含纯空白 query）仍返回原数组引用；
+  有查询返回新数组，顺序与对象引用不变，正则元字符按字面处理，不修改输入。
+- **侧栏接线**：`DocEditor.tsx` 新增 `cmQuery`，`shownComments` 的 memo 把
+  `query: cmQuery` 传给纯函数，依赖数组补 `cmQuery`。批注数大于 0 时，在原有复选框/
+  作者下拉上面显示独占一行的搜索框，placeholder「筛选批注内容」，带 `aria-label`；
+  按 Esc 先 `preventDefault` 和 `stopPropagation` 再清空，有有效查询时显示「✕」。
+- **计数与空态**：标题里的“显示 N”以及“没有符合筛选的批注”沿用原来的
+  `shownComments`，所以正文搜索、只看未解决、作者筛选三者叠加后仍是一句人话，不再
+  另造一套计数。
+- **删空复位**：批注被删到一条不剩时，`comments.length === 0` 的 effect 清空
+  `cmQuery`；否则搜索条随批注列表隐藏，旧查询会让下一条新批注一出生就落进“没有符合
+  筛选”的空态。
+
+边界：只搜批注正文，不搜作者、日期、`initials`、`id`、解决状态；不做高亮、分词、
+模糊匹配或按正文锚点位置搜。搜索是侧栏界面态，不写回 `meta.comments`、不进撤销栈、
+不影响定位/解决/删除，也不改正文；它和“只看未解决 / 按作者”一样只影响显示。
+
+**守卫**：`scripts/test-writer-comment-search.mjs` 50 项——无 opts/空 opts/空查询/
+纯空白原引用，空列表、只有查询返回新数组；中文正文、大小写不敏感、首尾空白、部分词、
+无命中、不搜作者/日期/id；查询与未解决、作者、两者同时取交集，空作者仍为全部作者，
+无名作者归“我”，已解决批注也可被查询命中；顺序、对象引用、不修改数组/查询串、只读
+数组；点号/方括号/圆括号/星号/问号按字面；以及 `DocEditor` 的 `cmQuery`、memo 查询
+参数与依赖、搜索条显示条件、placeholder/aria/Esc/清空、删空复位、排序列表与空态、
+定位/解决/删除未回退；CSS 的搜索行、输入占满余宽、清空按钮与 hover。旧
+`test-comment-filter` 同步把“筛选条件传给纯函数”的断言改到带 `query` 的新调用，
+`test-writer-comment-order` 的 memo 依赖断言补 `cmQuery`，两份均未回退。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（2m31s，5617 modules，本轮环境构建偏慢）；
+Writer 定向回归 **16 份 574 项全过**——`test-writer-comment-search` 50、
+`test-writer-comment-order` 20、`test-comment-filter` 21、`test-writer-bookmark-filter` 43、
+`test-writer-bookmarks` 75、`test-writer-outline-filter` 33、`test-writer-shell` 63、
+`test-writer-features` 29、`test-writer-stats` 52、`test-writer-status-bar` 37、
+`test-writer-ruler` 36、`test-writer-plain-paste` 30、`test-writer-ruler-perf` 25、
+`test-writer-revision-count` 23、`test-writer-outline-cache` 21、
+`test-writer-stats-cache` 16。本轮改 `src/lib/docx.ts`、`src/components/DocEditor.tsx`、
+`src/index.css`、新增守卫脚本、两份既有守卫断言与 README；PDF、Sheet、Impress、首页
+及 Rust 零改动。
+
+## v0.299（PDF 标注筛选：按原文/类型/页码收窄侧栏，页面覆盖层仍吃完整标注）
+
+“标注”页签此前只按文档里的落盘顺序平铺，长文档攒下几十条高亮、便签、矩形、图章后，
+想找其中一条只能从头滚。本轮只给侧栏加一层文本筛选，不碰页面上的标注本体：
+
+- **纯函数**：新增 `src/lib/pdf-anno-filter.ts`。`pdfAnnoSearchText(a)` 把原文/内容、
+  类型中文名（高亮/便签/矩形/椭圆/直线/手绘/图章/文本框）、英文 `kind`、`P` 页码与
+  裸页码拼成搜索面；`filterPdfAnnos(annos, query)` 先 `trim().toLowerCase()`，再按
+  子串过滤。空查询返回原数组引用，有查询返回新数组；顺序与对象引用不变，正则元字符
+  按字面处理，不改输入，readonly 可传；泛型保留 `PdfAnno` 的其余字段。
+- **侧栏接线**：`PdfViewer.tsx` 新增 `annoQuery`、`annoFiltering` 与 `shownAnnos` memo。
+  有标注时在“重试导入标注”下面显示 `.pdf-annos-tools`：输入框 placeholder「筛选标注
+  文字/类型/页码」，带 `aria-label`；按 Esc 先 `preventDefault` 和 `stopPropagation`
+  再清空，有查询时显示「✕」清空按钮。
+- **计数与两种空态**：有查询时显示「命中 X / 共 Y 条标注」；列表改用 `shownAnnos`。
+  筛选无命中显示「没有匹配「…」的标注」；一条标注都没有时仍显示原来的“选中文字后可
+  加高亮或便签”，两件事不混成一句。
+- **页面覆盖层不跟着筛**：`annosByPage` 仍由完整的 `annos` 建，页面上的自绘高亮/
+  形状/图章不受侧栏查询影响；跳转、删除、选中态也保留原逻辑，筛选只改列表显示。
+- **筛选态复位**：换文档时 `setAnnos([])` 后同步 `setAnnoQuery('')`；标注被删到一条
+  不剩时 effect 也清空查询——筛选条随 `annos` 隐藏，留着旧查询会让下一条新标注莫名
+  落进“没有匹配”的空态。
+
+边界：搜索面只有原文/内容、类型、页码，不搜颜色、`id`、矩形坐标、图片 dataURL，也不
+按作者或修改时间筛；不做高亮、分词、模糊匹配或按页码数值比较（“1”会命中 P1 与 P12）。
+筛选是每个 PDF 标签各自的界面态，不写 PDF、不进标注撤销栈、不跨重启保存；不改变导入
+标注、存盘门禁或页面操作。
+
+**守卫**：`scripts/test-pdf-anno-filter.mjs` 60 项——空数组/空查询/纯空白原引用，
+原文大小写不敏感、内容中文、文本框中文、首尾空白、无命中、不匹配 color/id；八种类型
+中文名、英文 kind、未知 kind 原名；P12/p4/裸页码、无命中、数字按整体文本匹配；顺序、
+对象引用、不修改输入、只读数组、泛型保留 rects；点号/方括号/星号按字面；以及
+`PdfViewer` 的 import、`annoQuery`/`annoFiltering`/`shownAnnos`、筛选条显示条件、
+placeholder/aria/Esc/清空、命中计数、`shownAnnos` 列表、两种空态、换文档与删空复位、
+`annosByPage` 仍用完整数组、跳转/删除未回退；CSS 的筛选行、固定不滚动与分隔线三条。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（17.08s，5617 modules）；PDF 定向回归
+**21 份 857 项全过**——`test-pdf-anno-filter` 60、`test-pdf-view-ops` 79、
+`test-pdf-anno-undo` 59、`test-pdf-anno-nudge` 51、`test-pdf-anno-duplicate` 44、
+`test-pdf-search-count` 49、`test-pdf-page-context` 48、`test-pdf-page-drag` 45、
+`test-pdf-nav` 34、`test-pdf-page-index` 33、`test-pdf-page-scroll` 29、
+`test-pdf-page-order` 28、`test-pdf-page-insert` 26、`test-pdf-page-position` 26、
+`test-pdf-page-shell` 26、`test-pdf-replace` 23、`test-pdf-sidebar-rows` 21、
+`test-pdf-visible-range` 30、`test-pdf-outline-filter` 49、
+`test-pdf-outline-collapse` 58、`test-pdf-outline-fold-all` 39。本轮改
+`src/lib/pdf-anno-filter.ts`（新增）、`src/components/PdfViewer.tsx`、`src/index.css`、
+新增守卫脚本与 README；Writer、Sheet、Impress、首页及 Rust 零改动。
+
+## v0.298（首页最近文件筛选：文件名/路径搜索 + 类型计数，Esc 与重置分开）
+
+“最近打开”最多保留 30 条，之前只有“清空记录”一个入口：记录一多，想找上周改过的
+那份表格只能从头扫。本轮给首页补上搜索与类型筛选，入口窄，但把“找最近文件”这条
+最常用的路缩短了：
+
+- **纯函数**：新增 `src/lib/recents.ts`。`filterRecents(recents, query, kind)` 先把查询
+  `trim().toLowerCase()`，在完整路径（含文件名）上做大小写不敏感子串匹配；`kind` 取
+  `all` / `doc` / `sheet` / `ppt` / `pdf`。空查询 + 全部类型返回原数组引用；任何筛选都
+  保持原顺序与对象引用，不修改输入，readonly 可传。`recentKindCounts(recents)` 一次
+  算出全部与四种类型的计数，供下拉选项显示。
+- **首页接线**：`Home.tsx` 新增 `recentQuery`、`recentKind` 两个界面态，`shownRecents`
+  与 `recentCounts` 都用 `useMemo`。有记录时在“最近打开”与同步行下面显示筛选行：
+  `tb-input` 搜文件名或完整路径，`tb-select` 按类型过滤，选项文案带计数（如
+  “文档 (3)”）；有筛选时标题旁显示“命中 X/Y”，右侧出现“重置”。
+- **Esc 与重置分工**：输入框内按 Esc 只清空查询，并先 `preventDefault` 和
+  `stopPropagation`，不把按键漏给外层；类型筛选保留。“重置”则同时清空查询与类型。
+- **清空记录不漏筛选态**：原来的“清空记录”改走 `clearAllRecents()`，先调 store 的
+  `clearRecents()`，再复位查询与类型；否则记录清空后筛选行虽隐藏，查询仍留在状态里，
+  下次有记录时会突然只剩空列表。
+- **两种空态**：一条记录都没有时仍显示“暂无记录，打开或新建文件后会显示在这里”；
+  有记录但筛选无命中时显示“没有匹配的最近记录，试试清空筛选。”，不会把“无记录”和
+  “筛掉了”混成一句话。
+- **列表与跳转不变**：列表改用 `shownRecents`，行点击仍走 `openRecent(path, kind)`；
+  筛选只影响显示，不改 `openedAt`、不重排、不删除、不读盘，也不影响“导入/导出”和
+  “合并同步”这两条已有入口。
+
+边界：搜索只匹配最近记录里的完整路径，不搜文件正文，也不按扩展名之外的类型猜
+（类型来自记录里的 `DocKind`）；不做拼音、分词、模糊匹配或高亮。筛选是首页的纯界面
+态，不写 localStorage、不跨重启保留；类型计数始终按全部记录算，不随当前筛选缩水。
+最近记录本身仍由 store 的既有上限与去重规则管理，本轮没有改持久化格式。
+
+**守卫**：`scripts/test-home-recents-filter.mjs` 58 项——空数组/空查询/纯空白原引用，
+文件名与完整路径大小写不敏感、中文路径、首尾空白、无命中、不误把 `docx` 当类型；
+四种类型单选、类型 + 查询、类型无交集、只读数组；命中顺序与对象引用、不修改记录、
+不修改查询串；点号/方括号/星号按字面；全部与各类型计数、空记录计数、固定类型清单；
+以及 `Home.tsx` 的 import、两个 state、两个 memo、筛选行显示条件、placeholder/aria/
+Esc、下拉计数、重置、`shownRecents` 列表、两种空态、清空记录同时复位、`openRecent`
+未回退、标题命中数；CSS 的筛选行/输入/下拉/命中数四条。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（11.92s，5616 modules）；首页与标签定向回归
+**4 份 203 项全过**——`test-home-recents-filter` 58、`test-workspace-tab-cycle` 45、
+`test-workspace-tab-close` 41、`test-workspace-tab-reopen` 59。本轮改
+`src/lib/recents.ts`（新增）、`src/components/Home.tsx`、`src/index.css`、新增守卫脚本
+与 README；Writer、Sheet、Impress、PDF 及 Rust 零改动。
+
+## v0.297（Writer 书签筛选：名称与摘录都能搜，命中计数 + Esc 清空）
+
+v0.289 给“结构”页加了标题筛选，但旁边的“书签”页还只有新建、跳转、删除：书签一多，
+想找某一枚只能从头滚。本轮把同一套收窄入口补到书签页：
+
+- **纯函数**：`src/lib/bookmarks.ts` 新增 `filterBookmarks(entries, query)`。查询先
+  `trim().toLowerCase()`，同时匹配书签名与正文摘录；空查询/纯空白返回原数组引用，有查询
+  返回新数组。正则元字符按字面处理，不修改书签对象或输入数组，readonly 可传。
+- **侧栏接线**：`DocEditor.tsx` 新增 `bookmarkQuery`、`bookmarkFiltering`、
+  `shownBookmarks`，复用结构页的 `.doc-outline-search` 筛选条。筛选条只在有书签或已有
+  查询时显示，输入框 placeholder「筛选书签」，带 `aria-label`；按 Esc 先 `preventDefault`
+  和 `stopPropagation` 再清空，右侧在有查询时显示「✕」清空按钮。
+- **列表与计数**：书签列表改用 `shownBookmarks`；无匹配显示「没有匹配「…」的书签」，
+  没有书签时仍显示原来的新建提示。脚注有查询时显示「命中 X/Y 个书签」，否则显示总数；
+  跳转与删除按钮不变，筛选只影响显示，不改文档、书签 mark 或撤销栈。
+- **不重扫**：筛选只读已算好的 `bookmarks`（`bookmarksOf(revDoc)` 仍只有一处），
+  不参与正文遍历，也不影响结构页的大纲缓存与筛选。
+
+边界：只匹配书签名和书签正文摘录，不搜文档其他位置、不搜内部 `_Toc/_Ref/_GoBack` 书签；
+不做高亮、分词、模糊匹配或按 id 搜。筛选是纯界面态，不写文件、不进撤销栈；切到结构页再
+回来查询仍保留。书签摘录在列表里只显示前 24 字，但筛选匹配的是完整摘录。
+
+**守卫**：`scripts/test-writer-bookmark-filter.mjs` 43 项——空数组/空查询/纯空白原引用，
+名称大小写不敏感、中文名称、英文/中文摘录、名称与摘录同时命中不重复、首尾空白、无命中、
+不匹配 id；点号/方括号/圆括号/星号按字面；顺序、对象引用、不修改输入、只读数组、返回新
+数组；以及 `DocEditor` 的 import、`bookmarkQuery`/`bookmarkFiltering`、`shownBookmarks`
+memo、筛选条显示条件、placeholder/aria/Esc/清空、列表/两种空态、命中脚注、新建与删除入口
+未回退、`bookmarksOf(revDoc)` 仍一处；CSS 复用断言与旧书签守卫。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（11.93s，5615 modules）；Writer 定向回归
+**14 份 503 项全过**——`test-writer-bookmark-filter` 43、`test-writer-bookmarks` 75、
+`test-writer-outline-filter` 33、`test-writer-shell` 63、`test-writer-features` 29、
+`test-writer-stats` 52、`test-writer-status-bar` 37、`test-writer-ruler` 36、
+`test-writer-plain-paste` 30、`test-writer-ruler-perf` 25、`test-writer-revision-count` 23、
+`test-writer-outline-cache` 21、`test-writer-comment-order` 20、`test-writer-stats-cache` 16。
+本轮改 `bookmarks.ts`、`DocEditor.tsx`、新增守卫脚本与 README；`index.css` 零改动
+（复用现有筛选条样式），PDF、Sheet、Impress 及 Rust 零改动。
+
+## v0.296（PDF 大纲全折叠：工具栏一键收起/展开全部章节，筛选时不显示总开关）
+
+v0.295 给了每个父项单独的折叠按钮，但一章几十个父项时仍要一个个点。本轮在筛选栏右侧
+加一枚总开关：
+
+- **纯函数**：`src/lib/pdf-outline.ts` 新增 `outlineParentIndices`、
+  `allPdfOutlineParentsCollapsed`、`toggleAllPdfOutlineCollapsed`。父项判定仍是“下一项
+  depth 更深”；总开关只把父下标放进折叠集合，叶子不占位。全部父项都已折叠时返回空集合
+  （全展开），否则返回全部父下标（全折叠）；不修改输入数组或原折叠集合，readonly 可用。
+- **工具栏**：`PdfViewer.tsx` 在非筛选且有父项时显示 `.pdf-outline-fold-all`，文案在
+  「全折叠」/「全展开」之间按实际状态切换，`title` 分别说明“折叠全部章节”“展开全部章节”。
+  点击只更新 `outlineCollapsed`，不跳页、不改标题按钮、不动当前页。
+- **筛选关系**：筛选时总开关和单行折叠按钮都不出现，命中列表仍按 v0.293/v0.295 的规则
+  完整列出，不受折叠集合影响；清空筛选后回到总开关和原折叠状态。
+- **样式**：`index.css` 新增 `.pdf-outline-fold-all` 与 hover 态，沿用主题边框/强调色，
+  与筛选输入框并排；没有新增依赖或图标。
+
+边界：全折叠只对当前 outline 的父下标生效，换文档时随 `outlineCollapsed` 一起清空；不提供
+跨标签持久化、键盘总开关或“折叠到当前页路径”；叶子索引和陈旧索引不参与判定，也不会因为
+集合里多一枚叶子而把“全展开”误判成“全折叠”。筛选模式仍不套折叠。
+
+**守卫**：`scripts/test-pdf-outline-fold-all.mjs` 39 项——父下标（空/单条/平铺/三层/depth
+跳级/末枚），全折叠判定（空集、部分、全部、带叶子、陈旧索引、平铺），全折叠/全展开切换
+（补齐、清空、叶子清理、无父项、只读），不修改输入与和单行折叠的衔接；`PdfViewer` 的
+import、`outlineParents`/`outlineAllCollapsed` memo、仅非筛选显示、两套文案与 title、点击
+纯函数、筛选/单行折叠未回退；CSS 的总开关样式、主题边框和 hover。上一轮
+`test-pdf-outline-collapse` 的 import 断言同步放宽，仍 58 项；筛选守卫仍 49 项。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（11.97s，5615 modules）；PDF 定向回归
+**20 份 797 项全过**——`test-pdf-outline-fold-all` 39、`test-pdf-outline-collapse` 58、
+`test-pdf-outline-filter` 49、`test-pdf-view-ops` 79、`test-pdf-anno-undo` 59、
+`test-pdf-anno-nudge` 51、`test-pdf-anno-duplicate` 44、`test-pdf-search-count` 49、
+`test-pdf-page-context` 48、`test-pdf-page-drag` 45、`test-pdf-nav` 34、
+`test-pdf-page-index` 33、`test-pdf-visible-range` 30、`test-pdf-page-scroll` 29、
+`test-pdf-page-order` 28、`test-pdf-page-insert` 26、`test-pdf-page-position` 26、
+`test-pdf-page-shell` 26、`test-pdf-replace` 23、`test-pdf-sidebar-rows` 21。三个环境依赖
+PDF 守卫（OCR / 文本编辑 / geo-cross）仍未计入门禁。本轮改 `pdf-outline.ts`、
+`PdfViewer.tsx`、`index.css`、三枚大纲守卫脚本与 README；Writer、Sheet、Impress 及 Rust
+零改动。
+
+## v0.295（PDF 大纲折叠：有子项的标题可收起/展开，筛选仍看全部命中）
+
+v0.293 给大纲加了标题筛选，但长文档不筛选时仍是一张全展开的扁平表：一章底下几十个子项，
+想扫同级标题只能一路滚。本轮把已有的 `depth` 真正用起来，加树形收起：
+
+- **纯函数**：`src/lib/pdf-outline.ts` 新增 `PdfOutlineRow`、`visiblePdfOutline`、
+  `togglePdfOutlineCollapsed`。扁平表里“下一项 depth 更深”就是有子项；折叠某行后隐藏后面
+  所有更深的后代，直到遇到同级或更浅的标题。行里保留原 `outline` 下标，折叠集合用下标
+  而不是标题/对象身份；不修改输入数组，readonly 输入可用，切换集合返回新 `Set`。
+- **树形入口**：`PdfViewer.tsx` 在非筛选列表的每一行左侧加折叠按钮，有子项显示 `▾` /
+  `▸`，无子项留 18px 占位保持标题对齐；按钮带 `title`、`aria-label`、`aria-expanded`。
+  点击只改 `outlineCollapsed`，不跳页；标题本身仍是原来的跳转按钮，页号、禁用态和当前页
+  active 样式不变。
+- **筛选与折叠的关系**：有查询时继续走 v0.293 的完整命中列表，不把折叠套在搜索结果上——
+  否则收起的子树里的命中会凭空消失；清空查询后回到原折叠状态。筛选结果的左缩进补上
+  18px 折叠槽，和树形列表对齐。
+- **重置**：换文档时 `setOutline([])` 的同时清空折叠集合，避免新 PDF 沿用旧下标；折叠状态
+  是纯 UI 态，不写文件、不进撤销栈、不重新调用 `getOutline`。
+
+边界：只改侧栏显示，不改 PDF 大纲本身；不提供“全部折叠/展开”总开关，也没有跨标签持久化；
+折叠只影响非筛选视图，筛选时始终列出全部命中；没有新增快捷键。折叠索引以当前 outline 为
+准，换文档即重置；同一标签内切换页签再回来仍保留。
+
+**守卫**：`scripts/test-pdf-outline-collapse.mjs` 58 项——空/平铺/嵌套大纲的可见行、原下标、
+`hasChildren` 判定，折叠父项隐藏整棵子树、同级恢复、嵌套折叠、祖先展开后后代折叠仍生效、
+叶子与陈旧索引不误伤、depth 跳级、只读输入与不修改原数组；`togglePdfOutlineCollapsed`
+的新增/移除/连续两次/不改原 Set；筛选结果不套折叠与空查询原引用；以及 `PdfViewer` 的
+import、`outlineCollapsed`、`visibleOutline` memo、换文档重置、折叠按钮/aria、18px 占位、
+`shownOutline` 分支未回退、两种空态和 CSS 行布局/主题色。上一轮
+`test-pdf-outline-filter.mjs` 的 import 断言随三函数导入改成包含式，仍 49 项。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（12.34s，5615 modules）；PDF 定向回归
+**19 份 758 项全过**——`test-pdf-outline-collapse` 58、`test-pdf-outline-filter` 49、
+`test-pdf-view-ops` 79、`test-pdf-anno-undo` 59、`test-pdf-anno-nudge` 51、
+`test-pdf-anno-duplicate` 44、`test-pdf-search-count` 49、`test-pdf-page-context` 48、
+`test-pdf-page-drag` 45、`test-pdf-nav` 34、`test-pdf-page-index` 33、
+`test-pdf-visible-range` 30、`test-pdf-page-scroll` 29、`test-pdf-page-order` 28、
+`test-pdf-page-insert` 26、`test-pdf-page-position` 26、`test-pdf-page-shell` 26、
+`test-pdf-replace` 23、`test-pdf-sidebar-rows` 21。`test-pdf-ocr`、
+`test-pdf-text-edit`、`test-pdf-geo-cross` 仍依赖本机 worker/缺失 bundle，未计入。
+本轮改 `pdf-outline.ts`、`PdfViewer.tsx`、`index.css`、两枚大纲守卫脚本与 README；
+Writer、Sheet、Impress 及 Rust 零改动。
+
+## v0.294（恢复关闭的标签：Ctrl+Shift+T 取回最近关闭，右键菜单同入口，最多 12 枚）
+
+v0.292 把关闭入口补齐后，关标签仍是单向操作：误点 × 或右键关掉后，只能从最近文件或
+文件对话框重新找。本轮补一个会话内关闭栈，把“刚关掉的那枚文件标签”变成可逆操作：
+
+- **纯函数**：新增 `src/lib/closed-tabs.ts` 的 `ClosedTab`、`pushClosedTab`、
+  `popClosedTab`。关闭栈是标准 LIFO：新关闭的一枚进栈顶，同一路径再次关闭会去重并移到
+  栈顶，避免 `Ctrl+Shift+T` 连续取回同一枚；默认上限 12 枚。空路径不改栈内容，入栈/出栈
+  都不修改输入数组，readonly/frozen 数组也能传。
+- **记录点**：`requestCloseTab` 在脏文件确认之后、`closeTab` 之前才记录，用户点取消不会
+  进栈；只有带 `path` 的标签会记录，未命名文档和模板新建页不占栈位。`closeTab` 本身不改，
+  `closeOthers` / `closeRight` 都走 `requestCloseTab`，因此批量关闭也能逐枚恢复。
+- **恢复**：新增 `reopenClosedTab()`，先消费栈顶再 `openPath(entry.path)`；文件已经在别的
+  标签里打开时，`openTab` 的去重逻辑会直接激活原标签，不重复开。路径失效或扩展名不再支持
+  时 `openPath` 返回 false，栈顶已消费，不会无限重试同一枚。
+- **键盘**：`App` 的全局监听识别 `Ctrl+Shift+T` / `Meta+Shift+T`，不是挂在 `Workspace`
+  里——所以关掉最后一枚回到首页后仍能恢复。Alt 组合、已被编辑器 `preventDefault` 的按键
+  不抢；命中后先 `preventDefault`，`e.repeat` 只吃掉默认行为、不连续恢复多枚；该分支不要求
+  `activeId`。
+- **入口与提示**：标签栏 title 补 `Ctrl+Shift+T 恢复关闭的标签`；标签右键菜单新增
+  「恢复关闭的标签 (N)」，没有可恢复项时禁用，复用现有 `.tab-ctxmenu button:disabled`
+  样式，没有新增 CSS。菜单只在有标签时可达，首页由全局键覆盖。
+
+边界：关闭栈只活在本次应用会话里，不写 localStorage，重启即空；只恢复有磁盘路径的文件
+标签，不恢复未命名页、模板内容、光标/滚动位置、选区、批注草稿或撤销历史；恢复读的是磁盘
+当前内容，不是关闭时的内存副本。栈上限 12 枚，不提供“恢复全部”或管理面板；不改变
+`Ctrl+Shift+W` 的现有行为，也不接管编辑器的其他组合键。
+
+**守卫**：`scripts/test-workspace-tab-reopen.mjs` 59 项——空栈/单枚/栈顶/余下顺序，同路径
+去重与最新标题、类型保留，默认 12/自定义上限/0/负数、空路径不改输入、只读数组、不修改
+输入；store 的 `closedTabs`、无 path 早退、`rememberClosedTab`/`takeClosedTab`，open 的
+脏确认后记录与 `reopenClosedTab` 消费顺序，App 的 Ctrl/Meta+Shift+T、Alt/defaultPrevented、
+repeat、无 activeId 闸，Workspace 的右键禁用/数量/提示与旧关闭入口未回退。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（14.13s，5615 modules）；标签与跨编辑器定向
+回归 **8 份 517 项全过**——`test-workspace-tab-reopen` 59、`test-workspace-tab-close` 41、
+`test-workspace-tab-cycle` 45、`test-writer-shell` 63、`test-pdf-view-ops` 79、
+`test-impress-slide-context` 112、`test-ppt-context-menu` 55、`test-sheet-rules` 63。
+`test-workspace-tab-cycle` 的标签栏提示断言随新文案改成包含式，仍 45 项。本轮改
+`store.ts`、新增 `closed-tabs.ts`、`open.ts`、`App.tsx`、`Workspace.tsx` 与守卫脚本；
+Writer、Sheet、Impress、PDF 组件和 Rust 零改动。
+
+## v0.293（PDF 大纲筛选：按标题收窄 + 命中计数 + Esc 清空）
+
+PDF 大纲是树拍平后的扁平表，长文档可以列到上千条；侧栏此前只有滚动，没有收窄入口。本轮
+只加“看哪几条”，不改大纲本身，也不重新解析 PDF：
+
+- **纯函数**：新增 `src/lib/pdf-outline.ts` 的 `filterPdfOutline(entries, query)`。先把查询
+  `trim().toLowerCase()`，再按标题做大小写不敏感的子串匹配；空串或纯空白返回原数组引用，
+  有查询时返回新数组。正则元字符按字面处理（`.*`、`[1]`、`(x)`、`?`、`\` 都不会被当成
+  正则语法）。只读入已加载的 `outline`，不调用 pdf.js 的 `getOutline`，不改页号、深度和
+  原数组，readonly 数组也能传。
+- **筛选栏**：`PdfViewer.tsx` 的大纲页签在列表上方加 `.pdf-outline-tools`，输入框
+  placeholder「筛选大纲标题」，带 `aria-label`；有有效查询时显示「✕」清空按钮。输入框里按
+  `Esc` 会先 `stopPropagation` 再清空，避免同时触发 PDF 的全局 Esc 行为。
+- **命中反馈**：有有效查询时显示「命中 X / 共 Y 条大纲」；列表改用 `shownOutline`，保留
+  `depth` 缩进、`page === null` 的禁用态、当前页 active 样式和点击 `gotoPage`。没有匹配时
+  显示「没有匹配「…」的大纲」；没有大纲时仍是原来的「此 PDF 无大纲」。
+- **样式**：`index.css` 新增 `.pdf-outline-tools`、`.pdf-outline-search`、
+  `.pdf-outline-search-clear`、`.pdf-outline-count`，沿用主题变量与现有输入框视觉；工具栏
+  固定在列表上方，不占滚动区。
+
+边界：只筛已经加载的大纲标题，不搜正文、不按页号搜、不做拼音/模糊/正则/高亮；不自动展开
+或折叠层级，命中项仍按原树顺序平铺。筛选是每个 PDF 标签各自的 UI 态，切页后保留，但不写
+文件、不改 PDF、不改变任何跳转目标。没有新增快捷键，也没有把筛选条件带进打印或导出。
+
+**守卫**：`scripts/test-pdf-outline-filter.mjs` 49 项——空数组/空串/纯空白/制表换行的原引用；
+中英文子串、大小写不敏感、首尾空白、无命中、只匹配标题不匹配页号、`page: null` 仍可按标题
+命中；`.`、`[]`、`()`、`*`、`\`、`?` 六类正则元字符按字面；命中顺序、对象引用、不修改
+输入、返回新数组、readonly/frozen 数组；重复标题、深度和页号保留；以及 `PdfViewer` 的
+import、`outlineQuery`、`outlineFiltering`、`shownOutline` memo、输入框/aria/Esc 清空、
+清空按钮、命中脚注、`shownOutline.map`、两种空态、未回退 `getOutline`、CSS 选择器与主题
+边框。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（9.43s，5614 modules）；PDF 定向回归
+**18 份 700 项全过**——`test-pdf-outline-filter` 49、`test-pdf-view-ops` 79、
+`test-pdf-anno-undo` 59、`test-pdf-anno-nudge` 51、`test-pdf-anno-duplicate` 44、
+`test-pdf-search-count` 49、`test-pdf-page-context` 48、`test-pdf-page-drag` 45、
+`test-pdf-nav` 34、`test-pdf-page-index` 33、`test-pdf-visible-range` 30、
+`test-pdf-page-scroll` 29、`test-pdf-page-order` 28、`test-pdf-page-insert` 26、
+`test-pdf-page-position` 26、`test-pdf-page-shell` 26、`test-pdf-replace` 23、
+`test-pdf-sidebar-rows` 21。`test-pdf-ocr`、`test-pdf-text-edit`、`test-pdf-geo-cross`
+仍依赖本机 tesseract worker / pdf.js worker / 缺失 bundle，属环境依赖，未计入本轮门禁。
+本轮只改 `PdfViewer.tsx`、新增 `pdf-outline.ts`、`index.css` 与守卫脚本；Writer、Sheet、
+Impress 及 PDF 其他面板零改动。
+
+## v0.292（标签关闭：Ctrl+W 关当前标签 + 右键关闭右侧，脏文件逐枚确认）
+
+v0.291 把 `Ctrl+Tab` 接上时明确留了 `Ctrl+W` 没碰；本轮补上关闭入口，并把“一次关一串”
+做成右键里的可预期操作：
+
+- **纯函数**：`src/lib/tab-cycle.ts` 新增 `tabsToCloseRight(tabs, keepId)`。只返回右键标签
+  右侧的 id 清单，顺序与标签栏一致；keepId 不存在、空数组、最后一枚都返回空数组，不改
+  输入、不依赖对象引用，readonly 数组也能传。
+- **Ctrl+W**：`Workspace.tsx` 在捕获阶段监听，识别 `Ctrl+W` / `Meta+W`，只作用于当前
+  `activeId`。命中后先 `preventDefault` + `stopPropagation`，再判断 `e.repeat`——长按产生的
+  repeat 不能再落到 WebView 的默认 Ctrl+W（那会变成关窗口），但也不重复弹关闭确认。
+  `Alt`、`Shift` 组合让给系统，`e.defaultPrevented` 的按键不抢；脏文件仍走
+  `requestCloseTab()` 的原生确认，取消就留下。
+- **右键关闭右侧**：标签右键菜单新增「关闭右侧标签 (N)」，N 是右侧标签数；右键落在末枚
+  时按钮灰掉。`closeRight` 先按 `useApp.getState().tabs` 快照算 id 清单，再从左到右逐枚
+  `requestCloseTab`；某一枚被用户取消（关闭后 id 仍在）就立即停手，不越过这次拒绝继续关
+  后面的。菜单里原有「保存 / 关闭标签 / 关闭其他标签」未改。
+- **提示与样式**：标签栏的悬停提示补上 `Ctrl+W 关闭当前标签`；右键菜单禁用态补
+  `.tab-ctxmenu button:disabled`，只降透明度、不保留 hover 高亮。
+
+边界：不接管 `Ctrl+Shift+W`（系统级关窗组合），也没有“关闭左侧标签”或批量确认面板；
+关闭一串时每枚脏文件各问一次，任何一次取消都停止后续。关闭只移除标签、不删除磁盘文件，
+最后一枚关掉后回首页；`Ctrl+W` 在没有 activeId 时不挂监听，首页不抢系统组合键。
+
+**守卫**：`scripts/test-workspace-tab-close.mjs` 41 项——`tabsToCloseRight` 的首/中/末枚、
+单标签、空数组、未知 keepId、空串、顺序、只读数组、额外字段、不修改输入，以及上一轮
+`nextTabId` 未回退；Ctrl+W 接线（activeId 闸、Ctrl/Meta、Alt/Shift、defaultPrevented、
+先 prevent/stop 再判 repeat、走 `requestCloseTab` 而不是裸 `closeTab`、捕获阶段挂载/成对
+卸载、只依赖 activeId）；右键关闭右侧（快照、逐枚确认、取消停手、ctxAt/rightCount、
+按钮禁用与数量文案、点击收菜单、原有三项未回退）和禁用态 CSS。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（9.42s，5613 modules）；跨四编辑器冒烟
+**7 份 458 项全过**——`test-workspace-tab-cycle` 45、`test-workspace-tab-close` 41、
+`test-writer-shell` 63、`test-pdf-view-ops` 79、`test-impress-slide-context` 112、
+`test-ppt-context-menu` 55、`test-sheet-rules` 63。本轮改 `Workspace.tsx`、`index.css`、
+`tab-cycle.ts`，新增关闭守卫脚本；Writer、Sheet、PDF、Impress 组件与格式写手零改动。
+
+## v0.291（全局标签循环：Ctrl+Tab / Ctrl+Shift+Tab，四个编辑器同一条键）
+
+Writer / Sheet / Impress / PDF 都可以同时开很多标签，但此前换标签只能点标签栏，或先关闭当前
+标签。本轮补一条跨编辑器的标准键：
+
+- **纯函数**：新增 `src/lib/tab-cycle.ts` 的 `nextTabId(tabs, activeId, dir)`。按标签数组顺序
+  正向/反向循环，首尾相接；`activeId` 为 `null`、`undefined` 或已不在 tabs 里时，正向落到
+  第一枚、反向落到最后一枚；空数组返回 `null`；单标签返回自己。只读入 `id`，不改数组、不
+  依赖对象引用，`readonly` 数组也能传。
+- **全局接线**：`Workspace.tsx` 在 `window` 的捕获阶段挂 `keydown`，识别 `Ctrl+Tab` /
+  `Ctrl+Shift+Tab`（macOS 同样认 `Meta`）。命中后先 `preventDefault`、再 `stopPropagation`，
+  避免 Ctrl+Tab 落进编辑器后被当成缩进/制表；输入框聚焦时照常切换。`Alt` 组合直接让给系统
+  （Windows 的 `Ctrl+Alt+Tab` 是窗口切换），已被其他处理器 `preventDefault` 的按键也不抢。
+- **只在需要时换页**：`nextTabId` 返回空或与当前 `activeId` 相同时不调 `setActive`；只有真的
+  换到另一枚标签才更新激活态。标签栏加了悬停提示，写明这两条键。
+- **不改编辑器**：切换只走 `setActive`，不向 Writer / Sheet / Impress / PDF 发任何编辑命令，
+  不改变未保存状态、选区、滚动位置或撤销栈；切回来仍是原来的编辑器实例。
+
+边界：本轮只做 `Ctrl+Tab` 一档，不接管 `Ctrl+W`（关窗/关标签各有现有闸门），也不接管
+`Ctrl+PageUp/PageDown`（PDF 翻页与表格/文档内部导航各有语义）。不提供最近使用顺序（MRU），
+循环顺序就是标签栏从左到右；不新增可视化切换面板。只有一枚标签时按键仍被消费但不换页，
+避免 Ctrl+Tab 在正文里落成制表符。
+
+**守卫**：`scripts/test-workspace-tab-cycle.mjs` 45 项——空数组/单标签/`null` 与未知
+`activeId`、首中末页正向、第一页反向、末页正向回卷、两页互换、只读数组、额外字段、不修改
+输入与返回同一 id；以及 Workspace 接线（引入纯函数、空标签不挂监听、识别 Tab、接受
+Ctrl/Meta、跳过 Alt 与 `defaultPrevented`、`preventDefault` 后 `stopPropagation`、捕获阶段
+挂载/成对卸载、Shift 反向、命中不同标签才 `setActive`、effect 依赖、标签栏提示、原有右键
+保存/关闭/关闭其他未回退、没有顺手接管 Ctrl+W）。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（9.27s，5613 modules）；跨四编辑器冒烟
+**6 份 417 项全过**——`test-workspace-tab-cycle` 45、`test-writer-shell` 63、
+`test-pdf-view-ops` 79、`test-impress-slide-context` 112、`test-ppt-context-menu` 55、
+`test-sheet-rules` 63。本轮改 `Workspace.tsx`，新增 `tab-cycle.ts` 与守卫脚本；Writer、
+Sheet、PDF、Impress 的组件与格式写手零改动。
+
+## v0.290（Impress 缩略图右键：复制/删除/上移下移/置顶置底都落在右键页）
+
+Impress 的页操作此前分散在工具栏（复制页、删页、↑/↓）和缩略图拖动排序里；想处理第 7 页，
+得先点中它，再去够按钮。本轮给缩略图补右键菜单，让“目标页”和“动作”在同一次点击里对齐：
+
+- **菜单条目**：`src/lib/context-menu.ts` 新增 `pptSlideContextItems({ index, total })`，固定输出
+  「复制此页 / 删除此页 / 上移一页 / 下移一页 / 置于最前 / 置于最后」，中间一条分隔线。
+  下标越界或空 deck 时复制灰掉；只剩 1 页时删除灰掉；首页的上移/置顶、末页的下移/置底
+  分别灰掉。菜单头写明“第 N 页 · 共 M 页”，动作弹层沿用 `.doc-ctx-menu`，暗色主题自动跟随。
+- **按页纯换算**：新增 `src/lib/slide-index.ts`。`duplicateSlideAt(deck, index, slideId,
+  newShapeId)` 复制目标页并插到它后面，标题/备注/动画字段跟随，slide id 与形状 id 全部换新，
+  原 deck 的 slides 数组与页对象不动；`removeSlideAt(deck, index)` 只删目标页，剩 1 页或下标
+  越界返回 `null`；`selectionAfterSlideRemoval(cur, index, remaining)` 统一“删的是当前页 /
+  当前页之前 / 当前页之后”三种落点，删当前页优先接原位，删末页则退一页。
+- **只作用于右键页**：`thumbCtx` 快照目标页下标，`runSlideCtx` 执行时不读 `cur`，也不读
+  舞台形状选区。复制后选中副本；删除后按纯函数重算选中页；上移/下移/置顶/置底复用
+  `moveSlideToIndex(index, to)`，当前页按 id 跟随，不会因为右键了别页就把选中态抢走。
+- **不另起一条编辑链**：复制/删除都走 `commitDeck`，与工具栏、拖动排序共用撤销栈与
+  `markDirty`；删除前仍清目标页图表 PNG 缓存，跨页图表不会留在内存里。工具栏入口
+  `duplicateCurrentSlide` / `removeSlide` 与 `Ctrl+D`、`Ctrl+Z` 路径未改。
+- **右键生命周期**：缩略图 `onContextMenu` 阻止浏览器默认菜单、收起舞台菜单并记下坐标；
+  舞台空白处与形状右键反向收起缩略图菜单；点菜单外 / Esc / 缩略图栏滚动都会收起，监听成对
+  移除。放映态和动画刷模式下不弹页菜单，避免和刷动画/放映键抢事件。
+
+边界：本轮只做单页右键，缩略图没有多选，所以没有“批量删/批量移”；删除不弹确认框，靠撤销
+栈回退；页菜单只有鼠标右键入口，没有新增键盘快捷键；复制/删除/移动都不改导出格式，pptx/PDF
+仍走原有的 slides 数组序。
+
+**守卫**：`scripts/test-impress-slide-context.mjs` 112 项——菜单条目 7 项顺序/一枚分隔线/
+六条文案/每次新数组/不改外部 state；中间页六项全可用，首页与末页各自两枚边界灰项、单页只剩
+复制、非法下标与空 deck 全灰；`duplicateSlideAt` 的新 deck/页数 +1/副本紧跟原页/原 deck 不动/
+标题与形状内容保留/形状 id 全换新/其余页引用保留/首尾与越界；`removeSlideAt` 的首中末页删除/
+原 deck 不动/其余页引用保留/单页与越界返回 null；`selectionAfterSlideRemoval` 的删当前页/
+删末页/删当前页之前/之后/负值与空 deck；以及 PptEditor 接线（缩略图 `onContextMenu` 的
+preventDefault/stopPropagation、放映与动画刷闸、双向收菜单、关闭 effect 的点外/Esc/滚动、
+`pptSlideContextItems` 与目标页头、`runSlideCtx` 六分支与下标夹取、复制后选中副本、删除清图表
+缓存、上下移与置顶置底复用 `moveSlideToIndex`、工具栏与拖动入口未回退）和 CSS 头行。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（9.71s，5612 modules）；Impress/PPT 定向回归
+**16 份 749 项全过**——`test-impress-slide-context` 112、`shape-layout` 52、`slide-order` 40、
+`slide-copy` 50、`clipboard` 35、`keyboard` 42、`master` 33、`perf` 49、`zoom` 28，
+`test-ppt-anim-brush` 44、`anim-chart-ui` 15、`context-menu` 55、`find` 45、`present-keys` 73、
+`ui-fields` 18、`undo` 58。本轮改 `PptEditor.tsx`、`context-menu.ts`、`index.css`，新增
+`slide-index.ts` 与守卫脚本；Writer、Sheet、PDF、Rust 零改动。
+
+## v0.289（Writer 结构页标题筛选：只过滤已汇总清单，不重扫文档）
+
+长文档的导航窗格会把标题 1–4 一路列下来，想找某一节只能靠滚。本轮在“结构”页顶部加一枚
+筛选框，按标题文字收窄清单：
+
+- **纯函数**：`src/lib/outline.ts` 新增 `filterOutline(entries, query)`。查询先 `trim()` 再
+  `toLowerCase()`，用 `includes` 做大小写不敏感的子串匹配；空查询/纯空白查询原样返回同一
+  数组引用，光标移动与选区变化不会因为筛选重新造列表；正则元字符按字面处理，不会当模式。
+- **侧栏接线**：结构页顶部新增「筛选标题」输入框，`shownOutline` 按 `[outline, outlineQuery]`
+  缓存；列表、空态、脚注都改用筛选后的清单。无匹配时显示“没有匹配「…」的标题”，脚注从
+  “N 个标题”变成“命中数/总数 个标题”，仍可直接点击跳转。
+- **清空**：输入框内按 Esc 清空并阻止冒泡，右侧在有查询时出现「✕」清空按钮；两处都只复位
+  查询，不改文档、不动标题层级，也不切走当前光标。
+- **不重扫**：筛选只读 v0.173 已缓存的 `outline`，`outlineOf(revDoc)` 仍只有一处；筛选行
+  不参与全文遍历，书签页的清单与新建逻辑也不受影响。
+
+边界：只匹配标题文字，不搜正文、不搜书签；大小写不敏感，但不做分词、模糊匹配或高亮命中
+片段。筛选是纯界面态，不写入文档、不进撤销栈；切到书签页再回来查询仍保留，收起导航也不
+清空。没有新增键盘快捷键，Esc 只在输入框聚焦时清空。
+
+**守卫**：`scripts/test-writer-outline-filter.mjs` 33 项——空/空白查询返回原数组引用、
+空数组边界、中文子串、英文大小写、首尾空白、顺序与对象引用保留、无命中、点号/方括号/
+正则元字符按字面、重复标题保留、输入不被修改；以及 DocEditor 接线（`outlineQuery`、
+`shownOutline` 的 memo 依赖、`outlineOf(revDoc)` 仍只一处、输入框/aria/Esc 冒泡、清空
+按钮、列表改用 `shownOutline`、无匹配空态、命中/总数脚注、`activeOutline` 仍用完整
+outline、结构图缓存未回退）与 CSS 筛选行。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（10.31s，5611 modules）；Writer 定向回归
+**13 份 460 项全过**——`test-writer-outline-filter` 33、`bookmarks` 75、`comment-order` 20、
+`features` 29、`outline-cache` 21、`plain-paste` 30、`revision-count` 23、`ruler-perf` 25、
+`ruler` 36、`shell` 63、`stats-cache` 16、`stats` 52、`status-bar` 37。本轮改
+`outline.ts`、`DocEditor.tsx`、`index.css`，新增 `test-writer-outline-filter.mjs` 与
+README；PDF、Impress、Sheet、Rust 零改动。
+
+## v0.288（PDF 缩略图右键：复制/插空白/左右转都只作用于右键页，删除仍留在页面栏）
+
+PDF 的页面操作此前集中在「页面」栏：勾选页、点按钮，旋转/删除/合并都从这里走；缩略图只能
+点选跳页或拖动排序，右键没有入口。本轮把缩略图变成页面操作的第二个把手，但刻意只放
+**不删页**的动作：
+
+- **菜单条目**：新增 `pdfPageContextItems(state)`，按目标页号生成「跳到第 N 页 / 复制此页 /
+  在此页后插入空白页 / 左转 90° / 右转 90°」。页号越界、无文档时全部动作灰掉；页面操作忙时
+  跳转仍可用，复制/插页/旋转灰掉。删除、合并、拆分仍只在「页面」栏，保留选中页语境。
+- **只作用于右键页**：`runThumbPageCtx` 不读 `pageSel`，每条 `pageOp` 都传
+  `explicitPages=[page]` 与 `keepPage=page`。侧栏里即使还勾着多页，右键复制/旋转也只动落点
+  那一页；操作成功后 `pageOp` 按原有口径清空选择并重载，当前页停在落点页。
+- **右键生命周期**：缩略图 `onContextMenu` 阻止浏览器默认菜单、收起正文文字菜单并记下
+  页号与视口坐标；菜单目标页头写明“写回原文件”。点菜单外 / Esc / 正文滚动 / 缩略图栏滚动
+  都会收起；切到「页面 / 标注 / 大纲」页签也立即收起。正文右键则反向收起缩略图菜单，两个
+  菜单不会同时出现。
+- **复用现有页面写链**：复制走 `duplicatePagesInPlace`、插空白走
+  `insertBlankPagesInPlace`、旋转走 `rotatePagesInPlace`，都先 `writeAnnos` 再重载，标注
+  与页树仍由同一套逻辑跟随。没有新增页面文件格式或撤销栈。
+
+边界：右键菜单不含删除、合并、拆分、提取；不做多页选择后的批量右键操作，也不改变缩略图
+拖动排序。页面操作仍直接覆盖原文件，没有页面级撤销；忙时菜单只禁用写动作，不隐藏。
+菜单只是「页面」栏的快捷入口，原有按钮、页号输入与选中页逻辑全部保留。
+
+**守卫**：`scripts/test-pdf-page-context.mjs` 48 项——条目顺序与标签、目标页号、常态无
+`disabled`、忙时只放行跳转、无文档/页码 0/越界全灰、不提供删除与合并/拆分/提取，原文字
+右键菜单 10 个动作未被污染；以及 `PdfViewer` 接线（`thumbMenu` 带页号、缩略图
+`onContextMenu`、阻止默认菜单、两个菜单互斥、点外/Esc/双滚动关闭、离开缩略图栏关闭、
+菜单生成与目标页头、`gotoPage` 分支、越界与忙闸、复制/插空白/旋转三路显式 `[page]` 与
+`keepPage`、左转负 90、不按 `pageSel` 定目标）和 CSS 目标页头。`test-pdf-view-ops` 的
+正文右键断言同步改成“收起弹层与缩略图菜单”两项，仍 79 项全过。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（10.42s，5611 modules）；PDF 定向回归
+**17 份 651 项全过**——`test-pdf-page-context` 48、`page-drag` 45、`search-count` 49、
+`anno-duplicate` 44、`anno-nudge` 51、`anno-undo` 59、`nav` 34、`page-index` 33、
+`page-insert` 26、`page-order` 28、`page-position` 26、`page-scroll` 29、`page-shell` 26、
+`replace` 23、`sidebar-rows` 21、`view-ops` 79、`visible-range` 30。本轮改
+`context-menu.ts`、`PdfViewer.tsx`、`index.css`、`test-pdf-view-ops.mjs`，新增
+`test-pdf-page-context.mjs` 与 README；Writer、Impress、Sheet、Rust 零改动。
+
+## v0.287（Writer 书签：选区命名新建 + 侧栏跳转/删除，新建带唯一 docx `w:id`）
+
+书签在 docx/odt 往返里一直有位置：读手把 `w:bookmarkStart/End` 落成文字上的 `bookmark` mark，
+写手再按同名区间发回 `Bookmark` 组件；但界面上没有入口——用户看不到文档里有哪些书签，也
+不能新建、跳转或删除。本轮补一枚完整的 Writer 书签面板：
+
+- **数据层**：新增 `src/lib/bookmarks.ts`。`bookmarkParts` 按最后一个分号拆
+  `名字;源件 id`（书签名里万一有分号也不会被截断）；`bookmarksOf` 扫全文，把跨段落的同名
+  mark 合并成一条，保留每一段 range 供跳转/删除，去掉 `_Toc`/`_Ref`/`_GoBack` 这类 Word
+  内部书签，并把 ODF 点书签的零宽空格还原成“点书签”。
+- **侧栏两页**：导航窗格从单页结构图扩成「结构 / 书签」两枚页签；工具栏新增「书签」按钮，
+  与「导航」共用开合逻辑，同一页再点收起。书签清单只在书签页打开时按 `navTab`/`revDoc`
+  缓存，停在结构页或收着导航时不额外扫全文。
+- **新建**：先在正文选中一段文字，输入书签名后回车或点「新建」。命名闸按 Word `w:name`
+  的约束收口：空名、含分号、超过 40 字、首字符不是字母/汉字/下划线、夹空格或连字符、
+  使用 `_Toc`/`_Ref`/`_GoBack` 内部前缀，都会被挡下并给出状态栏提示；与现有书签重名、
+  空选区、选区里已有书签（含内部书签）也会拒绝，避免把原有书签覆盖掉。写入前先
+  `unsetMark('bookmark')`，同一选区重复新建不会叠出两枚同名 mark。
+- **唯一 `w:id`**：新建时不走 docx 库“每枚书签恒写 1”的默认路径，而是由
+  `nextBookmarkId(doc)` 扫全文所有 bookmark（含 `_Toc` 等内部书签）取数字最大值 +1，把
+  `名字;id` 写进 mark；v0.186 的 post-pack `patchBookmarkIds` 会按名把这枚 id 回填到
+  `<w:bookmarkStart/End>`。这样同一文档里连续新建多枚书签也不会同号，源件已有 id 仍原样保留。
+- **跳转/删除**：点击清单项把选区设到书签范围并滚动到锚点；删除按 `ranges` 逐段
+  `removeMark`，跨段书签不会只删掉第一段。清单实时跟随编辑刷新，书签随 docx/odt 保存。
+
+边界：本轮只做“选中正文 → 命名新建”，不做点书签新建、重命名、拖动排序、跨文档复制书签；
+Word 内部书签不列进面板，也不提供删除入口。新建书签名做 Word 字符集/长度/首字符闸，并挡
+`_Toc`/`_Ref`/`_GoBack` 前缀；除这些前缀外不查其他 Word 保留名或冲突。新建书签的 id 取
+文档内数字最大值 +1；若全文只有 ODT 导入的无 id 书签（docx 库会给它们恒写 1），新号至少
+从 2 起，不回收已删除书签的旧号。书签面板是 Writer 本地能力，不改 docx/odt 的读写格式，
+也不改 PDF/Impress/Sheet。
+
+**守卫**：`scripts/test-writer-bookmarks.mjs` 75 项——载荷拆分（分号、尾分号、两端空白、
+名字内分号）、命名闸（空/分号/空格/连字符/数字开头/40 与 41 字/汉字/下划线/内部前缀）、
+内部书签过滤、跨段同名合并与两段 range、同名不同 id 取先出现、点书签零宽还原、空文档/
+无文本节点、`nextBookmarkId` 的空/非数字/ODT 无 id/重复最大值/超大 id，以及一条真实
+`prosemirrorToDocxBytes` 往返（新书签 `Fresh;42` 写出 `w:id="42"` 两枚、名字不带分号），
+加上 DocEditor 接线（两页签、工具栏入口、命名闸、已有书签拒绝覆盖、`unsetMark` + `setMark`、
+跳转选区、逐段删除、回车提交）与 CSS。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（10.76s，5611 modules）；Writer 定向回归
+**12 份 427 项全过**——`test-writer-bookmarks` 75、`comment-order` 20、`features` 29、
+`outline-cache` 21、`plain-paste` 30、`revision-count` 23、`ruler-perf` 25、`ruler` 36、
+`shell` 63、`stats-cache` 16、`stats` 52、`status-bar` 37；docx/odt 书签回归 **2 份 44 项
+全过**——`test-bookmark-ids` 32、`test-odt-bookmark` 12。本轮新增 `bookmarks.ts` 与守卫
+脚本，改 `DocEditor.tsx`、`index.css`、`README.md`；Writer 导出链、Sheet、PDF、Impress、
+Rust 零改动。
+
+## v0.286（Impress 形状布局：六向“对齐到页面”+ 右键“置于顶层/置于底层”）
+
+形状此前能用鼠标拖、用方向键微调，但想让它精确贴到页面左边/居中/贴底，只能靠目测；
+层级也只有“上移一层/下移一层”，被十几枚形状压住的图要一层层点上去。本轮补两枚直接入口：
+
+- **六向页对齐**：新增 `src/lib/shape-layout.ts` 的 `alignedShapeXY(shape, align)`。舞台坐标
+  是 0~1 归一化值，六个方向只改 x 或 y，另一轴原样带回：靠左 `x=0`、水平居中
+  `x=(1-w)/2`、靠右 `x=1-w`，垂直三向同理；`w/h > 1` 的越界形状夹回 0，不产生负坐标。
+  形状属性条新增“页对齐”下拉，文本框、图片、表格、图表共用；只改位置、不改大小。
+- **不制造空历史**：`alignShapeTo` 先按 `deckRef.current` 取最新形状，x/y 已经在目标位时
+  直接返回；真正写入走 `patchShape`，不设合并键——两次不同对齐各算一步撤销。
+- **置顶/置底**：`moveShapeToEdge(shapes, id, edge)` 按数组序搬运——数组尾是层叠最上层，
+  `front` 挪到尾部、`back` 挪到头部；其余形状对象与相对顺序保留。已在目标端、id 不存在、
+  空数组/单形状都返回原数组引用，调用方据此跳过 `editSlide`，不留下空撤销步。
+- **右键菜单**：形状菜单在原有“上移一层/下移一层”之后新增“置于顶层/置于底层”，
+  `runCtx` 直接调 `moveShapeEdge`；原有单步层级、复制/剪切/再制/删除全部保留。
+
+边界：本轮只做单选形状的页对齐，不做多选批量对齐/等距分布，也不做组合（group）；
+对齐基准是整张页面，不额外扣安全边距；置顶/置底只有右键入口，没有新增键盘快捷键。
+导出格式没有改：仍只写 x/y 与形状数组序，pptx/PDF 按原有路径跟随。
+
+**守卫**：`scripts/test-impress-shape-layout.mjs` 52 项——六向坐标与另一轴保持、返回值
+只有 x/y、输入不被修改、零宽/零高与超宽/超高夹回、层级置顶/置底/中间搬运、原数组引用
+与形状对象引用保留、空数组/单形状/找不到 id/已在端点不产生新数组、40 枚形状首尾搬运，
+以及组件接线（导入、`alignedShapeXY`、x/y 同值闸、`patchShape` 不设合并键、页对齐下拉
+六个选项与复位、对四类形状共用、`moveShapeEdge` 读最新 deck/原数组跳过、`runCtx` 两枚
+新分支、右键菜单两枚新项、原有单步层级未回退）。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（13.24s，5610 modules）；Impress/PPT 定向回归
+**15 份 637 项全过**——`test-impress-shape-layout` 52、`slide-order` 40、`slide-copy` 50、
+`clipboard` 35、`keyboard` 42、`master` 33、`perf` 49、`zoom` 28，`test-ppt-anim-brush` 44、
+`anim-chart-ui` 15、`context-menu` 55、`find` 45、`present-keys` 73、`ui-fields` 18、
+`undo` 58。本轮改 `PptEditor.tsx`、`context-menu.ts`，新增 `shape-layout.ts` 与守卫脚本；
+Writer、Sheet、PDF、Rust 与 `index.css` 零改动。
+
+## v0.285（PDF 缩略图拖动排序：单页直接拖到目标位，2300 页侧栏不因拖动重造行）
+
+PDF 侧栏的缩略图此前只能点击跳页；调整页序要到「页面」栏勾选后点 ↑/↓，一次只挪一格。
+本轮把默认的缩略图栏变成页面把手：拖住任意缩略图放到目标缩略图上，这一页就落到目标位。
+
+- **落位口径**：拖到第 n 枚缩略图 = 这一页落到 0-based `n-1` 位；换算复用 v0.189 的
+  `reorderPageOrder`（`selected=[from+1]`、`delta=to-from`），落位仍走
+  `movePagesInPlace` 的 `removePage`/`insertPage`——页面对象不复制，标注、表单域和资源
+  跟着原页走。拖动前照旧先 `writeAnnos`，改完重载并按 `/Annots` 重新导入标注。
+- **只搬被拖的那一页**：`pageOp` 新增 `explicitPages` 与 `keepPage` 两个可选参数。缩略图
+  拖动传 `[from+1]`，所以即使「页面」栏里多选了若干页，也只移动手指下那一页；重载后
+  停到落点页 `to+1`，而不是仍停在旧页号（内容已经换位）。
+- **不重造行**：源页、落点元素和补发 click 的抑制窗口都放在 ref 里；`dragover` 只对落点
+  那一枚 DOM 做 `classList.add('pdf-thumb-drop')`，不 `setState`。`useMemo` 的依赖表没有
+  加 `pageBusy`，2300 页侧栏在拖动过程中不会重建 2300 行。
+- **拖放后的 click**：部分 WebView 在 drop 后会补发一次 click，本轮记 300ms 抑制窗口，
+  避免把落点页抢成当前页；窗口外的正常点击仍然跳页。
+- **不碰既有路径**：「页面」栏的 ↑/↓（可多选整体平移）、旋转、删除、插入空白页、复制页、
+  提取/合并/拆分全部保留；缩略图拖动只在多页文档时启用，页面操作忙时 `dragstart` 直接拒绝。
+
+边界：本轮只做缩略图栏内的单页拖动，不做多选整块拖动、跨 PDF 文件拖页、拖到列表边缘
+自动滚屏。多选整体平移仍走「页面」栏的 ↑/↓。
+
+**守卫**：`scripts/test-pdf-page-drag.mjs` 45 项——19 项纯换算（首末/中间/相邻、落到目标
+下标、非被拖页相对顺序、原地/负源页/源页越界/单页/空文档返回原序、100 页末页到首位、
+不丢不重），3 项 pdf-lib 内存往返（落位序、页数、每页尺寸按新序），20 项 UI/接线
+（`draggable`、`dragstart` 载荷、忙时拒拖、`dragover` 只改 DOM、上一落点清理、drop 清理与
+调用、300ms click 抑制、`pageOp` 显式页/保持页、`delta=to-from`、只搬单页、重载停落点、
+越界闸门、dragend 兜底、点击跳页、↑/↓ 未回退、行缓存依赖表），3 项 CSS（抓取光标、拖动中
+光标、虚线落点框）。同时更新 `test-pdf-page-insert.mjs` 的 `pageOp` 源码断言以适配新增的
+可选参数。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（12.05s）；PDF 定向回归
+**16 份 603 项全过**——`test-pdf-page-drag` 45、`search-count` 49、`anno-duplicate` 44、
+`anno-nudge` 51、`anno-undo` 59、`nav` 34、`page-index` 33、`page-insert` 26、`page-order` 28、
+`page-position` 26、`page-scroll` 29、`page-shell` 26、`replace` 23、`sidebar-rows` 21、
+`view-ops` 79、`visible-range` 30。本轮只改 `PdfViewer.tsx`、`index.css` 与两份 PDF 守卫脚本；
+Writer、Sheet、Impress、Rust 零代码改动。
+
+## v0.284（Impress 缩略图拖动排序：页序从“一格格点 ↑/↓”变成直接拖，选中页按 id 跟随）
+
+Impress 的缩略图此前只能点击切页，调整页序要靠工具栏 ↑/↓ 一格一格挪：十页的 deck
+从末页搬到首页就是九次点击，而且每次都要重新找目标位置。本轮把缩略图本身变成拖拽把手：
+
+- **纯换算**：新增 `src/lib/slide-order.ts` 的 `moveSlideTo(deck, from, to)`。只换页数组顺序，
+  slide 对象引用原样保留（形状、备注、动画都跟着页走）；原地/越界返回原 deck 引用，
+  历史 effect 因此不制造空步。`to` 是移除后的最终下标，与 ↑/↓ 的语义一致。
+- **选中页跟随身份**：`moveSlideToIndex` 先按 `deckRef.current` 算 next，走
+  `commitDeck(() => next)` 进撤销栈与自动保存；落点后按 `slide.id` 找回当前页的新下标。
+  拖当前页就选中它落下的位置，拖别页则保持原来那页仍被选中，不会因为落点而在侧栏里跳走。
+- **HTML5 drag/drop**：缩略图 `draggable`，`dragstart` 写 `text/plain` 与拖动源，`dragover`
+  `preventDefault` 并给落点加 `ppt-thumb-drop` 虚线框，`drop` 先读源再清状态，`dragend` 兜底清理。
+- **补发 click 的抑制**：部分 WebView 在 drop 后会补发一次 click，把选中页抢到落点；
+  本轮在 dragover 到异页/ drop 时记 300ms 窗口，窗口内的 click 直接忽略，过后恢复正常。
+- **不碰既有语义**：动画刷模式下 `draggable={!animBrush}`，点缩略图仍是“刷到这一页”；
+  ↑/↓、复制页、删页入口全部保留。CSS 只加抓取光标与落点虚线框，当前页实线框不变。
+
+边界：本轮只做同一 deck 内的单页拖动，不做多选批量拖、不做跨窗口页剪贴板、不做拖到
+滚动边缘自动滚屏。这些都不影响已有的 ↑/↓ 与键盘路径。
+
+**守卫**：`scripts/test-impress-slide-order.mjs` 40 项——19 项纯函数（前移/后移/首末互换、
+原 deck 不动、slide 引用保留、数组/对象换新、原地/负数/越界/单页/空 deck 返回原引用、
+搬出再搬回恢复顺序），8 项 `moveSlideToIndex` 接线（读 `deckRef`、next 原地闸、`commitDeck`、
+按 id 找回选中页、找不到落到 to），13 项缩略图 drag/drop 与 CSS（`draggable` 受刷子模式
+控制、拖动提示、dragstart 载荷、dragover 闸门与落点、300ms click 抑制、drop/dragend 清理、
+落点类只在非源页、虚线框/抓取光标、点击刷子/切页逻辑、↑/↓ 与复制页未回退）。
+
+**门禁**：工作树 `tsc --noEmit` 0；`pnpm build` ✓（12.11s）；Impress/PPT 定向回归
+**14 份 585 项全过**——`test-impress-slide-order` 40、`slide-copy` 50、`clipboard` 35、
+`keyboard` 42、`master` 33、`perf` 49、`zoom` 28，`test-ppt-anim-brush` 44、
+`anim-chart-ui` 15、`context-menu` 55、`find` 45、`present-keys` 73、`ui-fields` 18、
+`undo` 58。本轮只改 `PptEditor.tsx`、`index.css`，新增 `slide-order.ts` 与守卫脚本；
+Writer、Sheet、PDF、Rust 零代码改动。
+
+## v0.283（PDF 搜索：500+ 加一枚「统计总数」，只数不存、不拖慢默认搜索）
+
+全文搜索在 500 条处截断，计数格一直只说 `500+`：这是诚实的（剩下的没再扫），
+但用户不知道整份文件到底有多少处，路线图里也一直挂着这一条。本轮把选择权交给用户：
+
+- **默认仍截断**：`SEARCH_MAX_HITS = 500` 不动。常见词在 2300 页件上如果每次搜索都
+  扫完整本，等待会从“够用”变成“不可接受”；默认行为继续是“先给前 500 条、能跳能替换”。
+- **用户主动统计总数**：撞上限且总数未知时，搜索条出现「统计总数」。按下后从第 1 页
+  扫到末页，只做 `indexOf` 计数，不构造 `Match`、不改 `matches`；命中列表仍只有前 500 条，
+  所以不会把 500 条变成可跳转的 5000 条。
+- **状态分四档说清楚**：`FindStatus` 新增 `counting` 与 `totalHits`。扫描中报页进度；
+  统计中保留「第几条/共几条」并报统计页进度；统计完成且总数大于已列时显示
+  `第 1/500 · 共 1234 处（仅前 500 条可跳转）`；总数正好等于已列时只说 `共 500 处`，
+  不再挂加号。
+- **不囤全文**：`loadPageText` 增加 `cache` 开关。统计路径 `loadPageText(d, n, false)`
+  对已缓存页直接复用、未缓存页只数不写 `pageTexts`，避免 2300 页全文在统计后长期留在内存。
+- **替换范围跟着说实话**：总数未知或总数大于已列时，「全部替换」改口为
+  「替换前 500 条」，悬停说明剩余命中未列入、不会一起改；总数已知且正好 500 时才恢复
+  「全部替换」。
+- **可取消**：换搜索词、换文档、卸载组件都会推进 `searchSeq` / 关闭 `aliveRef`，统计循环
+  在下一页 `await` 之后自行退出；某一页取字失败则退回 `500+` 未知总数那一档，按钮保留可重试。
+
+**守卫**：`scripts/test-pdf-search-count.mjs` 49 项——23 项纯函数（`countTextHits` 8 项：
+大小写折叠、非重叠、空/全空白、无命中、裁空白、Unicode；计数文案 15 项：扫描起始/进度、
+500+、统计中、总数大于/等于/小于已列、零命中、空查询、扫描优先于统计），18 项
+`FindStatus` 与 `countAllHits` 接线（字段、初始/完成状态、1..N 扫描、走 `countTextHits`
+纯函数、不 push Match、不写缓存、作废闸、进度节流、完成写 `totalHits`、失败回退），
+8 项工具栏（按钮只在撞上限且总数未知时出现、统计中禁用、计数格传参、替换范围改口、
+提示文案、默认上限仍 500）。
+
+**门禁**：工作树 `tsc --noEmit` 0；`pnpm build` ✓（11.01s）；PDF 定向回归
+**15 份 558 项全过**——`test-pdf-search-count` 49、`anno-duplicate` 44、`anno-nudge` 51、
+`anno-undo` 59、`nav` 34、`page-index` 33、`page-insert` 26、`page-order` 28、
+`page-position` 26、`page-scroll` 29、`page-shell` 26、`replace` 23、`sidebar-rows` 21、
+`view-ops` 79、`visible-range` 30。`test-pdf-ocr` / `test-pdf-text-edit` 仍因
+tesseract/pdfjs worker 依赖 rolldown bundle 跑不起来；`test-pdf-geo-cross` 本轮 bundle
+因 `pdf.worker.mjs` 路径缺失未计（不是断言失败）。本轮只改 `PdfViewer.tsx` 与
+`pdf-search.ts`，新增一枚守卫脚本；Writer、Sheet、Impress、Rust 零代码改动。
+
+## v0.282（Impress 复制页：整页复制换新页/形状 id，文字/形状/备注/动画随页带走）
+
+Impress 此前只有「新建页 / 删页 / 上移 / 下移」：要复用一页的版式、备注和动画，只能
+新建一页再逐项重抄；形状层虽然有「再制」，但它只复制一枚形状、还会向右下错开，不能
+当作整页副本。本轮补上「复制页」：
+
+- **纯换算抽离**：新增 `src/lib/slide-copy.ts` 的
+  `duplicateSlide(source, slideId, newShapeId)`。标量字段（版式、标题、正文、图片、
+  备注、单页底色、切页/逐条动画、自动换页、点击换页、动画时长）原样带走；
+  `shapes` 逐枚换新 id、保持原顺序；`animOrder` 复制成新数组（键仍按形状下标，
+  副本的揭示序与原件一致）。
+- **与「再制形状」的口径分开**：复制页保留每枚形状自己的 `anim` / `exitAnim`，
+  且不做 `+0.04` 错位——整页副本要能直接当原页用；`cloneShapeForPaste` 仍服务
+  形状剪贴板，两处不互相改口。表格/图表等嵌套载荷按引用带过去，与既有
+  「写入侧换顶层引用」的约束一致，不额外深拷贝。
+- **状态机留在 PptEditor**：`duplicateCurrentSlide` 从 `deckRef.current` 读最新页，
+  用 `edit` 把副本 `splice` 到当前页之后（进撤销栈、随保存落盘），再 `setCur`
+  选中副本并提示「已复制幻灯片」；空 deck / 越界页直接返回。
+- **两个入口**：工具栏「复制页」按钮；未选中形状时 **Ctrl+D** 复制整页，选中形状时
+  Ctrl+D 仍是原来的「再制形状」。输入框/文本编辑态继续让位给浏览器，不劫持按键。
+
+副本的页 id 与所有形状 id 都换新，动画目标、图表渲染缓存与选中态不会和原件互串；
+图表 PNG 不入库，副本按新形状 id 现渲。跨 deck 的页剪贴板本轮不做。
+
+**守卫**：`scripts/test-impress-slide-copy.mjs` 50 项——38 项纯函数口径（页/形状 id
+换新、字段逐个带走、形状顺序与动画保留、位置不错开、`animOrder` 新数组、无形状页、
+id 生成次数、原件不被改脏、表格载荷引用口径），7 项 PptEditor 接线（引入纯函数、
+读 `deckRef` 最新页、插到当前页后、选中副本与提示、工具栏按钮、删页/上下移未回退），
+5 项 Ctrl+D 键盘接线（白名单、空白选区分支在选中判断之前、选中形状时让位、最新闭包
+ref、工具栏提示）。
+
+**门禁**：工作树 `tsc --noEmit` 0；`pnpm build` ✓（1m10s）；Impress/PPT 定向回归
+**13 份 545 项全过**——`test-impress-clipboard` 35、`keyboard` 42、`master` 33、
+`perf` 49、`slide-copy` 50、`zoom` 28，`test-ppt-anim-brush` 44、`anim-chart-ui` 15、
+`context-menu` 55、`find` 45、`present-keys` 73、`ui-fields` 18、`undo` 58。
+本轮只改 `PptEditor.tsx`、新增 `slide-copy.ts` 与 `test-impress-slide-copy.mjs`；
+Writer、Sheet、PDF、Rust 零代码改动。
+
+## v0.281（PDF 页壳：滚动换页重造 2300 个页壳 → memo + 空页不挂 children，690k 宿主元素 → 6.9k）
+
+v0.280 收掉了侧栏行元素，但正文的页占位仍在每次 `PdfViewer` 重渲染时整表重建：
+
+```tsx
+{doc && Array.from({ length: numPages }, (_, i) => i + 1).map((n) => (
+  <div data-page={n} className="pdf-page" style={{ width, height }}>
+    <canvas className="pdf-canvas" />
+    <div className="pdf-textlayer" />
+    {/* 标注、表单、改字草稿、选中浮层…… */}
+  </div>
+))}
+```
+
+`curPage` 由滚动 effect 每跨一页写回，父组件重渲染时 2300 个 `div + canvas +
+textlayer` 全部重新建元素；空页也要走一遍。页数越多，滚动换页的固定开销越大。
+
+- **页壳 memo 化**：新增模块级 `PdfPageShell`（`React.memo`），只接 `n` / `width` /
+  `height` / `tool` / `onTextPick` / `children`，自己渲染 `data-page`、`pdf-page`
+  类名、canvas 与 textlayer。尺寸/工具不变时页壳整棵复用，React 不再重走空页子树。
+- **空页 children 保持空**：新增 `src/lib/pdf-page-overlay.ts` 的
+  `pageHasOverlay(page, annos, forms, edits, teDraftPage, draftPage, selAPage, tool)`，
+  只有标注/表单/待写改字/改字草稿/绘制草稿/标注模式下选中本页时才为真。页表只在
+  为真时挂叠加层，其余页的 `children` 是 `false`，memo 比较稳定。
+- **热路径不分配对象**：`pageHasOverlay` 用位置参数而不是对象入参；2300 页每帧都
+  要判一次，避免再添 2300 次对象分配。
+- **点击回调稳定**：`tePickRef` 每次渲染指向最新 `tePick`，`onPageTextPick` 用
+  `useCallback([])` 固定；只有 `tool === 'textedit'` 时才把非空回调交给页壳，
+  否则每次渲染换函数会把 memo 打穿。改字点击仍走原来的 `tePick`，命中/取底色语义不变。
+
+页占位的 `data-page`、`.pdf-page`、`.pdf-canvas`、`.pdf-textlayer` 结构未变，滚动定位、
+可见页计算、缩略图、改字、标注、表单的 DOM 查询保持原路径；叠加层仍画在各自页内。
+
+**基准**（`scripts/bench-pdf-page-shell.mjs`；2300 页空页、连续跨 100 页；只量宿主页壳
+元素构建与 memo props 比较，不是 React reconciliation、PDF 位图、布局或 FPS）：
+
+| 场景 | 改前 | 本轮 |
+|---|---:|---:|
+| 宿主页壳元素 | 690,000 个 | 6,900 个（首帧）+ 230,000 个组件元素 |
+| 页壳构建 | 2045.1ms | 941.9ms（−53.9%） |
+
+**守卫**：`scripts/test-pdf-page-shell.mjs` 26 项——17 项纯函数口径（空页、标注/表单/
+待写改字、改字草稿同页/异页、绘制草稿、标注模式选中、文字/改字模式不误判、零页号、
+负计数、2300 页边界、多页草稿不串页），9 项接线（memo 页壳、props、`data-page` /
+canvas / textlayer、点击捕获、`pageHasOverlay` 位置参数调用、稳定 `onPageTextPick`、
+只在改字模式传回调、旧内联页 div 已移除）。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（15.63s）；定向回归 **43 份 1466 项全过**——
+Writer 12 份 373、Impress 11 份 451、PDF/外围 20 份 642（v0.280 的 19 份 616 +
+page-shell 26）。`test-pdf-ocr` 仍因 tesseract worker/canvas 依赖 rolldown bundle 跑不起来，
+未计入门禁（不是测试失败）。本轮只改 `PdfViewer.tsx` 的页壳构造与新增
+`pdf-page-overlay.ts`；Writer、Impress、Sheet、Rust、五本账零代码改动。
+
+## v0.280（PDF 侧栏行缓存：换页重造 2300 行 → 行数组缓存 + 两枚 class，2300 页跨 100 页 46 万行元素 → 4600）
+
+`PdfViewer` 的缩略图列表和页面管理列表此前都在 JSX 里直接：
+
+```tsx
+Array.from({ length: numPages }, (_, i) => i + 1).map((n) => (
+  <div className={`pdf-thumb${n === curPage ? ' active' : ''}`} ...>
+```
+
+`numPages` 是全文页数，`className` 又吃 `curPage`。`curPage` 由滚动 effect 每跨一页写回，
+于是每跨一页父组件重渲染，两份 2300 行的 React 元素全部重建；页面管理列表还带
+checkbox 与尺寸文本，重建量更大。缩略图的 `scrollIntoView` effect 只负责滚动，
+并不能阻止行元素本身重建。
+
+- **行数组按数据缓存**：新增 `thumbRows` / `pageRows` 两枚 `useMemo`，并且只建当前
+  打开的那一栏。缩略图依赖 `[sideOpen, sideTab, numPages, sizes, est, gotoPage]`，
+  页面管理再多 `pageSel` / `togglePage`；`curPage` 不进依赖，跨页时直接复用上一批
+  行元素。侧栏关闭或不在对应 tab 时工厂直接返回空数组，不白建 2300 行。
+- **换页只改两枚 class**：新增 effect 在当前侧栏根节点里清掉旧 `.active`，再给
+  `[data-thumb=curPage]` 或 `[data-page-row=curPage]` 加 `active`；依赖
+  `[curPage, sideOpen, sideTab, doc?.numPages]`。页面管理行补 `data-page-row`，页面
+  列表挂 `pagesRef`。
+- **建行时仍带初始高亮**：行缓存里读 `curPageRef.current` 决定 `className`，只在行数组
+  真正重建（换文档/页数/尺寸/选中集）时取一次；日常换页走 effect。`pageSel` 变化会
+  重建页面管理行，checkbox 与 `sel` 样式保持原语义。
+- **回调稳定**：`gotoPage` / `togglePage` 改成 `useCallback([])`。`gotoPage` 直接查
+  `scrollRef.current` 的 `[data-page]`，页数从 `docRef.current` 取，既不会让缓存行拿到
+  旧闭包，也不再依赖每次渲染新建的 `pageEl`。
+- **稳定默认尺寸**：`DEFAULT_PAGE_SIZE` 提成模块常量，避免 `sizes[1] ?? { ... }` 每次
+  渲染换对象、把两枚 `useMemo` 打穿。
+
+缩略图点击跳页、页面管理勾选/「第 n 页」跳转、按页码选中、当前页高亮与滚动跟随
+行为都不变；页面占位/画布/文字层渲染路径未动。
+
+**基准**（`scripts/bench-pdf-sidebar-rows.mjs`；2300 页，缩略图与页面管理都开，
+连续跨 100 页；只量行元素构建与两枚 class 更新，不是 React reconciliation、布局或
+FPS）：
+
+| 场景 | 改前 | 本轮 |
+|---|---:|---:|
+| 跨 100 页重建行元素 | 460,000 个 | 4,600 个（建一次）+ 400 次 class 更新 |
+| 行元素构建 | 5805.8ms | 45.1ms（−99.2%） |
+
+**守卫**：`scripts/test-pdf-sidebar-rows.mjs` 21 项（默认尺寸常量、两枚 `useMemo` 与
+依赖、只建当前打开的一栏、`curPageRef` 初始高亮、`data-page-row`、active effect
+清旧/加新、`gotoPage` / `togglePage` 稳定回调、`docRef` 页数、容器接线、旧
+`n === curPage` 行断言移除）。既有 `test-pdf-nav.mjs` 34 项把「gotoPage 内部统一钳制」
+的源码断言从 `pageEl(...)` 更新为新的 `scrollRef` 直查，功能断言未减。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（15.61s）；定向回归 **42 份 1440 项全过**——
+Writer 12 份 373、Impress 11 份 451、PDF/外围 19 份 616（原 18 份 595 + sidebar-rows 21）。
+`test-pdf-ocr` 仍因 tesseract worker/canvas 依赖 rolldown bundle 跑不起来，未计入
+门禁（不是测试失败）。本轮只改 `PdfViewer.tsx` 的侧栏行构造/高亮与跳页回调，
+Writer、Impress、Sheet、Rust、五本账零代码改动。
+
+## v0.279（Writer 侧栏派生数据：批注锚点 N log N 次全扫 → 一次预扫，80 条批注 50 次重渲染 6210.7ms → 0.4ms）
+
+Writer 的批注侧栏此前在排序比较器里直接查锚点：
+
+```ts
+[...shownComments].sort(
+  (a, b) =>
+    (findCommentAnchor(editor, a.id)?.pos ?? Number.MAX_SAFE_INTEGER) -
+    (findCommentAnchor(editor, b.id)?.pos ?? Number.MAX_SAFE_INTEGER),
+).map((c) => {
+  const anchor = findCommentAnchor(editor, c.id)
+  // …
+})
+```
+
+`findCommentAnchor` 每次都从文档开头 `descendants` 到命中为止。N 条批注的排序要
+O(N log N) 次比较、每次比较两次扫描，卡片再各扫一次；而 `tick` 同时挂在
+`update` 与 `selectionUpdate` 上，侧栏开着时每次编辑/光标移动都会重来一遍。
+
+- **一次预扫**：`src/lib/comment-extension.ts` 新增 `commentAnchorsIn(doc)`，一遍
+  `descendants` 收齐所有批注的首个文字节点；同一 cid 只记第一次出现，与
+  `findCommentAnchor` 的「找到即停」口径一致。找不到锚点（原文已删除）的批注
+  不建条目。
+- **Map 排序**：新增 `orderCommentsByAnchor(comments, anchors)`，只按预扫好的
+  `pos` 做稳定排序；孤儿批注统一落到 `Number.MAX_SAFE_INTEGER`，排在最后并保持
+  原顺序。比较器不再碰全文。
+- **接线**：`DocEditor` 用 `revDoc` 作 `useMemo` 依赖缓存 `commentAnchors`；
+  `cmAuthors`、筛选后的 `shownComments`、排序后的 `shownCommentsSorted` 也各自
+  按 `comments` / 筛选条件 / 锚点缓存。侧栏渲染 `shownCommentsSorted`，每张卡片
+  的锚点直接 `commentAnchors.get(c.id)`；「定位」仍走 `findCommentAnchor`，只查
+  一条，保持原来的即停语义。
+- **同一条渲染链的统计**：`fullStats` 此前也是
+  `statsOpen ? fullDocStats(editor.state.doc) : null`，面板打开时每次重渲染都重扫
+  全文。本轮一并收进 `useMemo([statsOpen, revDoc])`；选区档仍按当前 selection
+  现算，选区变了数字照常更新。
+
+筛选（只看未解决 / 按作者）、作者下拉、孤儿卡片「原文已删除」、定位与计数口径
+都不变；统计面板的词/字符/非空白/汉字/文本块口径也不变。
+
+**批注排序基准**（`scripts/bench-writer-comment-order.mjs`；2000 段正文、80 条批注；
+只量锚点扫描/排序/卡片查询，不是 React 渲染或 FPS）：
+
+| 场景 | 改前 | 本轮 |
+|---|---:|---:|
+| 单次侧栏渲染 | 29.1ms | 0.5ms（含一次预扫 + 排序） |
+| 50 次重渲染（doc 未变） | 6210.7ms | 0.4ms（预扫/排序各一次） |
+
+**全文统计基准**（`scripts/bench-writer-stats.mjs`；4100 节点、300 次选区移动；
+只量 `fullDocStats`，不是 React 渲染或 FPS）：
+
+| 场景 | 改前 | 本轮 |
+|---|---:|---:|
+| 单次 `fullDocStats` | 4.455ms | 4.455ms（纯函数未改） |
+| 300 次选区移动 | 1918.6ms，统计 300 次 | 4.6ms，统计 1 次（−99.8%） |
+
+批注排序的降幅来自「每个比较器/每张卡片各扫全文」变成「一次预扫 + Map 比较」；
+50 次重渲染那行是组件缓存命中后的路径，不等于真实 React 帧耗时。
+
+守卫：`scripts/test-writer-comment-order.mjs` 20 项（一次预扫的 cid/位置/文本口径、
+NaN cid 跳过、锚点排序、同位置保序、孤儿最后、输入不变、DocEditor 三层 useMemo
+与卡片 Map 接线）；`scripts/test-writer-stats-cache.mjs` 16 项（全文统计口径、空文档、
+`useMemo` 依赖、旧直调移除、选区档仍现算）。既有 `test-comment-filter.mjs` 21 项
+同步把「渲染 `[...shownComments]`」断言更新为排序后的列表；`test-writer-stats.mjs`
+52 项同步把全文统计调用断言更新为 `fullDocStats(revDoc)`，功能断言未减。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（36.0s）；定向回归
+**41 份 1419 项全过**——
+
+- Writer 12 份 373 项：comment-order 20、comment-filter 21、stats-cache 16、
+  outline-cache 21、revision-count 23、ruler-perf 25、ruler 36、shell 63、
+  status-bar 37、stats 52、plain-paste 30、features 29。
+- Impress 11 份 451 项：impress-perf 49、ppt-undo 58、impress-keyboard 42、
+  impress-clipboard 35、impress-master 33、impress-zoom 28、ppt-anim-chart-ui 15、
+  ppt-context-menu 55、ppt-present-keys 73、ppt-ui-fields 18、ppt-find 45。
+- PDF 与外围 18 份 595 项：visible-range 30、page-position 26、page-index 33、
+  frame-gate 30、anno-duplicate 44、anno-nudge 51、anno-undo 59、view-ops 79、
+  page-scroll 29、nav 34、page-insert 26、page-order 28、replace 23、f3-navigation 13、
+  fit-zoom 49、a11y 19、roadmap-clarity 11、dead-exports-ui 11。
+
+`test-pdf-ocr` 依赖 tesseract worker / canvas，rolldown bundle 跑不起来，未计入门禁
+（不是测试失败）。本轮只动 Writer 的批注锚点/侧栏派生与统计缓存；Impress、Sheet、
+Rust、五本账零代码改动。
+
+## v0.278（Writer 结构图：导航开着每次光标移动全扫 → 按 doc 缓存，14.4 万节点 1000 次选区移动 4556ms → 5.7ms）
+
+`DocEditor` 的 `tick` 同时挂在 `update` 与 `selectionUpdate` 上，导航窗格打开后，
+每按一次方向键都会重渲染；而结构图清单在渲染期写成
+`const outline = navOpen ? outlineOf(editor.state.doc) : []`。`outlineOf` 会走一遍
+`doc.descendants` 收集所有非空标题并分配一份新数组——正文没变，只是光标换了位置，
+这份清单也会被整套重建。长文里开着导航翻页、点段落，成本全花在重复扫描上。
+
+- **按 doc 缓存**：`DocEditor` 把结构图收进 `useMemo`，依赖 `[navOpen, revDoc]`；
+  `revDoc = editor?.state.doc` 与 v0.276 的修订计数共用同一枚引用。选区移动只换
+  `selection`，`doc` 引用不变，标题清单直接复用；只有正文事务换了 `doc` 才重扫一次。
+- **关闭不扫**：`navOpen` 为假或还没有 doc 时工厂直接返回空数组，保持 v0.173 的
+  「导航关着连一次 `doc.descendants` 都不跑」。开关导航仍会立即重建/释放清单。
+- **高亮不变**：`activeOutlinePos(outline, selection.from)` 仍按当前选区在缓存清单上
+  线性找最后一个起点不晚于光标的标题；条目顺序、层级收口（1–4）、空标题过滤与
+  跳转位置都不变。
+
+**标题清单基准**（`scripts/bench-writer-outline.mjs`；120 个标题 + 72000 段正文，
+约 144,120 个节点；1000 次选区移动、doc 引用不变；只量 `outlineOf` 构建，不是
+React 渲染或浏览器帧耗时）：
+
+| 场景 | 改前 | 本轮 |
+|---|---:|---:|
+| 单次 `outlineOf`（14.4 万节点） | 9.341ms | 9.341ms（未改纯函数） |
+| 1000 次选区移动 | 4555.8ms，扫描 1000 次 | 5.7ms，扫描 1 次（−99.9%） |
+
+两种接线的标题结果都是 120 项；降幅来自「每次重渲染重建」变成「同一 doc 只建一次」。
+基准里的 5.7ms 是 1000 次缓存命中的分支成本，不等于 React 组件实测耗时；不含布局、
+绘制与 FPS。
+
+守卫：`scripts/test-writer-outline-cache.mjs` 21 项（空文档/无标题、标题层级收口、
+空标题与空白标题过滤、文档顺序、光标在首标题前/标题上/两标题之间、`useMemo` 接线、
+关闭时不扫描、旧渲染期直调已移除）。既有 `test-writer-features.mjs` 29 项同步更新
+一条源码断言后全过，标题清单与目录节点复用 `outlineOf` 的功能断言未减。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（19.3s）；定向回归 **37 份 1351 项全过**——
+
+- Writer 9 份 316 项：outline-cache 21、revision-count 23、ruler-perf 25、ruler 36、
+  shell 63、status-bar 37、stats 52、plain-paste 30、features 29。
+- Impress 11 份 451 项：impress-perf 49、ppt-undo 58、impress-keyboard 42、
+  impress-clipboard 35、impress-master 33、impress-zoom 28、ppt-anim-chart-ui 15、
+  ppt-context-menu 55、ppt-present-keys 73、ppt-ui-fields 18、ppt-find 45。
+- PDF 与外围 17 份 584 项：visible-range 30、page-position 26、page-index 33、
+  frame-gate 30、anno-duplicate 44、anno-nudge 51、anno-undo 59、view-ops 79、
+  page-scroll 29、nav 34、page-insert 26、page-order 28、replace 23、f3-navigation 13、
+  fit-zoom 49、a11y 19、roadmap-clarity 11。
+
+`test-pdf-ocr` 依赖 tesseract worker / canvas，rolldown bundle 跑不起来，未计入门禁
+（不是测试失败）。本轮只动 Writer 组件与新增守卫/基准；Impress、Sheet、Rust、
+五本账零代码改动。
+
+## v0.277（PDF 缩放可见页：全页 filter → 首尾二分，2300 页每次缩放 2300 → 20 次页矩形读取）
+
+PDF 缩放的 effect 在 `scale` / `doc` 变化时，会把所有页 `querySelectorAll` 出来逐页
+`getBoundingClientRect`，再用 `bottom > 视口顶 - 800 && top < 视口底 + 800` 过滤。
+2300 页文档按一次 Ctrl+滚轮，就要读 2300 次页矩形；真正要重画的通常只有当前页
+附近几页。页按纵向排列，`top` 与 `bottom` 都随页序单调，本轮把过滤收成首尾二分。
+
+- **纯区间**：`src/lib/pdf-scroll.ts` 新增 `visiblePageRange(count, boundsAt,
+  viewportTop, viewportBottom, margin = 0)`。先二分首枚 `bottom` 越过视口上沿
+  （含余量）的页，再从它起二分末枚 `top` 仍在视口下沿内的页；返回 0-based 闭区间
+  `{ first, last }`，没有页相交时返回 `null`。负余量按 0、非法尺寸直接返回 `null`。
+- **接线**：`PdfViewer.tsx` 的缩放 effect 改用 `scrollRef.current.children` 作页序，
+  调 `visiblePageRange` 得到首尾后只遍历 `first..last` 生成页号，再照旧
+  `freePage` / `queueMicrotask(renderPage)`；`PRERENDER_MARGIN_PX = 800` 与
+  `[scale, doc]` 依赖不变。
+- **行为不变**：页与视口刚好接边、页间空隙、全部页可见、无页可见都按旧 filter 的
+  严格不等号取交集；只减少「为了知道哪些页可见而读多少页」，不改变释放/重绘集合。
+
+**页矩形读取基准**（`scripts/bench-pdf-visible-range.mjs`；只数一次缩放 effect 的
+`getBoundingClientRect` 页矩形读取次数，不是浏览器缩放/FPS）：
+
+| 场景 | 改前 | 本轮 |
+|---|---:|---:|
+| 2300 页，第 1800 页附近 | 2300 次 | 20 次（−99.1%） |
+| 5000 页，第 4000 页附近 | 5000 次 | 22 次（−99.6%） |
+
+另用 300 个确定性随机视口区间与旧 filter 对拍，`first/last` 全部一致。基准不含
+容器本身那一次矩形读取，也不冒充真实布局耗时；它量的是「每次缩放读多少页矩形」。
+
+守卫：`scripts/test-pdf-visible-range.mjs` 30 项（空/负/NaN 页数、非法视口、精确接边、
+页间空隙、首末页、预渲染余量、200 个变高页随机视口对拍、2300/5000 页读取上界与
+PdfViewer 接线）。既有 `test-pdf-page-position.mjs` 26 项与 `test-pdf-page-scroll.mjs`
+29 项继续全过，仅同步更新 import 断言；页顶二分与翻页键行为断言未减。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（17.7s）；定向回归 **36 份 1330 项全过**——
+
+- Writer 8 份 295 项：revision-count 23、ruler-perf 25、ruler 36、shell 63、
+  status-bar 37、stats 52、plain-paste 30、features 29。
+- Impress 11 份 451 项：impress-perf 49、ppt-undo 58、impress-keyboard 42、
+  impress-clipboard 35、impress-master 33、impress-zoom 28、ppt-anim-chart-ui 15、
+  ppt-context-menu 55、ppt-present-keys 73、ppt-ui-fields 18、ppt-find 45。
+- PDF 与外围 17 份 584 项：visible-range 30、page-position 26、page-index 33、
+  frame-gate 30、anno-duplicate 44、anno-nudge 51、anno-undo 59、view-ops 79、
+  page-scroll 29、nav 34、page-insert 26、page-order 28、replace 23、f3-navigation 13、
+  fit-zoom 49、a11y 19、roadmap-clarity 11。
+
+`test-pdf-ocr` 依赖 tesseract worker / canvas，rolldown bundle 跑不起来，未计入门禁
+（不是测试失败）。Writer、Impress、Sheet、Rust、五本账本轮零代码改动。
+
+## v0.276（Writer 修订计数：每次重渲染全树扫两遍 → 单遍 + 按 doc 缓存，4 万文字节点 4.35ms → 1.11ms）
+
+`DocEditor` 的 `tick` 同时挂在编辑器 `update` 与 `selectionUpdate` 上，光标移动、
+点选段落都会触发一次重渲染；而工具栏的待裁决修订数写成
+`const pendingRevs = editor ? revisionCount(editor) : 0`，在渲染期无条件重算。
+`revisionCount` 又是 `revisionRanges(doc,'revIns').length +
+revisionRanges(doc,'revDel').length`——每次把整棵文档遍历两遍，还各分配一份区间数组。
+长文里按一次方向键就可能白扫几万节点，本轮把「扫几遍」和「什么时候扫」一起收。
+
+- **单遍统计**：`src/lib/revision-extension.ts` 新增 `revisionCountIn(doc)`，一次
+  `doc.descendants` 数文字节点上的 `revIns` / `revDel` 标记；`revisionCount(editor)`
+  保留原入口，改成转调它。旧口径下同一枚文字节点若同时挂两种修订会各数一次，
+  新实现按 mark 逐枚累加，双标记仍数 2，不改变可见计数。
+- **按 doc 缓存**：`DocEditor` 用 `revDoc = editor?.state.doc` 作 `useMemo` 的依赖。
+  选区移动只换 `EditorState.selection`，`doc` 引用不变，上次计数直接复用；只有
+  正文事务换了 `doc` 才重新遍历一次。工具条的「接受/拒绝修订 (N)」数字与旧口径一致。
+
+**计数基准**（`scripts/bench-writer-revision-count.mjs`，8 段 × 5000 枚文字节点、
+共 8840 处修订；只量纯计数函数，不是 React 重渲染或浏览器帧耗时）：
+
+| 场景 | 改前 | 本轮 |
+|---|---:|---:|
+| 4 万文字节点，8840 处修订 | 4.346ms | 1.109ms（−74.5%） |
+| 选区移动、doc 引用未变 | 每次 render 扫两遍 | `useMemo` 命中，0 遍 |
+
+两种口径的计数结果都是 8840，逐项一致；降幅来自「两遍 `descendants` + 两份区间
+数组」变成「一遍 `descendants` + 一枚整数」。选区移动那行是代码路径的事实
+（依赖未变即不进入 `useMemo` 工厂），不是实测的 React 耗时。
+
+守卫：`scripts/test-writer-revision-count.mjs` 23 项（空文档、混合修订、嵌套段落、
+双标记仍数 2、30 份确定性混排与旧两遍口径对拍，以及 DocEditor 的 `useMemo` 接线）。
+既有 `test-dead-exports-ui.mjs` 11 项也同步更新断言并全过，`revisionCount` 的旧
+调用口径未变。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（31.5s）；定向回归 **35 份 1300 项全过**——
+
+- Writer 8 份 295 项：revision-count 23、ruler-perf 25、ruler 36、shell 63、
+  status-bar 37、stats 52、plain-paste 30、features 29。
+- Impress 11 份 451 项：impress-perf 49、ppt-undo 58、impress-keyboard 42、
+  impress-clipboard 35、impress-master 33、impress-zoom 28、ppt-anim-chart-ui 15、
+  ppt-context-menu 55、ppt-present-keys 73、ppt-ui-fields 18、ppt-find 45。
+- PDF 与外围 16 份 554 项：page-position 26、page-index 33、frame-gate 30、
+  anno-duplicate 44、anno-nudge 51、anno-undo 59、view-ops 79、page-scroll 29、
+  nav 34、page-insert 26、page-order 28、replace 23、f3-navigation 13、fit-zoom 49、
+  a11y 19、roadmap-clarity 11。
+
+`test-pdf-ocr` 依赖 tesseract worker / canvas，rolldown bundle 跑不起来，未计入门禁
+（不是测试失败）。Impress、PDF、Sheet、Rust、五本账本轮零代码改动。
+
+## v0.275（PDF 滚动当前页：页顶线性量高 → 二分，2300 页第 1800 页每帧 1801 → 12 次几何读取）
+
+PDF 连续视图的「当前页」高亮此前在每个滚动 rAF 里从第 1 页开始逐页量：
+
+```ts
+let cur = 1
+for (const p of el.querySelectorAll<HTMLElement>('[data-page]')) {
+  if (p.getBoundingClientRect().top <= top) cur = Number(p.dataset.page)
+  else break
+}
+```
+
+页顶按 DOM 顺序单调递增，但滚到第 1800 页时这一帧仍要读 1801 次页顶矩形；
+2300 页的大文档中段滚动，每个滚动帧都在做一遍几乎全表的布局读取。本轮把这段
+定位收成纯函数的二分，页序与边界口径不变，只把「读多少页」降下来。
+
+- **纯定位**：`src/lib/pdf-scroll.ts` 新增
+  `pageAtViewportTop(count, topAt, viewportTop)`。`topAt(i)` 给出第 i 页（0-based）
+  的页顶，函数返回 1-based 页号：二分最后一个页顶不高于视口顶的页；视口顶在
+  第一页之前（含空文档/非法尺寸）仍按第 1 页算，与旧 `let cur = 1` 一致。
+  视口还在第一页上边距时只读一次页顶就返回，不为一枚必然的 1 走完整二分。
+- **接线**：`PdfViewer.tsx` 的滚动 effect 改用 `el.children`——`.pdf-scroll` 的
+  直接子节点就是按页序排的页占位；一次容器矩形 + 二分路径上的页顶矩形，替换
+  `querySelectorAll` + 逐页 `getBoundingClientRect`。`curPage` 的写回点不变。
+- **行为不变**：页顶正好落在视口顶、页间空隙、末页之后、第一页之前都按旧口径
+  取页；只改读取次数，不改滚动位置、页高、预渲染或缩放逻辑。
+
+**页顶几何读取基准**（`scripts/bench-pdf-scroll-page.mjs`；只数每个滚动帧的
+`getBoundingClientRect` 页顶读取次数，不是浏览器 FPS）：
+
+| 场景 | 改前 | 本轮 |
+|---|---:|---:|
+| 2300 页，滚到第 1800 页 | 1801 次/帧 | 12 次/帧（−99.3%） |
+| 5000 页，滚到第 4000 页 | 4001 次/帧 | 13 次/帧（−99.7%） |
+
+另用 300 个确定性随机视口顶与线性扫描对拍，页号全部一致。基准不含容器本身那
+一次 `getBoundingClientRect`，也不冒充真实布局/FPS 耗时；它量的是旧路径每帧
+逐页读、新路径每帧对数读这一条。
+
+守卫：`scripts/test-pdf-page-position.mjs` 26 项（空/负/NaN 页数、单页、第一页
+之前、精确页顶、页间空隙、末页之后、300 个随机对拍，以及 2300/5000 页的读取
+次数上界与 PdfViewer 接线断言）。既有 `test-pdf-page-scroll.mjs` 29 项继续全过，
+仅把「引入 pageScrollTarget」的源码断言更新为同时引入页顶二分；翻页键行为断言未减。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（17.7s）；定向回归 **34 份 1277 项全过**——
+
+- Writer 7 份 272 项：ruler-perf 25、ruler 36、shell 63、status-bar 37、
+  stats 52、plain-paste 30、features 29。
+- Impress 11 份 451 项：impress-perf 49、ppt-undo 58、impress-keyboard 42、
+  impress-clipboard 35、impress-master 33、impress-zoom 28、ppt-anim-chart-ui 15、
+  ppt-context-menu 55、ppt-present-keys 73、ppt-ui-fields 18、ppt-find 45。
+- PDF 与外围 16 份 554 项：page-position 26、page-index 33、frame-gate 30、
+  anno-duplicate 44、anno-nudge 51、anno-undo 59、view-ops 79、page-scroll 29、
+  nav 34、page-insert 26、page-order 28、replace 23、f3-navigation 13、fit-zoom 49、
+  a11y 19、roadmap-clarity 11。
+
+`test-pdf-ocr` 依赖 tesseract worker / canvas，rolldown bundle 跑不起来，未计入门禁
+（不是测试失败）。Writer、Impress、Sheet、Rust、五本账本轮零代码改动。
+
+## v0.274（Writer 标尺拖动：同值跳过 + 指针合帧，1000 次 pointermove 1000 → 59 次 setIndent）
+
+标尺拖动此前每个 `pointermove` 都直接
+`editor.chain().focus().setIndent(next).run()`。吸附到 1mm 网格后，光标在网格内
+抖动会反复提交同一组缩进；高刷设备一秒几百个事件，ProseMirror 就跟着排几百次
+等价 transaction。本轮不改吸附、夹边与标尺几何，只减少「真的需要写」的次数。
+
+- **同值判定**：`src/lib/ruler.ts` 新增 `rulerIndentEqual`，把 `0` / 缺省 /
+  `NaN` 归一成「无缩进」，非零值按 `0.01px` 容差比较——`rulerIndentMarks` →
+  `rulerIndentFromDrag` 会经过「版心宽 − 右标记」的浮点往返，测试里同一毫米的
+  右缩进会差 `2e-14`，不能拿 `===` 直接判。回到原位或仍在同一毫米网格时不再写。
+- **拖动合帧**：`DocEditor` 在标尺滑块 `pointerdown` 时建一枚
+  `createFrameGate<RulerIndentAttrs>`，`pointermove` 只做换算、同值判定与
+  `push`，rAF 每帧最多一次 `setIndent`；滑块与标尺容器的 `pointerup` /
+  `pointercancel` 都走 `endRulerDrag`，先 `flush` 最后一小段再清状态。
+- **防重复提交**：`rulerLastRef` 记本帧已经写进编辑器的值。`setIndent` 之后
+  React 尚未重渲染时，下一枚 `pointermove` 不会把同一组缩进再排一次。
+- **行为不变**：1mm 吸附、`maxIndentPx` 夹边、首行/左/右三枚属性的相对关系、
+  拖动末端落点都不变；合帧只减少中间 transaction。
+
+**事务计数基准**（`scripts/bench-writer-ruler-drag.mjs`，1000 个 pointer 位置、
+按 60Hz 帧分批；只数 `setIndent` 次数，不是耗时）：
+
+| 场景 | 改前 | 本轮 |
+|---|---:|---:|
+| 单向拖 0→60mm | 1000 次 | 59 次（−94.1%） |
+| 10mm 附近 ±0.3mm 抖动 | 1000 次 | 1 次（−99.9%） |
+
+两种场景末值都与最后一个 pointer 位置一致。这里省下的是进入
+`editor.chain().setIndent().run()` 的次数；`rulerIndentFromDrag` 的纯换算仍每个
+事件跑一遍（很便宜），本基准不冒充 ProseMirror transaction 或浏览器 FPS 耗时。
+
+守卫：`scripts/test-writer-ruler-perf.mjs` 25 项（0/缺省/NaN 归一、三枚属性分别
+不同、拖回原位、网格内抖动同值、跨格不同值，以及合帧器创建、同值 return、
+`flush`/`cancel` 顺序与「rulerDrag 内无直接 setIndent」）。既有
+`test-writer-ruler.mjs` 36 项继续全过，吸附/夹边/接线口径未动。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（14.0s）；定向回归 **33 份 1251 项全过**——
+
+- Writer 7 份 272 项：ruler-perf 25、ruler 36、shell 63、status-bar 37、
+  stats 52、plain-paste 30、features 29。
+- Impress 11 份 451 项：impress-perf 49、ppt-undo 58、impress-keyboard 42、
+  impress-clipboard 35、impress-master 33、impress-zoom 28、ppt-anim-chart-ui 15、
+  ppt-context-menu 55、ppt-present-keys 73、ppt-ui-fields 18、ppt-find 45。
+- PDF 与外围 15 份 528 项：page-index 33、frame-gate 30、anno-duplicate 44、
+  anno-nudge 51、anno-undo 59、view-ops 79、page-scroll 29、nav 34、
+  page-insert 26、page-order 28、replace 23、f3-navigation 13、fit-zoom 49、
+  a11y 19、roadmap-clarity 11。
+
+`test-pdf-ocr` 依赖 tesseract worker / canvas，rolldown bundle 跑不起来，未计入门禁
+（不是测试失败）。Impress、PDF、Rust、五本账、Sheet 本轮零代码改动。
+
+## v0.273（Impress 拖动性能：单页窄更新 + 指针合帧，120 页稿 5000 次 patch 14.7ms → 2.1ms）
+
+演示页拖形状、拖母版占位框，或在标题/正文里连续键入时，每个 `pointermove` /
+`input` 都会 `setDeck`；而 `edit` 为了让所有写入都拿到新引用，每次都会把**每一页**
+浅克隆一遍。120 页的稿子拖一枚形状，119 页没有变化的缩略图也会因为 slide 引用变了
+而失去 `memo(StaticSlide)` 命中，每个鼠标事件都重渲染一遍。本轮同时收「每次提交
+搬多少」与「每秒提交多少次」。
+
+- **只换当前页**：新增 `src/lib/slide-patch.ts` 的 `patchSlideAt` / `updateShapeAt` /
+  `patchShapeAt`。命中形状时只新造「当前 slide + 该页 shapes 数组 + 目标形状」三层，
+  其余 slide、其余形状、`master`、`theme` 的引用原样保留；找不到页/形状或 updater
+  返回原引用时返回原 deck，不制造空历史步。
+- **四条写入改走窄出口**：`PptEditor` 新增 `commitDeck`（保留原有 `coalesceKey@页码`
+  历史口径与 `markDirty`）。`editSlide`（标题/正文/备注/背景）、`patchShape`、
+  方向键 `nudgeShape`、`patchMaster` 都改走它；母版变化不再克隆全部 slides，只换
+  `master` 引用。文字/表格/配色等既有 `patchShape` 调用一并受益。
+- **拖动合帧**：形状与母版占位框的拖动各自在 `pointerdown` 建一枚
+  `createFrameGate`，`pointermove` 只记最新坐标，rAF 每帧最多提交一次；`pointerup`
+  先 `flush` 再清拖动状态，最后一小段位移不丢；新拖动开始前取消上一枚未提交的帧。
+  历史合并键仍是 `shape.drag:<id>` / `master.drag`，700ms 窗口不变。
+- **不改变落点**：`master-rect` 的夹边、三位小数、形状 move/resize 的边界与
+  `patchShapeAt` 的字段合并顺序都不变；合帧只减少中间 deck 提交。
+
+**微基准**（`scripts/bench-impress-shape-patch.mjs`，120 页 × 40 形状合成稿，
+5000 次单形状 patch，交替 10 样本取中位；只量 deck 更新，不含 React 渲染与缩略图
+绘制）：
+
+| 指标 | 改前 | 本轮 |
+|---|---:|---:|
+| 5000 次 patch 耗时 | 14.7ms | 2.1ms（−85.5%） |
+| 未动 slide 引用保留 | 0/119 | 119/119 |
+
+前一项是 deck 更新段的微基准，不是整页渲染/FPS；后一项是确定性的引用计数，
+对应 119 枚 `memo(StaticSlide)` 缩略图可以跳过重渲染。基准同时先对拍目标形状字段，
+两种写法落点一致；标题/正文键入走同一个窄更新，但未单独计时。
+
+守卫：`scripts/test-impress-perf.mjs` 49 项（单页/单形状引用保留、原 deck 不被
+改写、缺页缺形状与 updater 原引用返回原 deck、连续 patch 快照隔离，以及
+`commitDeck`、`patchSlideAt`、`patchShapeAt`、`updateShapeAt`、两套合帧器的接线
+与 flush 顺序）。
+两条既有 Impress 守卫的源码断言从旧写法 `editSlide` / `d.master = …` 更新到
+`updateShapeAt` / `commitDeck`，功能断言未减：`test-impress-keyboard` 仍 42 项、
+`test-impress-master` 仍 33 项。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（13.7s）；定向回归
+**26 份 979 项全过**——
+
+- Impress 11 份 451 项：impress-perf 49、ppt-undo 58、impress-keyboard 42、
+  impress-clipboard 35、impress-master 33、impress-zoom 28、ppt-anim-chart-ui 15、
+  ppt-context-menu 55、ppt-present-keys 73、ppt-ui-fields 18、ppt-find 45。
+- PDF 与外围 15 份 528 项：page-index 33、frame-gate 30、anno-duplicate 44、
+  anno-nudge 51、anno-undo 59、view-ops 79、page-scroll 29、nav 34、
+  page-insert 26、page-order 28、replace 23、f3-navigation 13、fit-zoom 49、
+  a11y 19、roadmap-clarity 11。
+
+`test-pdf-ocr` 依赖 tesseract worker / canvas，rolldown bundle 跑不起来，未计入门禁
+（不是测试失败）。Rust、五本账、Writer/Sheet 零代码改动；PDF 本轮只做回归。
+
+## v0.272（PDF 性能轮：按页分桶 + 拖动合帧，2300 页标注取数 2.14ms → 0.08ms）
+
+连续视图会把所有页的占位都渲染出来。此前每个页面在 render 里各跑一次
+`annos.filter(a => a.page === n)`，表单 widget 与待写改字也是同样的逐页全表过滤：
+2300 页 × 500 枚标注就是每次 render 115 万次比较；拖标注时每个 `pointermove`
+都 `setAnnos`，高刷鼠标下这笔乘积会按事件频率反复付。本轮不动标注模型与交互口径，
+只把这两条热路径拆开。
+
+- **按页一次分桶**：新增 `src/lib/page-index.ts` 的泛型 `groupByPage`，一次线性
+  扫描建 `Map<page, T[]>`，页内顺序与输入完全一致；`PdfViewer` 用 `useMemo` 分别
+  按 `annos`、`formWidgets`、`textEdits` 建三张页表，页面渲染只做 `get(n)`。
+  复杂度从 O(页数 × 条目数) 降到 O(页数 + 条目数)，选中、缩放、翻页等不换数组的
+  render 不再重建；没有条目的页共用 `NO_ANNOS`/`NO_FORMS`/`NO_EDITS` 空数组，
+  不再每帧给每页新分配一枚 `[]`。
+- **拖动合帧**：新增 `src/lib/frame-gate.ts` 的 `createFrameGate`。标注拖动的
+  `pointermove` 只记最新坐标，rAF 每帧最多提交一次；抬手前先 `flush`，最后一小段
+  位移不会丢；卸载时 `cancel`。`move:<id>` 历史合并键与 700ms 合并窗口不变，
+  拖完仍是一步撤销；合帧只减少中间提交，不额外制造历史。提交频率从「事件频率」
+  压到「帧频率」——60Hz 下每秒最多 60 次，而不是高刷设备的数百次。
+- **不改变结果**：标注/表单/改字的页内顺序、DOM 层级与绘制顺序不变；拖动落点、
+  越界口径、点击与拖拽的 3px 阈值不变；撤销栈的合并键与合并窗口不变。
+
+**微基准**（`scripts/bench-pdf-page-index.mjs`，同进程交替顺序 10 样本取中位，
+只量「一次 render 的按页取数」这一步，不冒充整页渲染或 FPS）：
+
+| 样例 | 改前逐页 filter | 本轮一次分桶 | 降幅 |
+| --- | ---: | ---: | ---: |
+| 2300 页 × 500 枚 | 2.14ms | 0.08ms | 96.3% |
+| 5000 页 × 2000 枚 | 23.31ms | 0.32ms | 98.6% |
+
+两种写法的逐页计数先对拍一致（500/500、2000/2000）再计时；这只说明分桶段省掉了
+乘积，真实手感仍受页面 DOM 数量、pdf.js 绘制与设备影响，本轮没有做 FPS 实测。
+
+守卫：`scripts/test-pdf-page-index.mjs` 33 项（空表、页内顺序、缺页不建桶、输入
+不被改写、200 条同页、大数组总数守恒，以及三张页表与共享空数组的接线、旧逐页
+filter 已清除）；`scripts/test-frame-gate.mjs` 30 项（一帧多次 push 只交最后值、
+flush 同步补交、cancel 丢弃、提交后可续排、apply 内再 push 排下一帧，以及
+`PdfViewer` 的 push/flush/cancel 顺序与 onMove 不再直接改 state）。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（14.3s）；定向回归 **15 份 528 项全过**——
+pdf-page-index 33、frame-gate 30、pdf-anno-duplicate 44、pdf-anno-nudge 51、
+pdf-anno-undo 59、pdf-view-ops 79、pdf-page-scroll 29、pdf-nav 34、
+pdf-page-insert 26、pdf-page-order 28、pdf-replace 23、f3-navigation 13、
+fit-zoom 49、a11y 19、roadmap-clarity 11。`test-pdf-ocr` 依赖 tesseract worker /
+canvas，rolldown bundle 跑不起来，未计入门禁（不是测试失败）；本轮未改 OCR。
+Rust、五本账、Writer/Sheet/Impress 零改动。
+
+## v0.271（PDF 标注再制：Ctrl+D / 工具条 ⧉，右下错开 8pt）
+
+图章、签名、审阅章常在一页上盖多次；文本框和高亮也常要复制一份再改。此前只能
+重新选一次图片或重新画一枚。本轮补上「再制选中标注」，复用 v0.270 的几何平移。
+
+- **入口两处**：标注模式下选中一枚标注，按 **Ctrl+D**（macOS 认 Cmd），或点工具条
+  的 **⧉**；没有选中项时按钮置灰，键盘也不抢浏览器的 Ctrl+D。
+- **右下错开 8pt**：副本换新 id，矩形框与 line/ink 折线一起右下平移 8pt（100%
+  缩放下约 10.7px），不会和原件完全叠死；颜色、页码、文字、字号、图章 dataURL
+  原样保留，图片字节跨副本共享。
+- **选中副本**：再制后选区落到新副本上，连续按 Ctrl+D 会一圈圈错开；也方便马上
+  改色或继续微调。
+- **一步撤销**：再制走 `editAnnos` 追加，v0.269 的标注历史记一步；Ctrl+Z 直接
+  收回副本。
+- **边界**：只在标注模式、未端画笔且有选中项时接管；输入框、下拉框、可编辑区
+  让位。这是「同页再制」而不是跨页剪贴板——Ctrl+C / Ctrl+V 与跨页粘贴本轮没做。
+
+守卫：`scripts/test-pdf-anno-duplicate.mjs` 44 项（偏移/新 id/字段保留、多矩形与
+折线同步、0 偏移、撤销往返，以及 `PdfViewer` 的 Ctrl+D 闸门、工具条与提示接线）。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（21.0s）；定向回归 **14 份 476 项全过**——
+pdf-anno-duplicate 44、pdf-anno-nudge 51、pdf-anno-undo 59、pdf-view-ops 79、
+pdf-page-scroll 29、fit-zoom 49、a11y 19、f3-navigation 13、ocr-lifecycle 11、
+pdf-nav 34、pdf-page-insert 26、pdf-page-order 28、pdf-replace 23、
+roadmap-clarity 11。新守卫 rolldown bundle 44/44；Rust、五本账、Writer/Sheet/
+Impress 零改动。
+
+## v0.270（PDF 标注方向键微调：1pt 步进，Shift 十倍，连续按键一步撤销）
+
+拖移能把标注挪个大半，但图章、文本框要贴表格线时，鼠标总差一两个像素；放大到
+200% 再拖又容易过。本轮给选中的标注补上 PDF 点级键盘微调。
+
+- **方向键微调**：标注模式下选中一枚标注，`←/→/↑/↓` 每次移动 **1pt**；
+  按住 **Shift** 走 **10pt**。与拖移共用同一套左上原点坐标，上键就是 y 减小。
+- **整枚一起走**：矩形框与 line/ink 的折线点同步平移，包围盒跟着平移（宽高不变）；
+  文字、颜色、图章 dataURL、文本框字号等字段原样保留。
+- **只在标注模式接管**：不在标注模式、没有选中项、或已端起矩形/手绘/图章/文本框
+  画笔时不抢方向键；输入框、下拉框、contentEditable 里仍是原生光标移动；带
+  Ctrl/Meta/Alt 的组合放回外壳或系统。
+- **不夹页边**：与拖移同口径，允许略微出界；按坏可 `Ctrl+Z` 退回。
+- **连续按键一步撤销**：走 `nudge:<id>` 合并键，700ms 内的一串只留一步历史；
+  与 v0.269 的标注撤销/重做同栈。
+- 工具条底部提示补上「方向键微调（Shift 十倍）」。
+
+守卫：`scripts/test-pdf-anno-nudge.mjs` 51 项（步长/方向、矩形多行与折线同步、
+空按不换引用、两位小数、与历史合并键的对撞，以及 `PdfViewer` 的键盘闸门与
+工具条提示接线）。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（15.8s）；定向回归 **13 份 432 项全过**——
+pdf-anno-nudge 51、pdf-anno-undo 59、pdf-view-ops 79、pdf-page-scroll 29、
+fit-zoom 49、a11y 19、f3-navigation 13、ocr-lifecycle 11、pdf-nav 34、
+pdf-page-insert 26、pdf-page-order 28、pdf-replace 23、roadmap-clarity 11。
+新守卫 rolldown bundle 51/51；官方 vite-node 同样跑出 51/51，但本机进程未自行
+退出（已停，不是测试失败），门禁数字按 bundle 计。Rust、五本账、Writer/Sheet/
+Impress 零改动。
+
+## v0.269（PDF 标注撤销/重做：Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y，只回放标注层）
+
+PDF 上的高亮、便签、图章、文本框和手绘一直只能「加错就删、拖歪再拖回来」；删除
+一枚便签后也没有后悔药。本轮复用 v0.261 的 `src/lib/history.ts`，给标注层补上
+撤销/重做，但不把「原地改字」和页面增删/旋转/重排混进同一条历史。
+
+- **入口三处**：标注工具条新增「↶ 撤销 / ↷ 重做」；标注模式里 **Ctrl+Z** 撤销、
+  **Ctrl+Shift+Z / Ctrl+Y** 重做（macOS 同样认 Cmd）。按钮的可用态直接读历史栈，
+  没得撤/重做时置灰。
+- **历史存的是上一份 `annos` 数组的引用**，不是深拷贝。加标注用展开、删标注用
+  `filter`、改字段用 `map`，每条用户路径都换新数组，旧数组天然是不可变快照；
+  图章的 dataURL 字符串跨快照共享，不会为每一步复制一份图片。
+- **只记标注**：高亮、便签、图章、文本框、矩形/椭圆/线/手绘、拖动位置、改色、
+  改文字与字号都可撤销；原地改字与页面增删/旋转/重排是立即写盘的另一层，明确
+  不进这条历史，避免撤销把已经落盘的文件结构一起翻回去。
+- **连续输入合并**：便签正文 `note:<id>`、改色 `color:<id>`、文本框字段
+  `patch:<id>`、拖动 `move:<id>` 在 700ms 内合并成一步；离散的加/删不合并。
+  撤销后新编辑清空 redo，历史深度上限 50 步。
+- **基线变化清历史**：载入新文件、从 PDF 导入已有标注都把历史清空，不把「文件里
+  读出来的」记成一步可撤销的编辑；导入与窗口内新画的那几枚仍按原逻辑合并。
+- **输入控件让位**：焦点在 input / textarea / select / contentEditable 时 Ctrl+Z
+  仍是原生文本撤销；不在标注模式时不抢键，交回外壳的全局撤销。
+- 回放时收起便签/文本框浮层与弹层、清掉已不存在的选中项、标脏，并在状态栏说一句
+  「已撤销标注编辑 / 已重做标注编辑」。
+
+守卫：`scripts/test-pdf-anno-undo.mjs` 59 项（历史栈往返/删除还原/连续输入与
+拖动合并/清空基线/分支语义，以及 `PdfViewer` 的 `editAnnos` 全路径、reset 旗、
+键盘让位和工具条接线）。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（16.9s）；定向回归 **12 份 381 项全过**——
+pdf-anno-undo 59、pdf-view-ops 79、pdf-page-scroll 29、fit-zoom 49、a11y 19、
+f3-navigation 13、ocr-lifecycle 11、pdf-nav 34、pdf-page-insert 26、
+pdf-page-order 28、pdf-replace 23、roadmap-clarity 11。新守卫官方 vite-node 与
+rolldown bundle 均 59/59；`test-pdf-text-edit` 与 `test-pdf-ocr` 仍依赖真 pdf.js
+worker / `@napi-rs/canvas`，未用 bundle 跑，限制同前。Rust、五本账、Writer/Sheet/
+Impress 零改动。
+
+## v0.268（Writer 字数统计面板：状态栏可点 + Ctrl+Shift+G，全文/选中分档）
+
+状态栏一直只有「字数 / 字符」两枚数，选中一段想核对字数时没有入口。本轮把统计
+口径收进 `src/lib/doc-stats.ts`，状态栏那枚计数变成按钮，弹出全文与选区分档。
+
+- **入口两处**：点状态栏「字数 / 字符」，或在正文里按 **Ctrl+Shift+G**（Word 同名
+  快捷键）。面板是模态，Esc / 点遮罩关闭；开着时正文切只读，键盘输入不会落到背后。
+- **全文档**：字数、汉字、字符、非空白字符、段落/文本块。
+- **选中档**：有选区时多一档，同样给字数、汉字、字符、非空白字符；空选区不显示。
+- **口径与状态栏同源**：字数按空白切分（与 Tiptap CharacterCount 相同，中文连续
+  文本按一段计）；字符按可见文字计、块间不额外插分隔符；汉字只数 CJK 统一表意
+  文字（含扩展 A）；段落/文本块数 `isTextblock` 节点。
+- 选区统计用 `editor.state.selection` 现算；全文统计只在面板打开时遍历，关着时
+  一次 `descendants` 都不跑。
+
+守卫：`scripts/test-writer-stats.mjs` 52 项（文本级口径、真实 ProseMirror 全文/
+选区、空文档与反向选区、状态栏/快捷键/模态接线）。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（13.7s）；定向回归 **6 份 247 项全过**——
+writer-stats 52、writer-status-bar 37、writer-shell 63、writer-features 29、
+writer-ruler 36、writer-plain-paste 30。新守卫用 rolldown bundle 跑 52/52；
+官方 vite-node 本轮在 `docExtensions` 的依赖图上冷启动超过 8 分钟未开始执行，
+故未计入门禁数字（不是测试失败）。Rust、五本账、Sheet/Impress/PDF 零改动。
+
+## v0.267（Writer 纯文本粘贴：Ctrl+Shift+V 只取文字，不带来源样式）
+
+从网页、聊天窗口、其他文档复制内容时，剪贴板里同时有 HTML 与 text/plain；Writer
+默认走 ProseMirror 的富文本粘贴，来源字体、字号、颜色、链接会一起进来，用户还得
+再手工清一遍格式。本轮补上办公套件统一的「只粘文字」键。
+
+- **Ctrl+Shift+V / Cmd+Shift+V**：只取 `text/plain`，交给 ProseMirror 的
+  `view.pasteText` 折行成段落；来源字体、颜色、链接、列表样式都不进来。
+- **换行归一**：CRLF / 孤立 CR 统一成 LF；只有空白的文本仍按原样粘（不 trim），
+  空串视为没有文字、放行给图片分支。
+- **不碰异步剪贴板权限**：keydown 只置旗（1.2 秒后自动撤），紧接着的 paste 事件
+  自带 `clipboardData`；不调用 `navigator.clipboard.readText`，避免 WebView 弹权限。
+- **图片仍可粘**：Ctrl+Shift+V 时若剪贴板里没有文字，会落回原来的截图/图片粘贴。
+- 纯文本分支排在图片分支之前；插入成功才标脏，空粘贴不产生无意义保存。
+
+守卫：`scripts/test-writer-plain-paste.mjs` 30 项（快捷键判定、text/plain 读取与
+换行归一、置旗/走 `pasteText`/图片回退的接线）。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（20.7s）；定向回归 **6 份 216 项全过**——
+writer-plain-paste 30、writer-status-bar 36、writer-shell 63、writer-features 29、
+writer-ruler 36、doc-compare 22。新守卫在官方 vite-node 下也跑过 30/30。
+Rust、五本账、Sheet/Impress/PDF 零改动。
+
+## v0.266（Impress 放映器标准键：F5 两档起播 + 翻页/跳页/黑屏白屏）
+
+放映时没有输入框，键盘就是唯一的遥控器。此前只有 ←/→/空格/Enter 翻页、N/P/Esc
+三枚，缺的是演示器最常用的那几档。本轮把键位口径收进 `src/lib/present-keys.ts`，
+组件只做状态机。
+
+- **F5 从头播、Shift+F5 从当前页播**：编辑态先于输入框守卫拦下，避免 WebView 把
+  F5 当刷新；工具栏「放映」按钮仍从当前页起播，三处共用同一个 `startPresent`。
+- **Home / End**：首/末页；**PageUp / PageDown** 与 ←/→ 一样翻页。
+- **数字 + Enter 跳页**：数字键累加（前导 0 不占位，最多 4 位），Enter 跳到该页；
+  超出页数时吞掉这一下，不顺势翻页；Home/End 与跳页都走同一个 `goSlide`，一次
+  复位揭示数、黑屏与页码缓冲。
+- **B / . 黑屏、W / , 白屏**：再按一次或点覆盖层恢复；黑屏覆盖层压在舞台、备注和
+  右下操作条之上，不露页码与按钮。翻页键会先恢复黑屏再翻。
+- 放映条提示补齐：`Home/End 首末 · 数字+Enter 跳页 · B 黑屏 · W 白屏`。
+
+守卫：`scripts/test-ppt-present-keys.mjs` 73 项（起播夹取、数字累加、页码解析、
+按键动作、组件接线、CSS）。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（16.2s）；定向回归 **6 份 276 项全过**——
+ppt-present-keys 73、ppt-undo 58、impress-keyboard 42、ppt-context-menu 55、
+impress-master 33、ppt-anim-chart-ui 15。新守卫在官方 vite-node 下也跑过 73/73。
+Rust、五本账、Writer/Sheet/PDF 零改动。
+
+## v0.265（PDF 翻页键：PageUp/PageDown 滚一屏 + Home/End 首末）
+
+v0.262 补齐 PDF 的缩放键盘后，翻页仍只有工具条与滚轮。`.pdf-scroll` 是嵌套滚动
+容器，焦点不在它身上时浏览器默认的 PageDown 并不会滚它；而直接映射成「下一页」，
+在放大到 200% 时一页比视口还高，跳页会把当前页下半截直接吃掉。本轮按阅读器口径
+接管翻页键：滚一屏，不跳页。
+
+- **PageUp / PageDown**：滚一屏的 90%，留 10% 重叠，读长页时不会漏掉上一屏的最后
+  几行；目标由 `src/lib/pdf-scroll.ts` 的 `pageScrollTarget` 纯函数算，并夹在
+  `[0, scrollHeight - clientHeight]` 内。
+- **Home / End**：到文档顶/底（即首/末页）。
+- **边界不抢键**：已到顶/底、文档比视口矮、视口/总高非法、不是翻页键时都返回 null，
+  不 `preventDefault`，边界上的浏览器默认滚动仍可用。
+- **不抢输入**：input / textarea / select / contentEditable 里的这几个键仍是文本/
+  数值编辑；焦点在页码框或搜索框时不翻页。
+- **不抢外壳**：只认无修饰键；Ctrl+PageUp/PageDown 继续留给外壳切标签。
+- 工具条 hint 补上 `PageUp/PageDown 翻页 · Home/End 首末`。
+
+守卫：`scripts/test-pdf-page-scroll.mjs` 29 项（一屏比例、上下边界、夹底、整屏文档、
+非法尺寸、负 scrollTop、接线）。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（20.7s，dist 产物正常）；定向回归 **6 份
+242 项全过**——pdf-page-scroll 29、pdf-nav 34、pdf-view-ops 79、fit-zoom 49、
+pdf-replace 23、pdf-page-order 28。新守卫在官方 vite-node 下也跑过 29/29。
+Rust、五本账、Writer/Sheet/Impress 零改动。
+
+## v0.264（Impress 形状剪贴板键盘化：Ctrl+C / Ctrl+X / Ctrl+V + 连续粘贴错开）
+
+v0.263 把方向键与 Ctrl+D 接到选中形状上，但形状剪贴板仍只在右键菜单里：复制/剪切
+没有键盘入口，粘贴还要求先保留选中；更实的一处是连续 Ctrl+V 每次都从同一枚剪贴板
++0.04，第二枚起全叠在同一点。本轮把剪贴板接到键盘，并把这处叠点修掉。
+
+- **一份克隆口径**：新增 `src/lib/shape-clip.ts` 的 `cloneShapeForPaste(clip, id)`——
+  换新 id、向右下错开 0.04、清 `anim/exitAnim`、坐标保留三位小数；`duplicateShape`
+  与 `pasteShape` 都改走它，两处不再各写一遍。
+- **Ctrl+C / Ctrl+X**：只对选中形状生效，读 `deckRef` 的最新页（紧跟拖动/微调也不会
+  拿到旧位置）；复制进**应用内剪贴板**（不写系统剪贴板），剪切 = 复制后删除。
+  状态栏分别说「已复制形状 / 已剪切形状」。
+- **Ctrl+V**：只要求剪贴板有货，不要求仍然选中形状——「先点空白取消选中、再粘」
+  是正常流程。粘贴后把新形状写回 ref + state，连续 Ctrl+V 一枚比一枚再错开
+  （此前每枚都落在同一个 0.04 上）。剪贴板随组件存活，换页不丢；跨标签/退出即丢，
+  与右键菜单原口径一致。
+- **不抢文本键**：input / textarea / select / contentEditable 里的 C/X/V 全部让给
+  浏览器；放映态与未载入时不挂监听。
+- **右键菜单正名**：形状菜单新增「复制形状（Ctrl+C）」「剪切形状（Ctrl+X）」，
+  原来的「复制形状」改名「再制形状（Ctrl+D）」——它一直是立即再制，不是放剪贴板。
+
+守卫：`scripts/test-impress-clipboard.mjs` 35 项（纯函数换 id/错位/清动画/不脏原件/
+连粘三枚；PptEditor 的 ref/复制/剪切/粘贴接线；键盘闸门与右键项）。
+`test-ppt-context-menu.mjs` 从 51 增至 55 项（新条目 + 快捷键标签 + 再制改名）。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（16.0s，dist 产物正常）；定向回归 **8 份
+311 项全过**——impress-clipboard 35、ppt-context-menu 55、impress-keyboard 42、
+ppt-undo 58、impress-master 33、ppt-anim-chart-ui 15、impress-zoom 28、ppt-find 45。
+新守卫在官方 vite-node 下也跑过 35/35。Rust、五本账、PDF/Writer/Sheet 零改动。
+
+## v0.263（Impress 形状键盘微调：方向键 / Shift 十格 / Ctrl+D 再制）
+
+v0.261 补上历史栈之后，「删错一页只能手动改回去」已经收掉；但选中一枚形状后仍只有
+鼠标——方向键不微调、右键菜单里的「再制」没有键盘入口。本轮把这条键盘链路补齐，
+并让连续微调复用 v0.261 的合并键：按住方向键的一串只占一步撤销。
+
+- **方向键微调**：选中形状后 ←/→/↑/↓ 各走 0.002 个舞台宽高（960×540 舞台上横向约
+  1.9px、纵向约 1.1px，单按一下肉眼能看见），Shift+方向键走 0.02（十倍）。步长与夹边
+  收在 `master-rect.ts` 的 `nudgeDelta` / `moveRect`，与拖拽共用同一套 -0.5..1.5 边界
+  和三位小数；`dragRect` 的 move 分支改为调用 `moveRect`，没有第二份平移口径。
+- **Ctrl+D 再制**：复用右键菜单的 `duplicateShape`（新 id、向右下错开 0.04、不复制
+  动画/出场），键盘走 `duplicateShapeRef` 取最新闭包——按住方向键后 deck 已经换了几版，
+  复制的必须是当前那一刻的形状，而不是 effect 挂载时的旧快照。
+- **一步撤销**：每次微调走 `editSlide(..., 'shape.nudge')`，700ms 内的连击合并；
+  松手 700ms 后再按另起一步。不会每一下方向键都压一层历史。
+- **不抢键**：焦点在 input / textarea / select / contentEditable 时全部让给控件；
+  Ctrl/Meta/Alt+方向键留给系统；放映态（`present`）整段监听不挂，避免和 ←/→ 翻页打架。
+- **入口可见**：形状条新增「再制」按钮（title 写 Ctrl+D 与方向键提示），删除按钮补上
+  Delete / Backspace 说明——键盘能力不再只藏在右键菜单里。
+
+守卫：`scripts/test-impress-keyboard.mjs` 42 项（nudgeDelta 四方向/Shift/非方向键、
+moveRect 平移/夹边/三位小数/泛型保字段/连按十下、dragRect move 同值 + PptEditor 接线）。
+`test-ppt-undo.mjs` 的「正文输入框也走 deck 历史」从全文件断言收窄到 Ctrl+Z 分支——
+v0.263 的形状键盘 effect 对 contentEditable 让位，但 Ctrl+Z 仍必须覆盖正文输入框；
+判据没松，只是不再误伤另一段合法守卫。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（16.2s，dist 产物正常）；定向回归 **7 份
+272 项全过**——impress-keyboard 42、ppt-undo 58、impress-master 33、
+ppt-anim-chart-ui 15、ppt-context-menu 51、impress-zoom 28、ppt-find 45。
+新守卫在官方 vite-node 下也跑过 42/42。Rust、五本账、PDF/Writer/Sheet 零改动。
+
+## v0.262（PDF 视图操作补齐：键盘缩放 + 全选本页文字 + 内容区右键菜单）
+
+v0.261 的「没接的」里列了三件 PDF 的顺手事：右键菜单、Ctrl+＋/－/0 键盘缩放、
+Ctrl+A 全选。它们同属「读 PDF 时手不离键盘」这一条，本轮一起收掉；动手时还发现
+缩放入口早就有两套步进——工具条 1.2、Ctrl+滚轮 1.1，滚两下和点两下到的不是同一档。
+
+- **一份步进**：`view-zoom.ts` 新增 `PDF_SCALE_MIN=0.5` / `PDF_SCALE_MAX=3` /
+  `PDF_SCALE_STEP=1.2` / `pdfScaleBy(scale, up)`——非法值回 1、结果夹在 [0.5,3]、
+  保留三位小数。工具条 ＋/－、Ctrl+滚轮、Ctrl+＋/－、右键菜单四个入口全走它，
+  PdfViewer 里不再有本地 `SCALE_STEP`（滚轮此前私藏的那个 1.1 也一并删掉）。
+- **键盘**：Ctrl+＝/＋ 放大、Ctrl+－ 缩小、Ctrl+0 回 100%；Ctrl+A 全选**当前页**
+  文字层（`Range.selectNodeContents`），不跨页——逐页虚拟渲染下跨页 Range 并不可靠，
+  用户要的也多半是「这一页正文」。焦点在 input / textarea / contentEditable 时
+  Ctrl+A 让给浏览器，搜索框与表单填写不受影响。
+- **右键菜单**：内容区右键出 `doc-ctx-menu`，条目由 `context-menu.ts` 的
+  `pdfContextItems` 生成：复制选中文字 / 全选本页文字 / 放大 / 缩小 / 实际大小 /
+  适合页宽 / 适合整页 / 上一页 / 下一页 / 打印。输入框、标注编辑框与文本编辑浮层
+  保留原生右键；旋转、删除、合并这类会写盘的页面操作仍留在侧栏，不给右键误点开口子。
+- **选区快照**：打开菜单那一刻把「滚动容器内、非 collapsed」的选区文字存进 state。
+  菜单按钮拿到焦点后 `getSelection()` 可能已经塌掉，复制认的是快照而不是现场——
+  这也是「复制」只在真有选中文字时才亮的原因。
+- **关闭纪律**：只在菜单打开时挂监听——点菜单外、Esc（捕获阶段，先于搜索/标注的
+  Esc 分支并 `stopPropagation`）、内容区滚动都收起；成对移除，不常驻全局。
+- **扫描件**：没有文字层（或还没铺好）时全选给「本页没有可选文字（扫描件可先用 OCR）」，
+  不假装选中了 0 个字。
+
+守卫：`scripts/test-pdf-view-ops.mjs` 79 项（pdfScaleBy 往返/边界/非法值/三位小数 +
+pdfContextItems 顺序与每条 disabled 口径 + PdfViewer 四入口接线、Ctrl+A 输入框让位、
+选区快照、菜单关闭与 runCtx 十个动作）。`test-fit-zoom.mjs` 的 import 断言从
+「只允许 fitZoom/FitMode 两个名字」改成「同一模块可带更多名字，但仍须来自 view-zoom」——
+判据没松，仍钉住唯一事实源。
+
+**门禁**：工作树 tsc 0；`pnpm build` ✓（17.5s，dist 产物正常）；定向回归 **6 份
+264 项全过**——pdf-view-ops 79、fit-zoom 49、context-menu 51、pdf-nav 34、
+pdf-page-order 28、pdf-replace 23。PDF 文本编辑与 OCR 两份依赖真 pdf.js worker /
+`@napi-rs/canvas`，rolldown 打包绕行跑不起来，本轮未跑；改动只碰键盘、菜单与
+文字层选择，不碰解析与 OCR 链路。Rust、五本账、pptx/docx 导出零改动。
+
+## v0.261（Impress 撤销/重做：三件套最后一块历史栈）
+
+v0.260 的 Explore 把「Impress 撤销/重做」留成了唯一编辑器级硬伤：Writer 有 TipTap 的
+history、Sheet 有 Univer 的 command stack，只有 Ppt 每次编辑直接换 deck——删错一页、
+拖歪一枚形状都只能手动改回去。本轮把它补齐，顺手把「怎么记历史」做成可复用的纯模块。
+
+- **`src/lib/history.ts`**：`createUndoStack<T>` 只管三件事——`record` 记「编辑前」、
+  `undo/redo` 拿「当前」入另一栈、连续输入按 key + 700ms 窗口合并。深度 50；撤销后
+  再编辑清空 redo（标准分支语义）；时钟回拨不合并（宁可多一步，不能把两步缝成一步）。
+- **快照不复制图片字节**：PptEditor 的 `edit()` 从 v0.79 起就是逐层换引用
+  （deck / slides / slide / shapes / master 都不原地改），旧 deck 天然是不可变快照，
+  历史里存引用即可，一页照片型 deck 不会因为撤销栈多出几十份 base64。守卫测试专门钉了
+  `s.shapes.push/splice` 与 `d.slides.push/sort/reverse` 零命中——这条纪律一破，
+  撤销就会把「之前」一起改脏。
+- **记账时机**：放在 deck 提交之后的 `[deck]` effect，不放在 `setDeck` 的 updater 里。
+  v0.79 量过 updater 一次按键会跑两遍（eager 路径 + 渲染阶段），在里面记账会把同一笔
+  记成两步。载入新件立「清栈」旗、undo/redo 立「不回灌」旗，三条路各自分流。
+- **入口**：工具栏「↶ 撤销 / ↷ 重做」（disabled 随栈深）+ Ctrl+Z / Ctrl+Shift+Z /
+  Ctrl+Y。只有查找面板（查询 + 替换两个输入）让给浏览器原生文本撤销；
+  标题/备注/表格格这些正文输入仍走 deck 历史——受控 input 的原生撤销栈在 React
+  重渲染后并不可靠，而这里撤销的本来就是「一段连续输入」这一级，不是一个字符。
+- **连续输入合并**：标题、正文、备注、表格格、图表 CSV、形状/母版拖动、取色、字号、
+  边框宽各有一枚合并键（带页码与形状 id），700ms 内的连击只留 burst 开始前那一枚；
+  undo/redo 会打断合并窗口，之后第一笔一定新开一步。
+- **选区收口**：undo/redo 收起形状选中、文字编辑与图表 CSV 面板——它们都按形状 id
+  指向旧 deck，留着就会把下一步操作落到一枚已经不存在的形状上；页号按新 deck 长度夹紧。
+  撤销/重做照常 `markDirty`，自动保存与状态栏「已撤销 / 已重做」接的是同一条链。
+
+守卫：`scripts/test-ppt-undo.mjs` 58 项（纯逻辑往返/连续撤销重做/上限/合并/时钟回拨/分支语义 +
+PptEditor 源码接线 + copy-on-write 行为复刻）。改了两条旧守卫里写死签名的断言
+（`test-impress-master` 的 `patchMaster`、`test-ppt-anim-chart-ui` 的标题 `patchShape`），
+判据本身没松——仍钉「唯一出口 + withMaster 换引用」与「标题写回走 patchShape」。
+
+没接的（同批候选）：PDF 右键菜单、Ctrl+＋/－/0 键盘缩放、Ctrl+A 全选形状/页面——
+继续按「高频 × 缺失 ÷ 成本」排队。
+
+**门禁**：工作树 tsc 0 / vite build ✓（冷跑 308.8s、热跑 65.4s，dist 产物正常）；定向回归 **10 份
+329 项全过**——undo 58、master 33、find 45、anim-chart-ui 15、pptx-anim 25、
+pptx-export 12、anim-brush 44、ui-fields 18、impress-zoom 28、context-menu 51。
+全量单测本轮没跑：本机 vite-node 空脚本冷启动实测 **55.4s**、单份 120~407s，
+按受影响面裁到上面 10 份（同一份测试源码与断言，用 rolldown 打包后跑，只换启动器；
+新守卫本身也在 vite-node 下跑过 **58/58**，253.5s）。Rust、五本账、pptx/docx 导出本轮零改动。
+
 ## v0.260（F3 查找导航：修 Ppt 焦点 bug + Writer/PDF 补齐）
 
 Explore 从"用户高频交互"角度扫四套件发现：Writer 靠 TipTap、Sheet 靠 Univer，

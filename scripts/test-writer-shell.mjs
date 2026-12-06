@@ -120,7 +120,8 @@ const read = (rel) => fs.readFileSync(new URL(rel, import.meta.url), 'utf8')
   const css = read('../src/index.css')
   const lib = read('../src/lib/print-preview.ts')
   check('预览：工具条与预览条都接状态函数', src.includes('previewUi(previewOpen).showPreviewBar'))
-  check('预览：切只读（setEditable）', src.includes('editor.setEditable(!previewOpen)'))
+  check('预览：切只读（setEditable；统计面板也走同一闸）',
+    /editor\.setEditable\(!previewOpen(?: && !statsOpen)?\)/.test(src))
   check('预览：Esc 退出', /if \(!previewOpen\) return[\s\S]{0,200}setPreviewOpen\(false\)/.test(src))
   // v0.180：状态栏搬成独立底部条、页数经 status-bar.ts 转调 estimatePages，
   // 组件里只剩预览条那一处直接调用；两处同源的判据改为「组件一处 + lib 转调一处」

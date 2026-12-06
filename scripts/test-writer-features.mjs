@@ -130,7 +130,10 @@ const doc = (...kids) => schema.node('doc', null, kids)
     src.includes('captureFormat(') && src.includes('paintableMarkNames(') && src.includes('marksForSchema('))
   check('接线：格式刷有 Esc 退出与双击连刷', src.includes('painterLocked') && src.includes('onDoubleClick'))
   check('接线：导航侧栏的类名先进 CSS', src.includes('doc-outline-item') && css.includes('.doc-outline-item'))
-  check('接线：导航开关只在打开时才遍历全文', /navOpen\s*\?\s*outlineOf\(/.test(src))
+  check('接线：导航关闭时不遍历全文，开着按 doc 缓存',
+    /if \(!navOpen \|\| !revDoc\) return \[\]/.test(src) &&
+    /return outlineOf\(revDoc\)/.test(src) &&
+    /\[navOpen, revDoc\]/.test(src))
 }
 
 console.log(`通过 ${ok.length} 项` + (bad.length ? `，**失败 ${bad.length} 项**` : '，失败 0 项'))

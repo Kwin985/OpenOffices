@@ -8,13 +8,18 @@
  */
 
 /**
- * 界面自己记着的那一位（组件里就存这两味）：
+ * 界面自己记着的那一位（组件里就存这几味）：
  * scanning=null ⇒ 这一趟已经扫完（或压根没在扫）；capped=命中数撞到上限、剩下的没再扫。
+ * counting≠null ⇒ 用户按了「统计总数」，正在继续扫全文数总数；totalHits=已数出的全量总数
+ * （undefined=还没数，500+ 那一档就停在这里）。
  * 命中条数与激活下标跟着 matches/activeIdx 走，不在这里重复存，文案函数按参数收。
  */
 export interface FindStatus {
   scanning: { scanned: number; total: number } | null
+  counting: { scanned: number; total: number } | null
   capped: boolean
+  /** 全量命中总数；undefined = 还没统计（撞上限时默认不再扫） */
+  totalHits?: number
 }
 
 /** 计数那一格要吃的全部输入：界面记着的那一位 + 命中数与当前下标 */
@@ -31,12 +36,32 @@ export const SEARCH_PROGRESS_MS = 120
 export const SEARCH_PUBLISH_HITS = 20
 
 /**
- * 计数那一格的文案，四档按顺序判：
- * 1. 还在扫 → 先说扫到第几页；此时哪怕一条都没撞上，也绝不说"无匹配"
+ * 统计一页文字里有多少处命中。口径必须与 runSearch 的 `indexOf(q, pos + q.length)`
+ * 一致：大小写折叠、非重叠；空查询（含全空白）算 0。统计总数只数不定位，用它即可。
+ */
+export function countTextHits(full: string, rawQuery: string): number {
+  const q = rawQuery.trim().toLowerCase()
+  if (!q) return 0
+  const hay = full.toLowerCase()
+  let n = 0
+  let pos = hay.indexOf(q)
+  while (pos !== -1) {
+    n++
+    pos = hay.indexOf(q, pos + q.length)
+  }
+  return n
+}
+
+/**
+ * 计数那一格的文案，五档按顺序判：
+ * 1. 还在搜 → 先说扫到第几页；此时哪怕一条都没撞上，也绝不说"无匹配"
  *    （刚打字那一刻 scanned=0，页号还没得说，只说"正在搜索"）
- * 2. 有命中 → 「第几条/共几条」，撞到上限时后面挂一个加号（剩下的没再扫，这话不能说满）
- * 3. 扫完没命中 → 无匹配（这一句只有扫完全程才配说出口）
- * 4. 查询串是空的 → 空（不给"无匹配"这种凭空的否定）
+ * 2. 正在统计总数 → 保留「第几条/共几条」的定位，再说扫到第几页
+ * 3. 有命中、总数已知 → 「第几条/共几条 · 共 N 处」；N 大于已列条数时明说只有前
+ *    matches 条可跳转，不把「已列」说成「全部」
+ * 4. 有命中、总数未知 → 旧口径「第几条/共几条」；撞上限时后面挂加号（剩下的没再扫，
+ *    这话不能说满）
+ * 5. 扫完没命中 / 空查询 → 无匹配 / 空
  */
 export function findCountText(st: FindState, hasQuery: boolean): string {
   if (st.scanning) {
@@ -46,7 +71,19 @@ export function findCountText(st: FindState, hasQuery: boolean): string {
       ? `${st.active + 1}/${st.hits} · 已扫 ${scanned}/${total} 页`
       : `正在搜索 ${scanned}/${total} 页…`
   }
-  if (st.hits > 0) return `${st.active + 1}/${st.hits}${st.capped ? '+' : ''}`
+  if (st.counting) {
+    const { scanned, total } = st.counting
+    return st.hits > 0
+      ? `${st.active + 1}/${st.hits} · 正在统计总数（已扫 ${scanned}/${total} 页）…`
+      : `正在统计总数（已扫 ${scanned}/${total} 页）…`
+  }
+  if (st.hits > 0) {
+    if (st.totalHits !== undefined) {
+      const more = st.totalHits > st.hits ? `（仅前 ${st.hits} 条可跳转）` : ''
+      return `${st.active + 1}/${st.hits} · 共 ${st.totalHits} 处${more}`
+    }
+    return `${st.active + 1}/${st.hits}${st.capped ? '+' : ''}`
+  }
   return hasQuery ? '无匹配' : ''
 }
 

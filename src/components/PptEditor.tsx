@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { message } from '@tauri-apps/plugin-dialog'
 import { emit, listen } from '@tauri-apps/api/event'
@@ -65,8 +65,23 @@ import type { FailureClaim } from '../lib/auto-save'
 import { pptTemplate } from '../lib/templates'
 import { ZOOM_STEPS, clampZoom, fitZoom, nearestZoomStep, stageZoomStyle, zoomByWheel, zoomPct, zoomStep, type FitMode } from '../lib/view-zoom'
 import { PPT_FIND_CAP, pptFind, pptMatchLabel, pptReplaceAll, pptReplaceAt } from '../lib/ppt-find'
-import { pptContextItems, clampMenuPos, type CtxItem } from '../lib/context-menu'
-import { RECT_KEY, dragRect, rectFor, rectStyle, type DragMode, type PlaceholderKind } from '../lib/master-rect'
+import { pptContextItems, pptSlideContextItems, clampMenuPos, type CtxItem } from '../lib/context-menu'
+import { createUndoStack, type UndoStack } from '../lib/history'
+import { RECT_KEY, dragRect, moveRect, nudgeDelta, rectFor, rectStyle, type DragMode, type PlaceholderKind } from '../lib/master-rect'
+import { cloneShapeForPaste } from '../lib/shape-clip'
+import { alignedShapeXY, moveShapeToEdge, type PageAlign } from '../lib/shape-layout'
+import { duplicateSlide } from '../lib/slide-copy'
+import { moveSlideTo } from '../lib/slide-order'
+import {
+  duplicateSlideAt as buildSlideCopy,
+  removeSlideAt as buildSlideRemoval,
+  selectionAfterSlideRemoval,
+} from '../lib/slide-index'
+import { filterSlideIndicesByText } from '../lib/slide-text-filter'
+import { thumbScrollTop } from '../lib/thumb-scroll'
+import { createFrameGate, type FrameGate } from '../lib/frame-gate'
+import { patchShapeAt, patchSlideAt, updateShapeAt } from '../lib/slide-patch'
+import { appendGotoDigit, gotoFromDigits, presentKeyAction, presentStartIndex, type PresentStartMode } from '../lib/present-keys'
 import StaticSlide from './StaticSlide'
 
 interface Props {
@@ -224,8 +239,16 @@ function ChartPreview({ sh }: { sh: SlideShape }) {
 function PptEditor({ tab }: Props) {
   const [deck, setDeck] = useState<Deck>(() => (tab.template ? pptTemplate(tab.template) : emptyDeck()))
   const [cur, setCur] = useState(0)
+  // v0.284：缩略图拖动排序。dragFrom 给样式用；ref 给 dragover/drop 读最新值，
+  // suppressClick 挡住某些 WebView 在 drop 后补发的那一下 click（否则会把选中页抢到落点）。
+  const [dragFrom, setDragFrom] = useState<number | null>(null)
+  const [dragOver, setDragOver] = useState<number | null>(null)
+  const dragFromRef = useRef<number | null>(null)
+  const suppressThumbClickUntilRef = useRef(0)
   const [present, setPresent] = useState(false)
   const [presentIdx, setPresentIdx] = useState(0)
+  const [blank, setBlank] = useState<'black' | 'white' | null>(null)
+  const gotoRef = useRef('') // 放映态数字键累加的页码（Enter 才跳）
   const [revealed, setRevealed] = useState(1) // 逐条揭示：当前页已显示的要点数
   const revealedRef = useRef(1)
   const [showNotes, setShowNotes] = useState(false)
@@ -263,6 +286,20 @@ function PptEditor({ tab }: Props) {
   const deckRef = useRef(deck)
   deckRef.current = deck
 
+  // v0.261 撤销/重做：历史栈存的是「上一份 deck 的引用」，不复制图片字节——
+  // edit() 的写手纪律是逐层换引用（slides / slide / shapes / master 都不原地改），
+  // 旧 deck 天然可当快照。记账放在 deck 提交之后的 effect 里而不是 setDeck 的
+  // updater 里：v0.79 量过 updater 一次按键会跑两遍（eager 路径 + 渲染阶段），
+  // 在里面记账会把同一笔记成两步。
+  const histRef = useRef<UndoStack<Deck> | null>(null)
+  if (!histRef.current) histRef.current = createUndoStack<Deck>({ limit: 50, coalesceMs: 700 })
+  const hist = histRef.current
+  const histPrevRef = useRef(deck) // 上一次已提交的 deck（下一枚快照的来源）
+  const histKeyRef = useRef<string | undefined>(undefined) // 本次 edit 的合并键（同 key 的连续输入只留一步）
+  const histApplyRef = useRef(false) // undo/redo 自己引起的 deck 变化，不进历史
+  const histResetRef = useRef(false) // 载入文件时清空历史
+  const [, bumpHist] = useReducer((n: number) => n + 1, 0)
+
   // 自由形状层（v0.107）：选中/文字编辑两态 + 拖动账（move 改 x/y、resize 改 w/h，都按舞台尺寸折分数）
   const stageRef = useRef<HTMLDivElement>(null)
   const [selShape, setSelShape] = useState<string | null>(null)
@@ -286,11 +323,26 @@ function PptEditor({ tab }: Props) {
   // shapeId=null 表示右键落在舞台空白处，此时给页级项；非 null 给形状项。
   type PptCtx = { x: number; y: number; shapeId: string | null; isChart: boolean; isText: boolean }
   const [ctxMenu, setCtxMenu] = useState<PptCtx | null>(null)
+  // v0.290：缩略图右键菜单与舞台菜单分开，带目标页下标。
+  const [thumbCtx, setThumbCtx] = useState<{ x: number; y: number; index: number } | null>(null)
+  const sidebarRef = useRef<HTMLDivElement>(null)
+  // v0.303：缩略图栏按页标题筛选。只隐藏不匹配项，不改 slides 数组/页下标。
+  const [thumbQuery, setThumbQuery] = useState('')
+  const thumbFiltering = thumbQuery.trim().length > 0
+  const thumbMatches = useMemo(
+    () => new Set(filterSlideIndicesByText(deck, thumbQuery)),
+    [deck, thumbQuery],
+  )
   // 轻量形状剪贴板：只在内存里，复制/粘贴形状用。跨标签不共享、退出即丢——
   // 右键菜单的「粘贴」按它决定灰不灰，不假装系统剪贴板里有东西。
   const [shapeClip, setShapeClip] = useState<SlideShape | null>(null)
+  // v0.264：键盘 Ctrl+V 要读最新一枚，而不等 React 把 setShapeClip 渲染回来；
+  // 连续按两下 Ctrl+V 也必须一枚比一枚再错开，不能叠在同一点。
+  const shapeClipRef = useRef<SlideShape | null>(shapeClip)
+  shapeClipRef.current = shapeClip
   const dragRef = useRef<{
     id: string
+    slide: number
     mode: 'move' | 'resize'
     sx: number
     sy: number
@@ -300,16 +352,23 @@ function PptEditor({ tab }: Props) {
     oh: number
     stage: DOMRect
   } | null>(null)
+  // 拖动合帧器：每次 pointerdown 新建一枚，闭包里带的是这一趟拖动的起点与页码。
+  const shapeGateRef = useRef<FrameGate<{ x: number; y: number }> | null>(null)
+  const masterGateRef = useRef<FrameGate<{ x: number; y: number }> | null>(null)
 
   useEffect(() => {
     if (!tab.path) return
     ;(async () => {
       try {
+        let nextDeck: Deck
         if (/\.opd$/i.test(tab.path!)) {
-          setDeck(parseDeck(await readText(tab.path!)))
+          nextDeck = parseDeck(await readText(tab.path!))
         } else {
-          setDeck(await pptxBytesToDeck(await readBytes(tab.path!)))
+          nextDeck = await pptxBytesToDeck(await readBytes(tab.path!))
         }
+        // v0.261：打开一份新件 ⇒ 上一件的历史不能跨件撤销
+        histResetRef.current = true
+        setDeck(nextDeck)
         setCur(0)
         setLoaded(true)
         setStatus('')
@@ -322,7 +381,12 @@ function PptEditor({ tab }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id])
 
-  const edit = (fn: (deck: Deck) => void) => {
+  // v0.273：整份 deck 写入（增删页/换主题/查找替换等）仍走这里；单页/单形状的高频
+  // 写入走下面的 commitDeck 窄出口，不克隆全部 slides。
+  const edit = (fn: (deck: Deck) => void, coalesceKey?: string) => {
+    // v0.261：这一步的合并键（带上页码——跨页的两段输入不能缝成一步）。
+    // 真正的记账在下面的 [deck] effect 里做。
+    histKeyRef.current = coalesceKey ? `${coalesceKey}@${cur}` : undefined
     setDeck((d) => {
       const next: Deck = { ...d, slides: d.slides.map((s) => ({ ...s })) }
       fn(next)
@@ -337,20 +401,76 @@ function PptEditor({ tab }: Props) {
     markDirty(tab.id, true)
   }
 
+  // v0.273：形状/母版的窄更新。仍走同一套历史合并键与 markDirty，但不克隆整份 slides；
+  // 返回原 deck 时历史 effect 自动跳过，不制造空步。
+  const commitDeck = (fn: (deck: Deck) => Deck, coalesceKey?: string) => {
+    histKeyRef.current = coalesceKey ? `${coalesceKey}@${cur}` : undefined
+    setDeck(fn)
+    markDirty(tab.id, true)
+  }
+
+  // v0.261：deck 提交之后记一枚历史。三种「不算用户编辑」的 deck 变化在这里分流：
+  // 载入（清栈）、撤销/重做（不回灌）、其余（记「编辑前」那一份）。
+  useEffect(() => {
+    if (histResetRef.current) {
+      histResetRef.current = false
+      hist.clear()
+      histPrevRef.current = deck
+      bumpHist()
+      return
+    }
+    if (histApplyRef.current) {
+      histApplyRef.current = false
+      histPrevRef.current = deck
+      bumpHist()
+      return
+    }
+    if (deck === histPrevRef.current) return
+    const key = histKeyRef.current
+    histKeyRef.current = undefined
+    const pushed = hist.record(histPrevRef.current, key)
+    histPrevRef.current = deck
+    // 只有真的压栈才需要刷按钮状态；连续输入被合并的那几十枚不再多渲染一趟
+    if (pushed) bumpHist()
+  }, [deck])
+
   // v0.182：母版写入的唯一出口。withMaster 换引用（memo(StaticSlide) 才重渲染），
-  // 且不碰 deck.theme / luminance——那两样只在 pptx 导入时算一次，手改背景不重算
-  const patchMaster = (p: Partial<MasterStyle>) =>
-    edit((d) => {
-      d.master = withMaster(d, p).master
-    })
+  // 且不碰 deck.theme / luminance——那两样只在 pptx 导入时算一次，手改背景不重算。
+  // v0.273：不再走 edit 的「克隆全部 slides」；母版变化不该让每页缩略图都换 slide 引用。
+  const patchMaster = (p: Partial<MasterStyle>, coalesceKey?: string) =>
+    commitDeck((d) => withMaster(d, p), coalesceKey)
   const hexOr = (v: string | undefined, fallback: string) =>
     /^#[0-9a-fA-F]{6}$/.test(v ?? '') ? v! : fallback
 
-  const editSlide = (i: number, fn: (s: Slide) => void) =>
-    edit((d) => {
-      const s = d.slides[i]
-      if (s) fn(s)
-    })
+  const editSlide = (i: number, fn: (s: Slide) => void, coalesceKey?: string) =>
+    // v0.273：只换当前页；标题/正文/备注/背景这些高频键入不再让所有缩略图换 slide 引用。
+    commitDeck(
+      (d) =>
+        patchSlideAt(d, i, (s) => {
+          const next = { ...s }
+          fn(next)
+          return next
+        }),
+      coalesceKey,
+    )
+
+  // v0.261：撤销/重做的唯一出口。不能走 edit()——那会把「撤销」本身记成一步，
+  // 撤销键就永远退不到用户想回的那一版。选区/文字编辑/图表 CSV 都按形状 id
+  // 指向旧 deck，撤销后先全部收起，免得下一步操作落到一枚已经不存在的形状上。
+  const applyHistory = (next: Deck | undefined, label: string) => {
+    if (!next) return
+    histApplyRef.current = true
+    setDeck(next)
+    setSelShape(null)
+    setEditingShape(null)
+    setChartCsvFor(null)
+    setCur((i) => Math.min(i, Math.max(0, next.slides.length - 1)))
+    markDirty(tab.id, true)
+    done.show([], label)
+    bumpHist()
+  }
+  const undo = () => applyHistory(hist.undo(deckRef.current), '已撤销')
+  const redo = () => applyHistory(hist.redo(deckRef.current), '已重做')
 
   // v0.204 查找/替换：跳转要把「换页」与「选中形状」分开一拍——下面那个
   // [cur] effect 会在换页提交后清空 selShape/editingShape，同一次事件里连着
@@ -366,7 +486,7 @@ function PptEditor({ tab }: Props) {
       : deck.slides[h.slideIdx]?.shapes?.[h.shapeIdx]?.id
     if (sid) window.setTimeout(() => setSelShape(sid), 0)
   }
-  /** 替换结果统一走 edit()：它是唯一会 markDirty 触发自动保存的出口。 */
+  /** 替换结果统一走 edit()：它和 commitDeck 都会 markDirty 触发自动保存。 */
   const frApply = (r: { deck: Deck; count: number }) => {
     if (!r.count) return
     edit((d) => {
@@ -431,6 +551,27 @@ function PptEditor({ tab }: Props) {
     setPresentIdx((i) => Math.max(i - 1, 0))
   }
 
+  // v0.266：放映器的统一入口——按钮从当前页起播，F5 从头、Shift+F5 从当前。
+  // 三个调用点共用这一份，避免「按钮忘了重置 revealed / 黑屏」这类分叉。
+  const startPresent = (mode: PresentStartMode = 'current') => {
+    setPresentIdx(presentStartIndex(mode, cur, deck.slides.length))
+    setShowNotes(false)
+    setBlank(null)
+    gotoRef.current = ''
+    revealedRef.current = 1
+    setRevealed(1)
+    setPresent(true)
+  }
+
+  // 放映态跳页：数字+Enter / Home / End 都走这里，一次把揭示数、黑屏与页码缓冲复位。
+  const goSlide = (idx: number) => {
+    setPresentIdx(presentStartIndex('current', idx, deck.slides.length))
+    revealedRef.current = 1
+    setRevealed(1)
+    setBlank(null)
+    gotoRef.current = ''
+  }
+
   // 视图缩放（v0.178）：Ctrl+滚轮按档位走，监听挂在舞台的滚动容器而非 window
   // （放映态覆盖层压在它上面，滚轮不会漏进去）。形状拖动仍按舞台自身的
   // getBoundingClientRect 折算分数——CSS zoom 会等比缩放这个矩形，比例不受影响
@@ -452,6 +593,27 @@ function PptEditor({ tab }: Props) {
     if (present || !loaded) return
     const onKey = (e: KeyboardEvent) => {
       const tag = (document.activeElement?.tagName ?? '').toLowerCase()
+      // v0.266：F5 从头播、Shift+F5 从当前页播。先于输入框守卫——PowerPoint/WPS
+      // 在编辑正文时按 F5 也起播；这里若不拦，WebView 会把它当刷新。
+      if (e.key === 'F5' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault()
+        startPresent(e.shiftKey ? 'first' : 'current')
+        return
+      }
+      // v0.261：Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y。正文输入框也走 deck 历史——
+      // 受控 input 的原生撤销栈在 React 重渲染后并不可靠，而这里撤销的本来就是
+      // 「一段输入」这一级；只有查找框（不属于文档内容）让给浏览器自带的文本撤销。
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = e.key.toLowerCase()
+        // 查找面板（查询 + 替换两个输入）不属于文档内容，让浏览器原生撤销
+        const inFindPanel = !!(document.activeElement as HTMLElement | null)?.closest('.doc-fr-panel')
+        if ((k === 'z' || k === 'y') && !inFindPanel) {
+          e.preventDefault()
+          if (k === 'y' || e.shiftKey) redo()
+          else undo()
+          return
+        }
+      }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && /^[fh]$/i.test(e.key)) {
         e.preventDefault()
         setShowFind(true)
@@ -499,17 +661,88 @@ function PptEditor({ tab }: Props) {
     }
   }, [ctxMenu])
 
-  // 放映按键
+  // v0.290：缩略图菜单点外/Esc/缩略图栏滚动收起，成对移除。
+  useEffect(() => {
+    if (!thumbCtx) return
+    const onDown = (e: PointerEvent) => {
+      if (!(e.target as HTMLElement)?.closest('.doc-ctx-menu')) setThumbCtx(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setThumbCtx(null)
+      }
+    }
+    const onScroll = () => setThumbCtx(null)
+    const sidebar = sidebarRef.current
+    window.addEventListener('pointerdown', onDown)
+    window.addEventListener('keydown', onKey, true)
+    sidebar?.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      window.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('keydown', onKey, true)
+      sidebar?.removeEventListener('scroll', onScroll)
+    }
+  }, [thumbCtx])
+
+  // v0.304：当前页缩略图滚入视野。只在它离开可视区（且没有被标题筛选隐藏）时动
+  // scrollTop；完全可见就不动，避免用户手动滚到别处后按一下方向键又被拽回去。
+  useEffect(() => {
+    const sidebar = sidebarRef.current
+    if (!sidebar) return
+    if (thumbFiltering && !thumbMatches.has(cur)) return
+    const el = sidebar.querySelector<HTMLElement>(`[data-slide-index="${cur}"]`)
+    if (!el) return
+    const filter = sidebar.querySelector<HTMLElement>('.ppt-thumb-filter')
+    const sr = sidebar.getBoundingClientRect()
+    const er = el.getBoundingClientRect()
+    const next = thumbScrollTop({
+      top: er.top - sr.top + sidebar.scrollTop,
+      height: er.height,
+      scrollTop: sidebar.scrollTop,
+      viewport: sidebar.clientHeight,
+      topInset: filter?.getBoundingClientRect().height ?? 0,
+      margin: 8,
+    })
+    if (next !== null && Math.abs(next - sidebar.scrollTop) > 1) sidebar.scrollTop = next
+  }, [cur, thumbFiltering, thumbMatches])
+
+  // 放映按键（v0.266 补齐标准演示键：数字+Enter 跳页 / Home / End / B/W 黑屏白屏）
   useEffect(() => {
     if (!present) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPresent(false)
-      else if (e.key === 'n' || e.key === 'N') setShowNotes((v) => !v)
-      else if (e.key === 'p' || e.key === 'P') void togglePresenter()
-      else if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'Enter') revealNext()
-      else if (e.key === 'ArrowLeft' || e.key === 'Backspace') revealPrev()
-      else return
+      // 数字键先累加成页码，等 Enter 再跳；0 开头不占位。放映器里没有输入框，
+      // 所以不设「输入控件让位」的守卫（备注只是浮层，不接键盘）。
+      if (/^[0-9]$/.test(e.key)) {
+        gotoRef.current = appendGotoDigit(gotoRef.current, e.key)
+        e.preventDefault()
+        return
+      }
+      if (e.key === 'Enter' && gotoRef.current) {
+        const idx = gotoFromDigits(gotoRef.current, deck.slides.length)
+        if (idx !== null) goSlide(idx)
+        else gotoRef.current = '' // 页码超出范围：吞掉这一下，不顺势翻页
+        e.preventDefault()
+        return
+      }
+      const action = presentKeyAction(e.key)
+      if (!action) return
       e.preventDefault()
+      gotoRef.current = ''
+      if (action === 'exit') setPresent(false)
+      else if (action === 'notes') setShowNotes((v) => !v)
+      else if (action === 'presenter') void togglePresenter()
+      else if (action === 'first') goSlide(0)
+      else if (action === 'last') goSlide(deck.slides.length - 1)
+      else if (action === 'blank-black') setBlank((v) => (v === 'black' ? null : 'black'))
+      else if (action === 'blank-white') setBlank((v) => (v === 'white' ? null : 'white'))
+      else if (action === 'next') {
+        setBlank(null)
+        revealNext()
+      } else if (action === 'prev') {
+        setBlank(null)
+        revealPrev()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -743,6 +976,20 @@ function PptEditor({ tab }: Props) {
     setCur(cur + 1)
   }
 
+  const duplicateCurrentSlide = () => {
+    const source = deckRef.current.slides[cur]
+    if (!source) return
+    const copy = duplicateSlide(source, newId(), newId)
+    edit((d) => {
+      d.slides.splice(cur + 1, 0, copy)
+    })
+    setCur(cur + 1)
+    done.show([], '已复制幻灯片')
+  }
+  // 键盘 effect 只在 cur/selShape 变化时重挂；复制页要读最新 deck，走 ref
+  const duplicateCurrentSlideRef = useRef(duplicateCurrentSlide)
+  duplicateCurrentSlideRef.current = duplicateCurrentSlide
+
   const removeSlide = () => {
     if (deck.slides.length <= 1) return
     const gone = deck.slides[cur]
@@ -764,6 +1011,43 @@ function PptEditor({ tab }: Props) {
     setCur(to)
   }
 
+  // v0.284：拖动排序不换 slide 引用，只换数组顺序；选中页按 id 跟随，
+  // 拖的是当前页就落到 to，拖的是别的页则保持原来那一页仍被选中。
+  const moveSlideToIndex = (from: number, to: number) => {
+    const d = deckRef.current
+    const currentId = d.slides[cur]?.id
+    const next = moveSlideTo(d, from, to)
+    if (next === d) return
+    commitDeck(() => next)
+    if (!currentId) {
+      setCur(to)
+      return
+    }
+    const at = next.slides.findIndex((s) => s.id === currentId)
+    setCur(at >= 0 ? at : to)
+  }
+
+  // v0.290：缩略图右键按显式下标操作，不先 setCur 再等重渲染——
+  // 复制/删除要读 deckRef 的最新页，和工具栏入口共用同一条 commitDeck/撤销栈。
+  // 数组换算交给 lib/slide-index，PptEditor 只负责提交与选中页。
+  const duplicateSlideAt = (index: number) => {
+    const next = buildSlideCopy(deckRef.current, index, newId(), newId)
+    if (!next) return
+    commitDeck(() => next)
+    setCur(index + 1)
+    done.show([], '已复制幻灯片')
+  }
+
+  const removeSlideAt = (index: number) => {
+    const d = deckRef.current
+    const next = buildSlideRemoval(d, index)
+    if (!next) return
+    const gone = d.slides[index]
+    for (const sh of gone?.shapes ?? []) if (sh.kind === 'chart') dropSlideChart(sh.id)
+    commitDeck(() => next)
+    setCur((c) => selectionAfterSlideRemoval(c, index, next.slides.length))
+  }
+
   const pickImage = async (file: File | undefined) => {
     if (!file) return
     try {
@@ -777,10 +1061,25 @@ function PptEditor({ tab }: Props) {
   }
 
   // ── 自由形状层编辑（v0.107）──
-  const patchShape = (sid: string, p: Partial<SlideShape>) =>
-    editSlide(cur, (s) => {
-      s.shapes = (s.shapes ?? []).map((sh) => (sh.id === sid ? { ...sh, ...p } : sh))
-    })
+  // v0.273：只换当前页与命中形状；其余 slide/形状引用保留，memo 缩略图可跳过。
+  const patchShapeOn = (slide: number, sid: string, p: Partial<SlideShape>, coalesceKey?: string) =>
+    commitDeck(
+      (deck) => patchShapeAt(deck, slide, sid, p),
+      // 同一枚形状上的连续输入（打字/拖动/取色）合成一步；换形状就另起一步
+      coalesceKey ? `${coalesceKey}:${sid}` : undefined,
+    )
+  const patchShape = (sid: string, p: Partial<SlideShape>, coalesceKey?: string) =>
+    patchShapeOn(cur, sid, p, coalesceKey)
+
+  // v0.263：方向键微调。与拖拽共用 moveRect 的夹边与三位小数；读取当前 deck 里的
+  // 那一枚形状而不是组件快照——按住方向键时上一笔 setDeck 可能还没渲染回来。
+  // v0.273：同样只换当前页；moveRect 对 0/非法位移返回原引用，updater 原样上抛时
+  // updateShapeAt 返回原 deck，不产生空历史步。
+  const nudgeShape = (sid: string, dx: number, dy: number) =>
+    commitDeck(
+      (deck) => updateShapeAt(deck, cur, sid, (shape) => moveRect(shape, dx, dy)),
+      'shape.nudge',
+    )
 
   const addTextBox = () => {
     const id = newId()
@@ -825,26 +1124,54 @@ function PptEditor({ tab }: Props) {
   // v0.206 右键菜单的复制形状：新 id、错开一点位置，避免和原件重叠看不见。
   // 图表形状另起 id 后得清掉旧 id 的 PNG 缓存吗？不用——新 id 没有缓存，会按新数据现渲。
   const duplicateShape = (sid: string) => {
-    const sh = (deck.slides[cur]?.shapes ?? []).find((x) => x.id === sid)
+    const sh = (deckRef.current.slides[cur]?.shapes ?? []).find((x) => x.id === sid)
     if (!sh) return
-    const nid = newId()
-    const copy: SlideShape = { ...sh, id: nid, x: sh.x + 0.04, y: sh.y + 0.04, anim: undefined, exitAnim: undefined }
+    const copy = cloneShapeForPaste(sh, newId())
     editSlide(cur, (s) => {
       s.shapes = [...(s.shapes ?? []), copy]
     })
+    // 再制也进剪贴板：再按 Ctrl+V 能继续错开粘贴（v0.264）
+    shapeClipRef.current = copy
     setShapeClip(copy)
-    setSelShape(nid)
+    setSelShape(copy.id)
+    done.show([], '已再制形状')
   }
 
-  // 粘贴形状：从内存剪贴板落到当前页，同样换 id + 错位。
+  // v0.263：Ctrl+D 走 ref 取最新闭包——deck 每敲一下方向键都会换，键盘 effect
+  // 不该为此重挂；而复制必须拿当前页最新的那一枚形状（含刚微调过的位置）。
+  const duplicateShapeRef = useRef(duplicateShape)
+  duplicateShapeRef.current = duplicateShape
+
+  // v0.264：把形状放进内存剪贴板（不动 deck）。右键「复制/剪切」与 Ctrl+C/X 共用；
+  // 读 deckRef 而不是渲染快照，Ctrl+C 紧跟在一次拖动/微调后面也不会拿到旧位置。
+  const copyShape = (sid: string, label = '已复制形状') => {
+    const sh = (deckRef.current.slides[cur]?.shapes ?? []).find((x) => x.id === sid)
+    if (!sh) return false
+    shapeClipRef.current = sh
+    setShapeClip(sh)
+    done.show([], label)
+    return true
+  }
+
+  const cutShape = (sid: string) => {
+    if (!copyShape(sid, '已剪切形状')) return false
+    removeShape(sid)
+    return true
+  }
+
+  // 粘贴形状：从内存剪贴板落到当前页，换 id + 错位；粘贴后把新形状写回剪贴板，
+  // 连续 Ctrl+V 才会一枚比一枚再错开（v0.264 之前每枚都落在同一个 0.04 上）。
   const pasteShape = () => {
-    if (!shapeClip) return
-    const nid = newId()
-    const copy: SlideShape = { ...shapeClip, id: nid, x: shapeClip.x + 0.04, y: shapeClip.y + 0.04, anim: undefined, exitAnim: undefined }
+    const clip = shapeClipRef.current
+    if (!clip) return
+    const copy = cloneShapeForPaste(clip, newId())
     editSlide(cur, (s) => {
       s.shapes = [...(s.shapes ?? []), copy]
     })
-    setSelShape(nid)
+    shapeClipRef.current = copy
+    setShapeClip(copy)
+    setSelShape(copy.id)
+    done.show([], '已粘贴形状')
   }
 
   // 层级（v0.108）：数组序 = 层叠序（后画在上），与 pptx spTree 文档序同语义；
@@ -858,6 +1185,27 @@ function PptEditor({ tab }: Props) {
       ;[arr[i], arr[j]] = [arr[j], arr[i]]
       s.shapes = arr
     })
+
+  // v0.286：置顶/置底。先看数组引用：已在目标端/找不到就不进 editSlide，
+  // 免得和 moveShape 的边界一样留下一步空历史。
+  const moveShapeEdge = (sid: string, edge: 'front' | 'back') => {
+    const slide = deckRef.current.slides[cur]
+    const arr = slide?.shapes ?? []
+    const next = moveShapeToEdge(arr, sid, edge)
+    if (next === arr) return
+    editSlide(cur, (s) => {
+      s.shapes = next
+    })
+  }
+
+  const alignShapeTo = (sid: string, align: PageAlign) => {
+    const slide = deckRef.current.slides[cur]
+    const sh = slide?.shapes?.find((x) => x.id === sid)
+    if (!sh) return
+    const { x, y } = alignedShapeXY(sh, align)
+    if (Math.abs(x - sh.x) < 1e-9 && Math.abs(y - sh.y) < 1e-9) return
+    patchShape(sid, { x, y })
+  }
 
   // 播放顺序（v0.115）：揭示序是独立的一列外键，拖动它不必动形状数组——
   // 层叠序（数组序）与揭示序在 PowerPoint 里本来就是两件事，这里第一次分开记
@@ -883,10 +1231,14 @@ function PptEditor({ tab }: Props) {
           if (c.isChart) setChartCsvFor(sid)
         }
         break
+      case 'copyShape': if (sid) copyShape(sid); break
+      case 'cutShape': if (sid) cutShape(sid); break
       case 'duplicate': if (sid) duplicateShape(sid); break
       case 'delete': if (sid) removeShape(sid); break
       case 'layerUp': if (sid) moveShape(sid, 1); break
       case 'layerDown': if (sid) moveShape(sid, -1); break
+      case 'layerFront': if (sid) moveShapeEdge(sid, 'front'); break
+      case 'layerBack': if (sid) moveShapeEdge(sid, 'back'); break
       case 'chartData': if (sid && c.isChart) setChartCsvFor(sid); break
       case 'addText': addTextBox(); break
       case 'addTable': addTable(); break
@@ -898,13 +1250,41 @@ function PptEditor({ tab }: Props) {
     }
   }
 
+  // v0.290：缩略图右键执行口。目标页下标在打开菜单时已快照，执行不再看 cur。
+  const runSlideCtx = (id: string, index: number) => {
+    const total = deckRef.current.slides.length
+    if (index < 0 || index >= total) return
+    switch (id) {
+      case 'duplicateSlide': duplicateSlideAt(index); break
+      case 'deleteSlide': removeSlideAt(index); break
+      case 'moveSlideUp': moveSlideToIndex(index, index - 1); break
+      case 'moveSlideDown': moveSlideToIndex(index, index + 1); break
+      case 'moveSlideFront': moveSlideToIndex(index, 0); break
+      case 'moveSlideBack': moveSlideToIndex(index, total - 1); break
+    }
+  }
+
   const shapePointerDown = (e: React.PointerEvent, sh: SlideShape, mode: 'move' | 'resize') => {
     if (editingShape === sh.id) return // 正在改文字的框不拖
     e.stopPropagation()
     const el = stageRef.current
     if (!el) return
+    shapeGateRef.current?.cancel()
+    const gate = createFrameGate<{ x: number; y: number }>((pt) => {
+      const d = dragRef.current
+      if (!d) return
+      const cl = (v: number, lo: number, hi: number) =>
+        Math.min(hi, Math.max(lo, Math.round(v * 1000) / 1000))
+      const dx = (pt.x - d.sx) / d.stage.width
+      const dy = (pt.y - d.sy) / d.stage.height
+      if (d.mode === 'move')
+        patchShapeOn(d.slide, d.id, { x: cl(d.ox + dx, -0.5, 1.5), y: cl(d.oy + dy, -0.5, 1.5) }, 'shape.drag')
+      else patchShapeOn(d.slide, d.id, { w: cl(d.ow + dx, 0.03, 2), h: cl(d.oh + dy, 0.02, 2) }, 'shape.drag')
+    })
+    shapeGateRef.current = gate
     dragRef.current = {
       id: sh.id,
+      slide: cur,
       mode,
       sx: e.clientX,
       sy: e.clientY,
@@ -919,16 +1299,14 @@ function PptEditor({ tab }: Props) {
   }
 
   const shapePointerMove = (e: React.PointerEvent) => {
-    const d = dragRef.current
-    if (!d) return
-    const cl = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(v * 1000) / 1000))
-    const dx = (e.clientX - d.sx) / d.stage.width
-    const dy = (e.clientY - d.sy) / d.stage.height
-    if (d.mode === 'move') patchShape(d.id, { x: cl(d.ox + dx, -0.5, 1.5), y: cl(d.oy + dy, -0.5, 1.5) })
-    else patchShape(d.id, { w: cl(d.ow + dx, 0.03, 2), h: cl(d.oh + dy, 0.02, 2) })
+    if (!dragRef.current) return
+    shapeGateRef.current?.push({ x: e.clientX, y: e.clientY })
   }
 
   const shapePointerUp = () => {
+    const gate = shapeGateRef.current
+    shapeGateRef.current = null
+    gate?.flush()
     dragRef.current = null
   }
 
@@ -948,6 +1326,19 @@ function PptEditor({ tab }: Props) {
     e.stopPropagation() // 别让舞台的 onPointerDown 把这次拖拽当成「点空白」
     const stage = stageRef.current
     if (!stage) return
+    masterGateRef.current?.cancel()
+    const gate = createFrameGate<{ x: number; y: number }>((pt) => {
+      const d = masterDragRef.current
+      if (!d) return
+      const dx = (pt.x - d.sx) / d.stage.width
+      const dy = (pt.y - d.sy) / d.stage.height
+      const next = dragRect(d.from, d.mode, dx, dy)
+      const key = RECT_KEY[d.kind]
+      // 复用 v0.182 的母版写入唯一出口：withMaster 换 master 引用，
+      // memo 化的缩略图与放映才会重渲染；v0.273 起不再克隆全部 slides。
+      patchMaster({ [key]: next }, 'master.drag')
+    })
+    masterGateRef.current = gate
     masterDragRef.current = {
       kind,
       mode,
@@ -960,37 +1351,83 @@ function PptEditor({ tab }: Props) {
   }
 
   const masterPointerMove = (e: React.PointerEvent) => {
-    const d = masterDragRef.current
-    if (!d) return
-    const dx = (e.clientX - d.sx) / d.stage.width
-    const dy = (e.clientY - d.sy) / d.stage.height
-    const next = dragRect(d.from, d.mode, dx, dy)
-    const key = RECT_KEY[d.kind]
-    // 复用 v0.182 的母版写入唯一出口：withMaster 换 master 引用，
-    // memo 化的缩略图与放映才会重渲染；不另开一条 edit(d => d.master = …) 路径
-    patchMaster({ [key]: next })
+    if (!masterDragRef.current) return
+    masterGateRef.current?.push({ x: e.clientX, y: e.clientY })
   }
 
   const masterPointerUp = () => {
+    const gate = masterGateRef.current
+    masterGateRef.current = null
+    gate?.flush()
     masterDragRef.current = null
   }
 
-  // 选中形状时 Del/Backspace 删除（焦点在输入框里时不劫持按键）
+  // 选中形状时 Del/Backspace 删除、方向键微调、Ctrl+D 再制（焦点在输入控件里时不劫持按键）
   useEffect(() => {
-    if (!selShape) return
+    if (!selShape || present) return
     const onKey = (e: KeyboardEvent) => {
-      const tag = (document.activeElement?.tagName ?? '').toLowerCase()
-      if (tag === 'input' || tag === 'textarea') return
+      const el = document.activeElement as HTMLElement | null
+      const tag = (el?.tagName ?? '').toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || el?.isContentEditable === true) return
       if (e.key === 'Delete' || e.key === 'Backspace') {
         removeShape(selShape)
         e.preventDefault()
+        return
+      }
+      // Ctrl/Alt+方向键留给浏览器与系统（切换标签、窗口管理），只有裸方向键与
+      // Shift+方向键微调形状；Shift 走十倍步长。
+      const nudge = nudgeDelta(e.key, e.shiftKey)
+      if (nudge && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        nudgeShape(selShape, nudge.dx, nudge.dy)
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault()
+        duplicateShapeRef.current(selShape)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-    // removeShape 只依赖 cur（editSlide 走函数式更新），不依赖 deck 快照
+    // nudgeShape 走函数式更新、duplicateShapeRef 每次渲染刷新，二者都不吃 deck 快照
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selShape, cur])
+  }, [selShape, cur, present])
+
+  // v0.264：形状剪贴板键盘化。Ctrl+C/X 只对选中形状生效；Ctrl+V 只要求剪贴板
+  // 有货——「先点空白取消选中、再粘」是正常流程，所以粘贴这一段不要求 selShape。
+  // 输入控件里的 C/X/V 是文本编辑，全部让给浏览器。
+  useEffect(() => {
+    if (!loaded || present) return
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      const k = e.key.toLowerCase()
+      if (k !== 'c' && k !== 'x' && k !== 'v' && k !== 'd') return
+      const el = document.activeElement as HTMLElement | null
+      const tag = (el?.tagName ?? '').toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || el?.isContentEditable === true) return
+      if (k === 'd') {
+        // 选中形状时 Ctrl+D 仍是「再制形状」（另一个 effect 负责）；空白选区时复制整页
+        if (selShape) return
+        e.preventDefault()
+        duplicateCurrentSlideRef.current()
+        return
+      }
+      if (k === 'v') {
+        if (!shapeClipRef.current) return
+        e.preventDefault()
+        pasteShape()
+        return
+      }
+      if (!selShape) return
+      e.preventDefault()
+      if (k === 'x') cutShape(selShape)
+      else copyShape(selShape)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // 剪贴板内容走 shapeClipRef；cur/selShape 变了要按新页/新选区重挂
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, present, cur, selShape])
 
   // 换页/换选中页时收起形状选区与文字编辑态
   useEffect(() => {
@@ -1066,6 +1503,14 @@ function PptEditor({ tab }: Props) {
         <button type="button" className="tool-btn" onClick={() => save(true)}>另存为…</button>
         <button type="button" className="tool-btn" onClick={() => void exportPptx()}>导出 pptx…</button>
         <button type="button" className="tool-btn" onClick={() => void exportPdf()} title="每张幻灯片一页横向输出">导出 PDF</button>
+        <span className="tool-sep" />
+        {/* v0.261：编辑历史。离散动作一步一条；连续输入/拖动按 700ms 窗口合并成一步 */}
+        <button type="button" className="tool-btn" onClick={undo} disabled={!hist.canUndo()} title="撤销（Ctrl+Z）">
+          ↶ 撤销
+        </button>
+        <button type="button" className="tool-btn" onClick={redo} disabled={!hist.canRedo()} title="重做（Ctrl+Shift+Z / Ctrl+Y）">
+          ↷ 重做
+        </button>
         <button type="button"
           className={`tool-btn${showFind ? ' tool-btn-primary' : ''}`}
           onClick={() => (showFind ? frClose() : setShowFind(true))}
@@ -1108,6 +1553,7 @@ function PptEditor({ tab }: Props) {
         </select>
         <button type="button" className="tool-btn" onClick={() => moveSlide(-1)} title="上移">↑</button>
         <button type="button" className="tool-btn" onClick={() => moveSlide(1)} title="下移">↓</button>
+        <button type="button" className="tool-btn" onClick={duplicateCurrentSlide} title="在当前页后复制一页：文字/形状/备注/动画都带走，形状换新 id（Ctrl+D，未选中形状时）">复制页</button>
         <button type="button" className="tool-btn" onClick={removeSlide} title="删除本页">删页</button>
         <button type="button" className="tool-btn" onClick={addTextBox} title="在页面上加一个可自由拖动/缩放的文本框（画布层，随 pptx 往返）">
           ＋文本框
@@ -1221,7 +1667,7 @@ function PptEditor({ tab }: Props) {
                 editSlide(cur, (s) => {
                   const v = Number(e.target.value)
                   s.animDur = Number.isFinite(v) && v >= 50 ? Math.min(600000, Math.round(v)) : undefined
-                })
+                }, 'slide.animDur')
               }
             />
             毫秒
@@ -1276,20 +1722,15 @@ function PptEditor({ tab }: Props) {
               editSlide(cur, (s) => {
                 const v = Number(e.target.value)
                 s.autoAdvance = Number.isFinite(v) && v > 0 ? Math.min(3600, Math.round(v)) : undefined
-              })
+              }, 'slide.autoAdvance')
             }
           />
           秒
         </label>
         <button type="button"
           className="tool-btn tool-btn-primary"
-          onClick={() => {
-            setPresentIdx(cur)
-            setShowNotes(false)
-            revealedRef.current = 1
-            setRevealed(1)
-            setPresent(true)
-          }}
+          onClick={() => startPresent('current')}
+          title="从当前页开始放映（F5 从头，Shift+F5 从当前页）"
         >
           放映
         </button>
@@ -1410,6 +1851,37 @@ function PptEditor({ tab }: Props) {
         )
       })()}
 
+      {thumbCtx && (() => {
+        const total = deck.slides.length
+        const items: CtxItem[] = pptSlideContextItems({ index: thumbCtx.index, total })
+        const pos = clampMenuPos(thumbCtx.x, thumbCtx.y, window.innerWidth, window.innerHeight)
+        return (
+          <div
+            className="doc-ctx-menu ppt-thumb-ctx"
+            style={{ left: pos.x, top: pos.y }}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <div className="ppt-thumb-ctx-head">第 {thumbCtx.index + 1} 页 · 共 {total} 页</div>
+            {items.map((it) => it.separator ? (
+              <div key={it.id} className="doc-ctx-sep" />
+            ) : (
+              <button type="button"
+                key={it.id}
+                className="doc-ctx-item"
+                disabled={it.disabled}
+                onClick={() => {
+                  const index = thumbCtx.index
+                  setThumbCtx(null)
+                  runSlideCtx(it.id, index)
+                }}
+              >
+                {it.label}
+              </button>
+            ))}
+          </div>
+        )
+      })()}
+
       {showSequence && seqItems.length > 0 && (
         <div className="ppt-seq-panel">
           <span className="ppt-seq-label">播放顺序</span>
@@ -1514,7 +1986,7 @@ function PptEditor({ tab }: Props) {
               type="color"
               className="ppt-shape-color"
               value={hexOr(deck.slides[cur]?.bg, m?.bg ?? stageColors(deck).bg)}
-              onChange={(e) => editSlide(cur, (s) => { s.bg = e.target.value })}
+              onChange={(e) => editSlide(cur, (s) => { s.bg = e.target.value }, 'slide.bg')}
             />
           </label>
           <button type="button"
@@ -1528,12 +2000,92 @@ function PptEditor({ tab }: Props) {
       )}
 
       <div className="ppt-body">
-        <div className="ppt-sidebar">
+        <div className="ppt-sidebar" ref={sidebarRef}>
+          <div className="ppt-thumb-filter" title="按页内文字筛选缩略图：标题/正文/备注/形状/表格/图表，只隐藏不匹配项，不改页序或页号">
+            <input
+              className="tb-input"
+              type="text"
+              placeholder="筛选页内文字"
+              aria-label="筛选页内文字"
+              value={thumbQuery}
+              onChange={(e) => setThumbQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setThumbQuery('')
+                }
+              }}
+            />
+            {thumbFiltering && (
+              <div className="ppt-thumb-filter-meta">
+                <span className="ppt-thumb-count">命中 {thumbMatches.size}/{deck.slides.length}</span>
+                <button
+                  className="ppt-thumb-filter-clear"
+                  type="button"
+                  title="清空页内文字筛选"
+                  onClick={() => setThumbQuery('')}
+                >
+                  清空
+                </button>
+              </div>
+            )}
+          </div>
+          {thumbFiltering && thumbMatches.size === 0 && (
+            <div className="ppt-thumb-empty">没有匹配的页内文字</div>
+          )}
           {deck.slides.map((s, i) => (
             <div
               key={s.id}
-              className={`ppt-thumb${i === cur ? ' ppt-thumb-active' : ''}`}
+              data-slide-index={i}
+              draggable={!animBrush}
+              title={animBrush ? undefined : '拖动调整页序；右键复制/删除/移动；也可用 ↑/↓'}
+              className={`ppt-thumb${i === cur ? ' ppt-thumb-active' : ''}${
+                dragOver === i && dragFrom !== null && dragFrom !== i ? ' ppt-thumb-drop' : ''
+              }${thumbFiltering && !thumbMatches.has(i) ? ' ppt-thumb-hidden' : ''}`}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                if (present || animBrush) return
+                setCtxMenu(null)
+                setThumbCtx({ x: e.clientX, y: e.clientY, index: i })
+              }}
+              onDragStart={(e) => {
+                if (animBrush) {
+                  e.preventDefault()
+                  return
+                }
+                dragFromRef.current = i
+                setDragFrom(i)
+                setDragOver(i)
+                e.dataTransfer.effectAllowed = 'move'
+                e.dataTransfer.setData('text/plain', String(i))
+              }}
+              onDragOver={(e) => {
+                if (dragFromRef.current === null) return
+                e.preventDefault()
+                e.dataTransfer.dropEffect = 'move'
+                if (dragFromRef.current !== i) suppressThumbClickUntilRef.current = performance.now() + 300
+                setDragOver(i)
+              }}
+              onDrop={(e) => {
+                const from = dragFromRef.current
+                if (from === null) return
+                e.preventDefault()
+                suppressThumbClickUntilRef.current = performance.now() + 300
+                dragFromRef.current = null
+                setDragFrom(null)
+                setDragOver(null)
+                moveSlideToIndex(from, i)
+              }}
+              onDragEnd={() => {
+                dragFromRef.current = null
+                setDragFrom(null)
+                setDragOver(null)
+              }}
               onClick={() => {
+                // drop 后部分 WebView 会补发 click；300ms 内不接受，免得把选中页抢到落点
+                if (performance.now() < suppressThumbClickUntilRef.current) return
                 // 刷子模式：点缩略图是「刷到这一页」，不是单纯切页；刷完顺手跳过去
                 if (animBrush) {
                   brushApply([i])
@@ -1561,6 +2113,7 @@ function PptEditor({ tab }: Props) {
             }}
             onContextMenu={(e) => {
               e.preventDefault()
+              setThumbCtx(null)
               setCtxMenu({ x: e.clientX, y: e.clientY, shapeId: null, isChart: false, isText: false })
             }}
           >
@@ -1596,7 +2149,7 @@ function PptEditor({ tab }: Props) {
                   value={slide.title}
                   placeholder="演示文稿标题"
                   rows={2}
-                  onChange={(e) => editSlide(cur, (s) => (s.title = e.target.value))}
+                  onChange={(e) => editSlide(cur, (s) => (s.title = e.target.value), 'slide.title')}
                 />
                 <textarea
                   className="ppt-edit-sub"
@@ -1604,7 +2157,7 @@ function PptEditor({ tab }: Props) {
                   value={slide.body}
                   placeholder="副标题 / 日期 / 作者"
                   rows={2}
-                  onChange={(e) => editSlide(cur, (s) => (s.body = e.target.value))}
+                  onChange={(e) => editSlide(cur, (s) => (s.body = e.target.value), 'slide.body')}
                 />
               </div>
             ) : (
@@ -1615,7 +2168,7 @@ function PptEditor({ tab }: Props) {
                   value={slide.title}
                   placeholder={LAYOUT_NAMES[slide.layout] === '空白页' ? '（空白页标题，可留空）' : '本页标题'}
                   rows={1}
-                  onChange={(e) => editSlide(cur, (s) => (s.title = e.target.value))}
+                  onChange={(e) => editSlide(cur, (s) => (s.title = e.target.value), 'slide.title')}
                 />
                 <div className="ppt-edit-content">
                   {slide.layout === 'image' && (
@@ -1645,7 +2198,7 @@ function PptEditor({ tab }: Props) {
                     style={{ color: fgColor }}
                     value={slide.body}
                     placeholder={slide.layout === 'blank' ? '（备注性文字，导出/放映仅显示标题）' : '每行一条要点，回车分行…'}
-                    onChange={(e) => editSlide(cur, (s) => (s.body = e.target.value))}
+                    onChange={(e) => editSlide(cur, (s) => (s.body = e.target.value), 'slide.body')}
                   />
                 </div>
               </>
@@ -1697,6 +2250,7 @@ function PptEditor({ tab }: Props) {
                     e.preventDefault()
                     e.stopPropagation()
                     // 命中快照进 state，不读 selShape（舞台清空可能已经发生）
+                    setThumbCtx(null)
                     setCtxMenu({
                       x: e.clientX, y: e.clientY, shapeId: sh.id,
                       isChart: sh.kind === 'chart', isText: sh.kind === 'text',
@@ -1709,7 +2263,7 @@ function PptEditor({ tab }: Props) {
                     editingShape === sh.id ? (
                       <TableGrid
                         t={sh.table}
-                        onChange={(rows) => patchShape(sh.id, { table: { ...sh.table!, rows } })}
+                        onChange={(rows) => patchShape(sh.id, { table: { ...sh.table!, rows } }, 'shape.table')}
                       />
                     ) : (
                       <TableInner
@@ -1727,7 +2281,7 @@ function PptEditor({ tab }: Props) {
                       style={textStyle}
                       value={sh.text ?? ''}
                       autoFocus
-                      onChange={(e) => patchShape(sh.id, { text: e.target.value })}
+                      onChange={(e) => patchShape(sh.id, { text: e.target.value }, 'shape.text')}
                       onBlur={() => setEditingShape(null)}
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') setEditingShape(null)
@@ -1761,7 +2315,7 @@ function PptEditor({ tab }: Props) {
                               onChange={(e) =>
                                 patchShape(sh.id, {
                                   sizePt: Math.min(400, Math.max(4, Number(e.target.value) || 18)),
-                                })
+                                }, 'shape.size')
                               }
                             />
                             <button type="button"
@@ -1814,7 +2368,7 @@ function PptEditor({ tab }: Props) {
                               className="ppt-shape-color"
                               title="文字颜色"
                               value={/^#[0-9a-fA-F]{6}$/.test(sh.color ?? '') ? sh.color! : '#333333'}
-                              onChange={(e) => patchShape(sh.id, { color: e.target.value })}
+                              onChange={(e) => patchShape(sh.id, { color: e.target.value }, 'shape.color')}
                             />
                             <select
                               className="tool-select"
@@ -1836,7 +2390,7 @@ function PptEditor({ tab }: Props) {
                               className="ppt-shape-color"
                               title="底色（随 pptx 往返）"
                               value={/^#[0-9a-fA-F]{6}$/.test(sh.fill ?? '') ? sh.fill! : '#ffffff'}
-                              onChange={(e) => patchShape(sh.id, { fill: e.target.value })}
+                              onChange={(e) => patchShape(sh.id, { fill: e.target.value }, 'shape.fill')}
                             />
                             {sh.fill && (
                               <button type="button"
@@ -1852,7 +2406,7 @@ function PptEditor({ tab }: Props) {
                               className="ppt-shape-color"
                               title="边框色（宽随导入，缺省 1 磅）"
                               value={/^#[0-9a-fA-F]{6}$/.test(sh.outline ?? '') ? sh.outline! : '#333333'}
-                              onChange={(e) => patchShape(sh.id, { outline: e.target.value })}
+                              onChange={(e) => patchShape(sh.id, { outline: e.target.value }, 'shape.outline')}
                             />
                             {sh.outline && (
                               <button type="button"
@@ -1874,11 +2428,29 @@ function PptEditor({ tab }: Props) {
                               value={sh.outlineW ?? ''}
                               onChange={(e) => {
                                 const v = e.target.valueAsNumber
-                                patchShape(sh.id, { outlineW: e.target.value === '' || !Number.isFinite(v) || v < 0.25 || v > 20 ? undefined : v })
+                                patchShape(sh.id, { outlineW: e.target.value === '' || !Number.isFinite(v) || v < 0.25 || v > 20 ? undefined : v }, 'shape.outlineW')
                               }}
                             />
                           </>
                         )}
+                        {/* v0.286：对齐到页面。文本框/图片/表格/图表共用；只改位置不改大小 */}
+                        <select
+                          className="tool-select"
+                          value=""
+                          title="对齐到页面：只改本形状的位置，不改大小；对文本框、图片、表格、图表都适用"
+                          onChange={(e) => {
+                            const align = e.target.value as PageAlign
+                            if (align) alignShapeTo(sh.id, align)
+                          }}
+                        >
+                          <option value="">页对齐</option>
+                          <option value="left">靠左</option>
+                          <option value="center">水平居中</option>
+                          <option value="right">靠右</option>
+                          <option value="top">靠上</option>
+                          <option value="middle">垂直居中</option>
+                          <option value="bottom">靠下</option>
+                        </select>
                         {sh.kind === 'table' && sh.table && (
                           <>
                             <button type="button"
@@ -2085,14 +2657,14 @@ function PptEditor({ tab }: Props) {
                             value={sh.name ?? ''}
                             placeholder="形状名"
                             title="形状名（cNvPr@name）：PowerPoint 选择窗格与动画目标用它认人"
-                            onChange={(e) => patchShape(sh.id, { name: e.target.value || undefined })}
+                            onChange={(e) => patchShape(sh.id, { name: e.target.value || undefined }, 'shape.name')}
                           />
                           <input
                             className="ppt-bar-text"
                             value={sh.alt ?? ''}
                             placeholder="替代文本"
                             title="替代文本（cNvPr@descr）：屏幕阅读器念的图说"
-                            onChange={(e) => patchShape(sh.id, { alt: e.target.value || undefined })}
+                            onChange={(e) => patchShape(sh.id, { alt: e.target.value || undefined }, 'shape.alt')}
                           />
                         </span>
                         {sh.kind === 'chart' && sh.chart && (
@@ -2123,7 +2695,7 @@ function PptEditor({ tab }: Props) {
                               value={sh.chart!.title ?? ''}
                               placeholder="图表标题"
                               title="图表标题（VChart 现渲；导出 pptx 为图片，标题不进原生图表对象）"
-                              onChange={(e) => patchShape(sh.id, { chart: { ...sh.chart!, title: e.target.value || undefined } })}
+                              onChange={(e) => patchShape(sh.id, { chart: { ...sh.chart!, title: e.target.value || undefined } }, 'shape.chartTitle')}
                             />
                             <button type="button"
                               className={`tool-btn tool-btn-mini${chartCsvFor === sh.id ? ' tool-btn-primary' : ''}`}
@@ -2225,7 +2797,14 @@ function PptEditor({ tab }: Props) {
                             ms
                           </label>
                         )}
-                        <button type="button" className="tool-btn tool-btn-mini" onClick={() => removeShape(sh.id)}>
+                        <button type="button" className="tool-btn tool-btn-mini"
+                          title="再制一枚（Ctrl+D）：新 id，向右下错开一点；选中时方向键微调，Shift+方向键十格"
+                          onClick={() => duplicateShape(sh.id)}>
+                          再制
+                        </button>
+                        <button type="button" className="tool-btn tool-btn-mini"
+                          title="删除（Delete / Backspace）"
+                          onClick={() => removeShape(sh.id)}>
                           删除
                         </button>
                       </div>
@@ -2242,7 +2821,7 @@ function PptEditor({ tab }: Props) {
                             onChange={(e) => {
                               const { cats, series } = parseChartCsv(e.target.value)
                               if (!series.length) return
-                              patchShape(sh.id, { chart: { ...sh.chart!, cats, series } })
+                              patchShape(sh.id, { chart: { ...sh.chart!, cats, series } }, 'shape.chartCsv')
                             }}
                           />
                           <button type="button"
@@ -2269,7 +2848,7 @@ function PptEditor({ tab }: Props) {
           className="ppt-notes"
           placeholder="本页备注：随 .opd / pptx 保存与还原，放映时按 N 浮现…"
           value={slide.notes ?? ''}
-          onChange={(e) => editSlide(cur, (s) => (s.notes = e.target.value))}
+          onChange={(e) => editSlide(cur, (s) => (s.notes = e.target.value), 'slide.notes')}
         />
       </div>
 
@@ -2300,13 +2879,23 @@ function PptEditor({ tab }: Props) {
           )}
           <div className="ppt-present-bar" onClick={(e) => e.stopPropagation()}>
             <span>
-              {presentIdx + 1} / {deck.slides.length} · ←/→ 翻页 · N 备注 · P 演讲者视图 · Esc 退出
+              {presentIdx + 1} / {deck.slides.length} · ←/→ 翻页 · Home/End 首末 · 数字+Enter 跳页 · B 黑屏 · W 白屏 · N 备注 · P 演讲者 · Esc 退出
             </span>
             <button type="button" className="tool-btn" onClick={() => void togglePresenter()}>
               演讲者视图
             </button>
             <button type="button" className="tool-btn" onClick={() => setPresent(false)}>退出放映</button>
           </div>
+          {blank && (
+            <div
+              className={`ppt-present-blank ${blank}`}
+              title="点一下恢复（B / W 也可切换）"
+              onClick={(e) => {
+                e.stopPropagation()
+                setBlank(null)
+              }}
+            />
+          )}
         </div>
       )}
     </div>

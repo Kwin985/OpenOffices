@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { dropPdf, dropWorkbook, prefetchPdf, prefetchWorkbook } from './lib/open-prefetch'
+import { popClosedTab, pushClosedTab, type ClosedTab } from './lib/closed-tabs'
 
 export type DocKind = 'doc' | 'sheet' | 'ppt' | 'pdf'
 
@@ -22,11 +23,14 @@ export interface RecentFile {
 interface AppState {
   view: 'home' | 'workspace'
   tabs: Tab[]
+  closedTabs: ClosedTab[]
   activeId?: string
   recents: RecentFile[]
   theme: 'light' | 'dark'
   openTab: (tab: Omit<Tab, 'id' | 'dirty'>) => void
   closeTab: (id: string) => void
+  rememberClosedTab: (tab: Tab) => void
+  takeClosedTab: () => ClosedTab | undefined
   setActive: (id: string) => void
   goHome: () => void
   renameTab: (id: string, title: string, path?: string) => void
@@ -53,6 +57,7 @@ let seq = 0
 export const useApp = create<AppState>((set, get) => ({
   view: 'home',
   tabs: [],
+  closedTabs: [],
   activeId: undefined,
   recents: loadRecents(),
   theme: localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light',
@@ -89,6 +94,24 @@ export const useApp = create<AppState>((set, get) => ({
       const view = tabs.length === 0 ? 'home' : s.view
       return { tabs, activeId, view }
     }),
+  rememberClosedTab: (tab) => {
+    const path = tab.path
+    if (!path) return
+    set((s) => ({
+      closedTabs: pushClosedTab(s.closedTabs, {
+        path,
+        title: tab.title,
+        kind: tab.kind,
+      }),
+    }))
+  },
+  takeClosedTab: () => {
+    const { closedTabs } = get()
+    const { entry, rest } = popClosedTab(closedTabs)
+    if (!entry) return undefined
+    set({ closedTabs: rest })
+    return entry
+  },
   setActive: (id) => set({ activeId: id }),
   goHome: () => set({ view: 'home' }),
   renameTab: (id, title, path) =>

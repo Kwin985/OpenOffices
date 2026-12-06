@@ -1,0 +1,96 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import WebSocket from 'ws'
+
+const fileBase64 = fs.readFileSync(path.join(process.env.TEMP, 'artsoffice-smoke.docx')).toString('base64')
+const target = await fetch('http://127.0.0.1:9222/json/new?about:blank', { method: 'PUT' }).then((r) => r.json())
+const ws = new WebSocket(target.webSocketDebuggerUrl)
+let seq = 0
+const pending = new Map()
+const send = (method, params = {}) => new Promise((resolve, reject) => {
+  const id = ++seq
+  pending.set(id, { resolve, reject })
+  ws.send(JSON.stringify({ id, method, params }))
+})
+const logs = []
+ws.on('message', (raw) => {
+  const msg = JSON.parse(raw.toString())
+  if (msg.id) {
+    const call = pending.get(msg.id)
+    if (!call) return
+    pending.delete(msg.id)
+    if (msg.error) call.reject(new Error(msg.error.message))
+    else call.resolve(msg.result)
+    return
+  }
+  if (msg.method === 'Runtime.exceptionThrown') logs.push(`[exception] ${msg.params.exceptionDetails.text} ${msg.params.exceptionDetails.exception?.description ?? ''}`)
+  if (msg.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(msg.params.type)) logs.push(`[console.${msg.params.type}] ${msg.params.args.map((a) => a.value ?? a.description ?? '').join(' ')}`)
+})
+await new Promise((r) => ws.on('open', r))
+await send('Runtime.enable')
+await send('Page.enable')
+
+const docPath = '/imports/artsoffice-smoke.docx'
+const fake = `(() => {
+  window.__FAKE_CALLS__ = [];
+  const DOC_PATH = ${JSON.stringify(docPath)};
+  const DOC_B64 = ${JSON.stringify(fileBase64)};
+  const DOC_BYTES = Uint8Array.from(atob(DOC_B64), (c) => c.charCodeAt(0));
+  const cb = (id, data) => window.__ARTS_RESOLVE__ && window.__ARTS_RESOLVE__(id, JSON.stringify({ ok: true, data }));
+  window.__ARTSOFFICE__ = {
+    call(command, argsJson, callbackId) {
+      let data = null;
+      try {
+        const args = JSON.parse(argsJson || '{}');
+        window.__FAKE_CALLS__.push({ command, args });
+        if (command === 'app.version') data = '0.96.0';
+        else if (command === 'fs.exists') data = args.path === DOC_PATH;
+        else if (command === 'fs.readText') data = '';
+        else if (command === 'fs.fileLen') data = args.path === DOC_PATH ? DOC_BYTES.length : 0;
+        else if (command === 'fs.readBase64') {
+          if (args.path !== DOC_PATH) data = '';
+          else {
+            const offset = Math.max(0, Number(args.offset) || 0);
+            const length = Math.max(0, Number(args.length) || DOC_BYTES.length - offset);
+            let binary = '';
+            const slice = DOC_BYTES.subarray(offset, offset + length);
+            for (let i = 0; i < slice.length; i += 0x8000) binary += String.fromCharCode(...slice.subarray(i, i + 0x8000));
+            data = btoa(binary);
+          }
+        }
+        else if (command === 'dialog.open') data = args.directory ? null : (args.multiple ? [DOC_PATH] : DOC_PATH);
+        else if (command === 'dialog.save') data = null;
+        else if (command === 'dialog.confirm') data = true;
+        else if (command === 'dialog.message') data = null;
+        else if (command === 'presenter.exists' || command === 'window.close') data = false;
+        else if (command === 'invoke') {
+          const c = args.cmd;
+          if (c === 'take_startup_files') data = [];
+          else if (c === 'file_len') data = 8611;
+          else if (c === 'ws_relay_start') data = 0;
+          else if (c === 'ws_relay_running') data = false;
+          else if (c === 'read_range') data = '';
+          else data = null;
+        }
+      } catch (e) { data = null; }
+      setTimeout(() => cb(callbackId, data), 1);
+    }
+  };
+})();`
+await send('Page.addScriptToEvaluateOnNewDocument', { source: fake })
+await send('Page.navigate', { url: 'http://127.0.0.1:8123/' })
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const ev = async (expression) => {
+  const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.text)
+  return r.result.value
+}
+await sleep(8000)
+console.log('open click:', await ev(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === '打开文件'); if (!b) return 'missing'; b.click(); return 'clicked'; })()`))
+await sleep(15000)
+console.log('text:', JSON.stringify((await ev('document.body.innerText')).slice(0, 500)))
+console.log('pm:', await ev('document.querySelectorAll(".ProseMirror").length'))
+console.log('doc calls:', JSON.stringify(await ev('window.__FAKE_CALLS__?.slice(-12)')))
+console.log('--- errors ---')
+console.log(logs.slice(-30).join('\n') || '(none)')
+ws.close()

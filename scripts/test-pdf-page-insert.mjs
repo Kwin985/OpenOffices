@@ -69,7 +69,7 @@ async function main() {
   check('UI 导入两个新函数', /duplicatePagesInPlace,/.test(ui) && /insertBlankPagesInPlace,/.test(ui))
   check('UI 两枚按钮都在页签操作区', /btn\('插入空白页', opInsertBlank/.test(ui) && /btn\('复制选中页', opDuplicate/.test(ui))
   check('两枚操作都复用 pageOp', /const opInsertBlank = \(\) =>\s*pageOp\(/.test(ui) && /const opDuplicate = \(\) =>\s*pageOp\(/.test(ui))
-  check('未选中时对当前页生效（沿用 pageOp 的 targets）', /const targets = pages\.length \? pages : \[Math\.min\(curPage, doc\.numPages\)\]/.test(ui))
+  check('未选中时对当前页生效（沿用 pageOp 的 targets）', /const targets = explicitPages\?\.length/.test(ui) && /\[Math\.min\(curPage, doc\.numPages\)\]/.test(ui))
 }
 
 await main()

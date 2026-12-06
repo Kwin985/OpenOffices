@@ -131,22 +131,45 @@ export interface DocComment {
   resolved?: boolean
 }
 
+export interface DocCommentFilter {
+  openOnly?: boolean
+  author?: string
+  query?: string
+  anchorText?: ReadonlyMap<number, { text?: string }>
+}
+
 /**
- * 批注侧栏筛选（v0.195）：只看未解决 / 按作者。纯函数，空条件不筛；
- * 作者名按侧栏显示口径归一（没写 author 的显示「我」），筛选与显示不能两套房。
+ * 批注侧栏筛选（v0.195）：只看未解决 / 按作者 / 按内容或锚文本搜索。
+ * 纯函数，空条件不筛；作者名按侧栏显示口径归一（没写 author 的显示「我」），
+ * 筛选与显示不能两套房。query 同时匹配批注正文与首个锚文本，大小写不敏感，
+ * 正则元字符按字面；anchorText 只提供锚文本，不改批注对象。
  */
 export function filterDocComments(
   comments: DocComment[],
-  opts: { openOnly?: boolean; author?: string } = {},
+  opts: DocCommentFilter = {},
 ): DocComment[] {
-  const { openOnly, author } = opts
-  if (!openOnly && !author) return comments
-  return comments.filter(
-    (c) => (!openOnly || !c.resolved) && (!author || (c.author || '我') === author),
-  )
+  const { openOnly, author, query, anchorText } = opts
+  const q = query?.trim().toLowerCase() ?? ''
+  if (!openOnly && !author && !q) return comments
+  return comments.filter((c) => {
+    if (openOnly && c.resolved) return false
+    if (author && (c.author || '我') !== author) return false
+    if (!q) return true
+    const anchor = anchorText?.get(c.id)?.text ?? ''
+    return `${c.text ?? ''}\n${anchor}`.toLowerCase().includes(q)
+  })
 }
 
-// 页面设置：mm 存储；size=custom 时用 w/h，margin 缺项回退默认
+/** 当前有几项批注筛选生效：只看未解决、作者、查询各算一项；空白不算。 */
+export function docCommentFilterCount(filter: DocCommentFilter = {}): number {
+  let n = 0
+  if (filter.openOnly) n += 1
+  if (filter.author?.trim()) n += 1
+  if (filter.query?.trim()) n += 1
+  return n
+}
+
+/** 页面设置：mm 存储；size=custom 时用 w/h，margin 缺项回退默认 */
 export interface PageMargin {
   top: number
   right: number

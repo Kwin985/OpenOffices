@@ -49,7 +49,8 @@ eq('版心非正时至少一页', statusBarPages({ ...base, pageH: 100, marginTo
   eq('缩放三枚的动作', items.slice(-3).map((i) => i.action).join(','), 'zoomOut,zoomReset,zoomIn')
   eq('缩放中间那枚显示百分比', items.find((i) => i.id === 'zoomValue').label, '100%')
   check('静态条目没有 action（不会渲染成可点按钮）',
-    items.filter((i) => i.kind === 'counts' || i.kind === 'message').every((i) => !i.action))
+    items.filter((i) => i.kind === 'message').every((i) => !i.action))
+  eq('计数条目可点开统计面板', items.find((i) => i.id === 'counts')?.action, 'openCounts')
 
   const all = statusBarItems({
     ...base, status: '正在加载…', savedAtText: '10:09:11',
@@ -65,7 +66,7 @@ eq('版心非正时至少一页', statusBarPages({ ...base, pageH: 100, marginTo
   eq('自动保存时间由调用方传入（纯函数不碰 Date）', saved[0].label, '已自动保存 10:09:11')
   eq('自动保存那枚指向历史版本', saved[0].action, 'openHistory')
 
-  const A = new Set(['openHistory', 'togglePreview', 'toggleRevision', 'toggleSpell', 'zoomOut', 'zoomIn', 'zoomReset'])
+  const A = new Set(['openHistory', 'openCounts', 'togglePreview', 'toggleRevision', 'toggleSpell', 'zoomOut', 'zoomIn', 'zoomReset'])
   check('所有 action 都在允许集合内', all.filter((i) => i.action).every((i) => A.has(i.action)))
 }
 
@@ -83,11 +84,11 @@ eq('版心非正时至少一页', statusBarPages({ ...base, pageH: 100, marginTo
       && /estimatePages\(s\.docH/.test(lib) && /zoomPct\(zoom\)/.test(lib))
   check('lib 不自己复制页数算法（没有 Math.ceil）', !/Math\.ceil/.test(lib))
   check('组件接线：statusBarItems 构造状态', /const statusItems = statusBarItems\(\{/.test(ui))
-  check('组件接线：runStatus 覆盖全部 7 个 action',
-    ['openHistory', 'togglePreview', 'toggleRevision', 'toggleSpell', 'zoomOut', 'zoomIn', 'zoomReset']
+  check('组件接线：runStatus 覆盖全部 8 个 action',
+    ['openHistory', 'openCounts', 'togglePreview', 'toggleRevision', 'toggleSpell', 'zoomOut', 'zoomIn', 'zoomReset']
       .every((a) => new RegExp(`case '${a}':`).test(ui)))
-  check('组件接线：状态栏是 editor-pane 直接子级（ctxMenu 之前）',
-    /<div className="doc-status-bar">[\s\S]{0,900}<\/div>\s*\{ctxMenu && \(/.test(ui))
+  check('组件接线：状态栏是 editor-pane 直接子级（统计面板/ctxMenu 之前）',
+    /<div className="doc-status-bar">[\s\S]{0,900}<\/div>\s*\{(?:statsOpen|ctxMenu)/.test(ui))
   check('组件接线：静态条目渲染成 span 而非 disabled button',
     /className="doc-status-item is-static"/.test(ui) && !/disabled=\{!it\.action\}/.test(ui))
   // 别处的内联面板仍用 editor-status / editor-hint 这两个类名（样式标签），

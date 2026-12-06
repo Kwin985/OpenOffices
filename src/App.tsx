@@ -7,7 +7,7 @@ import { message, confirm } from '@tauri-apps/plugin-dialog'
 import { useApp } from './store'
 import Home from './components/Home'
 import { pickOpenFile } from './lib/fs'
-import { openPath, requestCloseTab } from './lib/open'
+import { openPath, reopenClosedTab, requestCloseTab } from './lib/open'
 import { startEditorPrewarm } from './lib/prewarm'
 import { saveTab } from './lib/registry'
 import { loadWorkspace, peekWorkspace } from './lib/editors'
@@ -103,6 +103,11 @@ function MainApp() {
       } else if (k === 'w' && activeId) {
         e.preventDefault()
         void requestCloseTab(activeId)
+      } else if (k === 't' && e.shiftKey && !e.altKey && !e.defaultPrevented) {
+        // v0.294：Ctrl+Shift+T 取回最近关闭的文件标签。没有标签的首页也挂在这里，
+        // 所以关掉最后一枚后仍能恢复；Alt 组合和已被编辑器处理的按键不抢。
+        e.preventDefault()
+        if (!e.repeat) reopenClosedTab()
       } else if (k === 'n') {
         e.preventDefault()
         openTab({ kind: 'doc', title: '未命名文档' })

@@ -16,13 +16,17 @@ const item = (s, id) => pptContextItems(s).find((x) => x.id === id)
 // ── ① 形状上下文 ──────────────────────────────────────────
 {
   const list = ids(ctx())
-  for (const id of ['editText', 'duplicate', 'delete', 'layerUp', 'layerDown', 'find', 'prevSlide', 'nextSlide']) {
+  for (const id of ['editText', 'copyShape', 'cutShape', 'duplicate', 'delete', 'layerUp', 'layerDown', 'find', 'prevSlide', 'nextSlide']) {
     check(`形状态含 ${id}`, list.includes(id))
   }
   check('形状态不含页级新增项', !list.includes('addText') && !list.includes('addTable') && !list.includes('addChart'))
   check('editText 在编辑中改标签', item(ctx({ editing: true }), 'editText').label === '结束编辑')
   check('非文本非图表时 editText 灰掉', item(ctx({ isText: false, isChart: false }), 'editText').disabled === true)
   check('文本态 editText 不带 disabled 属性', !('disabled' in item(ctx({ isText: true }), 'editText')))
+  check('复制/剪切/再制都在标签里写明快捷键',
+    item(ctx(), 'copyShape').label.includes('Ctrl+C')
+      && item(ctx(), 'cutShape').label.includes('Ctrl+X')
+      && item(ctx(), 'duplicate').label.includes('Ctrl+D'))
 }
 
 // ── ② 图表专属项 ──────────────────────────────────────────
@@ -95,7 +99,8 @@ import { readFileSync } from 'node:fs'
   check('点菜单项先收起再执行', /setCtxMenu\(null\)[\s\S]{0,80}runCtx\(/.test(ui))
   check('Esc 捕获阶段收菜单', /addEventListener\('keydown', onKey, true\)/.test(ui))
   check('形状剪贴板驱动 paste 灰掉', /hasClipboard: shapeClip !== null/.test(ui))
-  check('复制形状换新 id 并清揭示动画', /duplicateShape[\s\S]{0,300}anim: undefined/.test(ui))
+  check('再制走统一的 cloneShapeForPaste', /const duplicateShape[\s\S]{0,320}cloneShapeForPaste\(sh, newId\(\)\)/.test(ui))
+  check('粘贴也走统一的 cloneShapeForPaste', /const pasteShape[\s\S]{0,320}cloneShapeForPaste\(clip, newId\(\)\)/.test(ui))
 }
 
 console.log(`ppt-context-menu: ${ok.length} 通过 / ${bad.length} 失败`)

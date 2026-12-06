@@ -34,6 +34,7 @@ export interface StatusBarState {
 /** 组件按 action 映射到既有入口（不发明新面板、不新开状态） */
 export type StatusBarAction =
   | 'openHistory'
+  | 'openCounts'
   | 'togglePreview'
   | 'toggleRevision'
   | 'toggleSpell'
@@ -101,8 +102,8 @@ export function statusBarItems(s: StatusBarState): StatusBarItem[] {
   }
   out.push({
     id: 'counts', label: formatCountsText(s.words, s.chars),
-    title: '字数 / 字符数由编辑器统计，400ms 节流，不随每次按键全量重扫',
-    kind: 'counts', pushLeft: true,
+    title: '点击查看详细字数统计（Ctrl+Shift+G；有选区时同时给出选中部分）',
+    kind: 'counts', action: 'openCounts', pushLeft: true,
   })
   out.push({
     id: 'pages', label: formatPagesText(statusBarPages(s)),

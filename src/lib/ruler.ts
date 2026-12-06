@@ -66,6 +66,29 @@ export interface RulerMarks {
   right: number
 }
 
+/**
+ * 拖动写回前的同值判定：0 / 缺省 / 非有限值都按「无缩进」归一。
+ * 光标在 1mm 网格内来回抖时，`setIndent` 的入参常常一模一样；跳过这趟
+ * transaction，比让它进入 ProseMirror 再产生一个等价 doc 便宜得多。
+ */
+export function rulerIndentEqual(a: RulerIndentAttrs, b: RulerIndentAttrs): boolean {
+  const norm = (v: number | null | undefined) =>
+    v == null || !Number.isFinite(v) || Math.abs(v) < 0.01 ? null : v
+  const same = (x: number | null | undefined, y: number | null | undefined) => {
+    const a1 = norm(x)
+    const b1 = norm(y)
+    if (a1 === null || b1 === null) return a1 === b1
+    // rulerIndentMarks → rulerIndentFromDrag 会经过一轮「版心宽 - 右标记」的浮点往返，
+    // 18.897637795275593 与 18.897637795275614 是同一毫米；1e-2 px 内按同值处理。
+    return Math.abs(a1 - b1) < 0.01
+  }
+  return (
+    same(a.indentFirst, b.indentFirst) &&
+    same(a.indentLeft, b.indentLeft) &&
+    same(a.indentRight, b.indentRight)
+  )
+}
+
 /** 当前段落的三枚缩进属性 → 标尺上的三个标记位置（都相对版心左边缘） */
 export function rulerIndentMarks(attrs: RulerIndentAttrs, g: RulerGeom): RulerMarks {
   const width = Math.max(0, finite(g.contentWidthPx))

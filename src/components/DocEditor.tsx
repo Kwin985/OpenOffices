@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
 import { message, open } from '@tauri-apps/plugin-dialog'
 import { invoke } from '@tauri-apps/api/core'
@@ -31,12 +31,20 @@ import {
   type TableCond,
   type TableCondType,
   type DocProps,
+  docCommentFilterCount,
   docPropsOf,
   filterDocComments,
   openDocxZip,
 } from '../lib/docx'
-import { addCommentMark, findCommentAnchor, removeCommentMark, usedCommentCids } from '../lib/comment-extension'
-import { acceptRevisions, deleteAsRevision, rejectRevisions, revisionCount, revModeOnState, toggleRevMode } from '../lib/revision-extension'
+import {
+  addCommentMark,
+  commentAnchorsIn,
+  findCommentAnchor,
+  orderCommentsByAnchor,
+  removeCommentMark,
+  usedCommentCids,
+} from '../lib/comment-extension'
+import { acceptRevisions, deleteAsRevision, rejectRevisions, revisionCountIn, revModeOnState, toggleRevMode } from '../lib/revision-extension'
 import {
   NOTE_LABEL,
   locateNote,
@@ -74,7 +82,8 @@ import {
 import { ruleOf, type LineRule } from '../lib/paragraph-style'
 import { docExtensions } from '../lib/doc-schema'
 // v0.173：文档结构图与格式刷。形状住在 lib，组件只做接线与交互。
-import { outlineOf, activeOutlinePos } from '../lib/outline'
+import { outlineOf, activeOutlinePos, filterOutline } from '../lib/outline'
+import { bookmarksOf, bookmarkNameError, nextBookmarkId, filterBookmarks, type BookmarkEntry } from '../lib/bookmarks'
 import { captureFormat, clearableMarkNames, marksForSchema, paintableMarkNames, type PaintFormat } from '../lib/format-painter'
 // v0.174：视图缩放与内容区右键菜单。刻度/条目表住在 lib，组件只做接线。
 import { ZOOM_STEPS, clampZoom, fitZoom, nearestZoomStep, zoomByWheel, zoomPct, zoomStep, type FitMode } from '../lib/view-zoom'
@@ -83,7 +92,8 @@ import { contextItems } from '../lib/context-menu'
 // v0.181：翻页定位的三枚纯函数也在那里（等距页距，非真分页）。
 import { previewUi, estimatePages, pageScrollTop, pageOfScrollTop, clampPage } from '../lib/print-preview'
 // v0.179：标尺的刻度/缩进换算住在 lib，组件只做接线与拖动交互
-import { rulerTicks, rulerVerticalTicks, rulerIndentMarks, rulerIndentFromDrag, type RulerHandle } from '../lib/ruler'
+import { rulerTicks, rulerVerticalTicks, rulerIndentMarks, rulerIndentFromDrag, rulerIndentEqual, type RulerHandle, type RulerIndentAttrs } from '../lib/ruler'
+import { createFrameGate, type FrameGate } from '../lib/frame-gate'
 import { caretColumn, tableTargetPx } from '../lib/table-width'
 import { frPluginKey, activeIndexOf } from '../lib/find-replace'
 import { docTemplate, parseMergeSource, mergeFieldsOf, addSubDoc, removeSubDoc, moveSubDoc, mergeFieldSnippet, mergeDocJson, mergeFieldsOfDoc, docContentFromOdoc, mergeMasterDocs, compareTextFromSource } from '../lib/templates'
@@ -101,6 +111,8 @@ import { statusBarItems, type StatusBarAction } from '../lib/status-bar'
 import { saveDoneTimer } from '../lib/save-status'
 import { autoDelayMs, autoFailStatus, createAutoSaveLedger, onFocusBack, staleFailureClaim } from '../lib/auto-save'
 import type { FailureClaim } from '../lib/auto-save'
+import { isPlainPasteShortcut, plainPasteText } from '../lib/plain-paste'
+import { fullDocStats, rangeStats, type TextStats } from '../lib/doc-stats'
 
 interface Props {
   tab: Tab
@@ -109,6 +121,18 @@ interface Props {
 const ODOC_HEADER = { app: 'openoffices', kind: 'doc', version: 1 }
 
 const HL_COLORS = ['#fff59d', '#a5d6a7', '#90caf9', '#f48fb1']
+
+/** v0.268 字数面板的格子表：全文与选中共用；blocks 只在全文那一档出现。 */
+function statCells(s: TextStats): [string, number][] {
+  const rows: [string, number][] = [
+    ['字数', s.words],
+    ['汉字', s.cjk],
+    ['字符', s.chars],
+    ['非空白字符', s.nonSpace],
+  ]
+  if (s.blocks > 0) rows.push(['段落/文本块', s.blocks])
+  return rows
+}
 
 /**
  * 表样式的六条边（v0.114）：外框四边（`w:tblBorders` 的 top/left/bottom/right）
@@ -182,6 +206,8 @@ function DocEditor({ tab }: Props) {
   // v0.195：批注侧栏筛选（只看未解决 / 按作者），纯 UI 状态、不进文档
   const [cmOnlyOpen, setCmOnlyOpen] = useState(false)
   const [cmAuthor, setCmAuthor] = useState('')
+  // v0.300：批注正文搜索，只收窄侧栏显示，不改文档里的批注
+  const [cmQuery, setCmQuery] = useState('')
   const [draft, setDraft] = useState<{ cid: number; text: string } | null>(null)
   const [noteDraft, setNoteDraft] = useState<{ kind: NoteKind; text: string } | null>(null)
   // 公式草稿：latex 为源码，editPos 非空表示改的是已有节点（否则在光标处插入）
@@ -263,9 +289,18 @@ function DocEditor({ tab }: Props) {
   const [frRep, setFrRep] = useState('')
   const frInputRef = useRef<HTMLInputElement>(null)
   const [histOpen, setHistOpen] = useState(false)
+  // v0.268：字数统计面板。只在打开时遍历全文；Ctrl+Shift+G 与状态栏同一入口。
+  const [statsOpen, setStatsOpen] = useState(false)
   const [hist, setHist] = useState<{ t: number; note: string; json: string; metaJson: string }[]>([])
   // —— v0.173 文档结构图：只在打开时才遍历全文（关着时一次 doc.descendants 都不跑）
   const [navOpen, setNavOpen] = useState(false)
+  // v0.287：导航侧栏两页——结构 / 书签。书签输入框只在书签页显示。
+  const [navTab, setNavTab] = useState<'outline' | 'bookmarks'>('outline')
+  const [bmDraft, setBmDraft] = useState('')
+  // v0.297：书签页按名称/摘录筛选；只过滤已算好的 bookmarks，不重扫文档。
+  const [bookmarkQuery, setBookmarkQuery] = useState('')
+  // v0.289：结构页的标题筛选；只过滤已汇总的 outline，不重扫文档。
+  const [outlineQuery, setOutlineQuery] = useState('')
   // —— v0.173 格式刷：载荷与「待刷」状态分开。ref 是给 selectionUpdate / handleKeyDown
   // 这两个非 React 回调读的（effect 只订阅一次，不能把状态并进依赖里反复重挂）
   const [painter, setPainter] = useState<PaintFormat | null>(null)
@@ -288,6 +323,17 @@ function DocEditor({ tab }: Props) {
   // —— v0.179 标尺：默认关（WPS 可开关），关着时一次刻度计算都不跑 ——
   const [rulerOn, setRulerOn] = useState(false)
   const rulerDragRef = useRef<RulerHandle | null>(null)
+  // v0.274：标尺拖动合帧；last 记本帧已写进编辑器的值，避免 React 还没重渲染时
+  // 下一枚 pointermove 把同一组缩进再提交一遍。
+  const rulerGateRef = useRef<FrameGate<RulerIndentAttrs> | null>(null)
+  const rulerLastRef = useRef<RulerIndentAttrs | null>(null)
+  useEffect(() => () => {
+    // 卸载时可能还有一枚未提交的 rAF；别让它在编辑器销毁后再跑 setIndent。
+    rulerGateRef.current?.cancel()
+    rulerGateRef.current = null
+    rulerDragRef.current = null
+    rulerLastRef.current = null
+  }, [])
   const [autoSavedAt, setAutoSavedAt] = useState<Date | null>(null)
   // 收尾那句的时钟与表格头（v0.69）、PDF 头（v0.70）共用模块那一份：两份 1500/5000 就是两把尺子。
   // 进度门这一头不挂——v0.71 实测 .docx/.odt 原地保存整趟 30~92ms、write_file 自身 6~62ms，
@@ -310,6 +356,10 @@ function DocEditor({ tab }: Props) {
   // 归零账只管下一枚延迟，而已经排上的那一枚最坏还要等 240 秒——用户刚按成一次 Ctrl+S，
   // 这时候把节奏拉回 30 秒才是他按下那一下的意思，所以手动成功那一路要连时钟一起重挂
   const autoRescheduleRef = useRef<(() => void) | null>(null)
+  // v0.267：Ctrl+Shift+V 置旗，紧接着的 paste 事件按纯文本走。
+  // 不直接读 navigator.clipboard：WebView 的读权限会弹窗，而 paste 事件自带 clipboardData。
+  const plainPasteRef = useRef(false)
+  const plainPasteTimerRef = useRef(0)
 
   const editor = useEditor({
     // 扩展清单住在 lib/doc-schema.ts（v0.157）：组件与保真往返账共用同一份 schema，
@@ -320,6 +370,22 @@ function DocEditor({ tab }: Props) {
     editorProps: {
       attributes: { class: 'doc-content' },
       handleKeyDown: (view, event) => {
+        // v0.267：Ctrl+Shift+V 纯文本粘贴。keydown 只置旗、不放行 preventDefault——
+        // 让浏览器照常发 paste，随后 handlePaste 用 clipboardData 里的 text/plain 覆盖富文本。
+        if (isPlainPasteShortcut(event)) {
+          plainPasteRef.current = true
+          if (plainPasteTimerRef.current) window.clearTimeout(plainPasteTimerRef.current)
+          plainPasteTimerRef.current = window.setTimeout(() => {
+            plainPasteRef.current = false
+          }, 1200)
+          return false
+        }
+        // v0.268：Ctrl+Shift+G 打开字数统计（Word 同名快捷键）
+        if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'g') {
+          event.preventDefault()
+          setStatsOpen(true)
+          return true
+        }
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && !event.shiftKey) {
           event.preventDefault()
           setFrOpen(true)
@@ -350,6 +416,22 @@ function DocEditor({ tab }: Props) {
       },
       // 剪贴板里有图片文件（截图/文件管理器复制）时拦截为 base64 插图，压过 HTML 粘贴
       handlePaste: (view, event) => {
+        // v0.267：纯文本粘贴优先于图片与 HTML。只取 text/plain，换行交给
+        // ProseMirror 的 pasteText 折成段落；剪贴板里没有文字时放行给图片分支。
+        if (plainPasteRef.current) {
+          plainPasteRef.current = false
+          if (plainPasteTimerRef.current) {
+            window.clearTimeout(plainPasteTimerRef.current)
+            plainPasteTimerRef.current = 0
+          }
+          const text = plainPasteText(event.clipboardData)
+          if (text !== null) {
+            const inserted = view.pasteText(text)
+            event.preventDefault()
+            if (inserted) markDirty(tab.id, true)
+            return true
+          }
+        }
         const items = event.clipboardData?.items
         if (!items) return false
         for (const it of items) {
@@ -622,10 +704,11 @@ function DocEditor({ tab }: Props) {
 
   // 打印预览（v0.175）：切只读 + Esc 退出。标签常驻期间 previewOpen 回 false
   // 会自动恢复可编辑；组件卸载时 editor 实例一并销毁，不必手动复位。
+  // v0.268：字数统计面板也按模态处理，开着时正文不可编辑，免得键盘输入落到背后。
   useEffect(() => {
     if (!editor) return
-    editor.setEditable(!previewOpen)
-  }, [editor, previewOpen])
+    editor.setEditable(!previewOpen && !statsOpen)
+  }, [editor, previewOpen, statsOpen])
 
   useEffect(() => {
     if (!previewOpen) return
@@ -635,6 +718,20 @@ function DocEditor({ tab }: Props) {
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [previewOpen])
+
+  // 字数统计面板：Esc 关闭；捕获阶段先收，避免编辑器/菜单也处理同一枚键。
+  useEffect(() => {
+    if (!statsOpen) return
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        setStatsOpen(false)
+      }
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [statsOpen])
 
   // v0.181：打开预览时页码跟着当前滚动量走（文档可能已经被滚到中段）；
   // 退出时清掉程序化滚动的目标，别让残留影响下一次
@@ -1445,12 +1542,38 @@ function DocEditor({ tab }: Props) {
   }
 
   const comments = meta.comments ?? []
+  const revDoc = editor?.state.doc
+  // v0.279：批注侧栏一次预扫锚点；排序与卡片都查 Map，不再让每个比较器各扫全文。
+  const commentAnchors = useMemo(() => (revDoc ? commentAnchorsIn(revDoc) : new Map()), [revDoc])
   // 作者下拉按显示口径去重（没写 author 的显示「我」），筛选与卡片同名
-  const cmAuthors = Array.from(new Set(comments.map((c) => c.author || '我')))
-  const shownComments = filterDocComments(comments, { openOnly: cmOnlyOpen, author: cmAuthor })
+  const cmAuthors = useMemo(() => Array.from(new Set(comments.map((c) => c.author || '我'))), [comments])
+  const shownComments = useMemo(
+    () => filterDocComments(comments, {
+      openOnly: cmOnlyOpen,
+      author: cmAuthor,
+      query: cmQuery,
+      anchorText: commentAnchors,
+    }),
+    [comments, cmOnlyOpen, cmAuthor, cmQuery, commentAnchors],
+  )
+  const shownCommentsSorted = useMemo(
+    () => orderCommentsByAnchor(shownComments, commentAnchors),
+    [shownComments, commentAnchors],
+  )
+  const cmFilterCount = docCommentFilterCount({ openOnly: cmOnlyOpen, author: cmAuthor, query: cmQuery })
+  const resetCommentFilters = () => {
+    setCmOnlyOpen(false)
+    setCmAuthor('')
+    setCmQuery('')
+  }
+  // 批注删空时把正文搜索复位：搜索条随 comments 隐藏，留着旧查询会让下一条新批注
+  // 一出生就落在“没有符合筛选”的空态里。
+  useEffect(() => {
+    if (comments.length === 0) setCmQuery('')
+  }, [comments.length])
   // 待裁决修订数（v0.249）：revisionCount 此前只有声明没有调用，用户不知道还有几处没定稿。
-  // 既有 tick 在 update/selectionUpdate 上重渲染，这里直接算即可随编辑刷新。
-  const pendingRevs = editor ? revisionCount(editor) : 0
+  // v0.276：选区变化时 doc 引用不变，按 doc 缓存上次计数；不再让每次光标移动都全树重扫。
+  const pendingRevs = useMemo(() => (revDoc ? revisionCountIn(revDoc) : 0), [revDoc])
 
   const nextCid = () => {
     const used = new Set(comments.map((c) => c.id))
@@ -1875,6 +1998,7 @@ function DocEditor({ tab }: Props) {
   const runStatus = (a: StatusBarAction) => {
     switch (a) {
       case 'openHistory': setHistOpen(true); break
+      case 'openCounts': setStatsOpen(true); break
       case 'togglePreview': setPreviewOpen((v) => !v); break
       case 'toggleRevision': setRevOn(toggleRevMode(editor)); break
       case 'toggleSpell': toggleSpell(); break
@@ -1885,8 +2009,29 @@ function DocEditor({ tab }: Props) {
   }
 
   // —— v0.173 文档结构图：关着时连一次 doc.descendants 都不跑 ——
-  const outline = navOpen ? outlineOf(editor.state.doc) : []
+  // v0.278：导航开着时按 doc 引用缓存标题清单；光标移动只换 selection，不再逐次重扫全文。
+  const outline = useMemo(() => {
+    if (!navOpen || !revDoc) return []
+    return outlineOf(revDoc)
+  }, [navOpen, revDoc])
+  // v0.289：标题筛选只依赖已缓存的 outline 与查询串；空查询返回同一数组。
+  const shownOutline = useMemo(() => filterOutline(outline, outlineQuery), [outline, outlineQuery])
+  // v0.287：书签清单只在书签页打开时算；停在结构页时不额外扫全文。
+  const bookmarks = useMemo(() => {
+    if (!navOpen || navTab !== 'bookmarks' || !revDoc) return []
+    return bookmarksOf(revDoc)
+  }, [navOpen, navTab, revDoc])
+  const bookmarkFiltering = bookmarkQuery.trim().length > 0
+  const shownBookmarks = useMemo(
+    () => filterBookmarks(bookmarks, bookmarkQuery),
+    [bookmarks, bookmarkQuery],
+  )
   const activeOutline = navOpen ? activeOutlinePos(outline, editor.state.selection.from) : -1
+  // v0.268：面板开着才遍历全文；选区统计按当前 selection 现算（空选区不显示这一档）。
+  // v0.279：全文统计只随 doc 变化，按 revDoc 缓存；光标移动不再重扫全文。
+  const fullStats = useMemo(() => (statsOpen && revDoc ? fullDocStats(revDoc) : null), [statsOpen, revDoc])
+  const sel = editor.state.selection
+  const selStats = statsOpen && !sel.empty ? rangeStats(editor.state.doc, sel.from, sel.to) : null
   const jumpToHeading = (pos: number) => {
     const el = editor.view.nodeDOM(pos) as HTMLElement | null
     el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
@@ -1895,6 +2040,60 @@ function DocEditor({ tab }: Props) {
     } catch {
       /* 文档已变、pos 失效时只滚动 */
     }
+  }
+
+  // —— v0.287 书签：导航侧栏第二页。新建时把 "名字;唯一 id" 写进 bookmark mark，
+  // 写手会在 docx 里回填这枚 id；不用 docx 库默认的恒 1，避免多枚新书签同号。
+  const openNav = (tab: 'outline' | 'bookmarks') => {
+    if (navOpen && navTab === tab) {
+      setNavOpen(false)
+      return
+    }
+    setNavTab(tab)
+    setNavOpen(true)
+  }
+  const addBookmark = () => {
+    const name = bmDraft.trim()
+    const nameErr = bookmarkNameError(name)
+    if (nameErr) {
+      setStatus(nameErr)
+      return
+    }
+    if (bookmarks.some((b) => b.name === name)) {
+      setStatus(`书签「${name}」已存在`)
+      return
+    }
+    const { from, to, empty } = editor.state.selection
+    if (empty || !editor.state.doc.textBetween(from, to, ' ', ' ').trim()) {
+      setStatus('先选中一段正文，再新建书签')
+      return
+    }
+    if (editor.state.doc.rangeHasMark(from, to, editor.schema.marks.bookmark)) {
+      setStatus('选区里已有书签（含 Word 内部书签），换一段文字再新建')
+      return
+    }
+    const id = nextBookmarkId(editor.state.doc)
+    editor.chain().focus().unsetMark('bookmark').setMark('bookmark', { name: `${name};${id}` }).run()
+    setBmDraft('')
+    setStatus(`已新建书签「${name}」`)
+  }
+  const jumpToBookmark = (b: BookmarkEntry) => {
+    const dom = editor.view.nodeDOM(b.from)
+    const el = dom instanceof HTMLElement ? dom : dom?.parentElement ?? null
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    try {
+      editor.chain().focus().setTextSelection({ from: b.from, to: b.to }).run()
+    } catch {
+      /* 文档已变、范围失效时只滚动 */
+    }
+  }
+  const removeBookmark = (b: BookmarkEntry) => {
+    const markType = editor.schema.marks.bookmark
+    if (!markType) return
+    const tr = editor.state.tr
+    for (const r of b.ranges) tr.removeMark(r.from, r.to, markType)
+    if (tr.docChanged) editor.view.dispatch(tr)
+    setStatus(`已删除书签「${b.name}」`)
   }
 
   // —— v0.173 格式刷：源格式取自当前光标/选区起点；应用发生在下一次拖选（见上面的 effect）
@@ -2027,19 +2226,36 @@ function DocEditor({ tab }: Props) {
   // 不能用对象展开合并——heading 的空属性会把 paragraph 写过的值盖成 undefined
   const rulerPara = rulerOn ? editor.getAttributes('paragraph') : {}
   const rulerHead = rulerOn ? editor.getAttributes('heading') : {}
-  const rulerMarks = rulerOn ? rulerIndentMarks({
-    indentFirst: rulerPara.indentFirst ?? rulerHead.indentFirst ?? null,
-    indentLeft: rulerPara.indentLeft ?? rulerHead.indentLeft ?? null,
-    indentRight: rulerPara.indentRight ?? rulerHead.indentRight ?? null,
-  }, rulerGeom) : null
-  // 拖动换算：clientX 是缩放后的视口坐标，标尺刻度是未缩放的 CSS px，除以 zoom 折回去
+  const rulerAttrs: RulerIndentAttrs = rulerOn
+    ? {
+        indentFirst: rulerPara.indentFirst ?? rulerHead.indentFirst ?? null,
+        indentLeft: rulerPara.indentLeft ?? rulerHead.indentLeft ?? null,
+        indentRight: rulerPara.indentRight ?? rulerHead.indentRight ?? null,
+      }
+    : {}
+  const rulerMarks = rulerOn ? rulerIndentMarks(rulerAttrs, rulerGeom) : null
+  // 拖动换算：clientX 是缩放后的视口坐标，标尺刻度是未缩放的 CSS px，除以 zoom 折回去。
+  // v0.274：先按 1mm 吸附结果做同值判定；真正写回走 rAF 合帧，一帧最多一次 setIndent。
   const rulerDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     const handle = rulerDragRef.current
-    if (!handle || !rulerMarks) return
+    if (!handle || !rulerMarks || !rulerOn) return
     const box = e.currentTarget.getBoundingClientRect()
     const atPx = (e.clientX - box.left) / zoom
     const next = rulerIndentFromDrag(handle, atPx, rulerMarks, rulerGeom)
-    if (next) editor.chain().focus().setIndent(next).run()
+    if (!next || rulerIndentEqual(next, rulerAttrs)) return
+    const last = rulerLastRef.current
+    if (last && rulerIndentEqual(next, last)) return
+    rulerGateRef.current?.push(next)
+  }
+  const applyRulerIndent = (next: RulerIndentAttrs) => {
+    if (editor.chain().focus().setIndent(next).run()) rulerLastRef.current = next
+  }
+  const endRulerDrag = () => {
+    const gate = rulerGateRef.current
+    rulerGateRef.current = null
+    gate?.flush()
+    rulerDragRef.current = null
+    rulerLastRef.current = null
   }
   const rulerHandle = (kind: RulerHandle, label: string, at: number) => (
     <span
@@ -2049,11 +2265,14 @@ function DocEditor({ tab }: Props) {
       title={label}
       onPointerDown={(e) => {
         e.preventDefault()
+        rulerGateRef.current?.cancel()
+        rulerLastRef.current = null
+        rulerGateRef.current = createFrameGate<RulerIndentAttrs>(applyRulerIndent)
         rulerDragRef.current = kind
         e.currentTarget.setPointerCapture(e.pointerId)
       }}
-      onPointerUp={() => { rulerDragRef.current = null }}
-      onPointerCancel={() => { rulerDragRef.current = null }}
+      onPointerUp={endRulerDrag}
+      onPointerCancel={endRulerDrag}
     />
   )
 
@@ -2156,7 +2375,8 @@ function DocEditor({ tab }: Props) {
         {btn('导出 docx', exportDocx)}
         {btn('导出 odt', exportOdt, false, '导出 OpenDocument 文本（LibreOffice 系通用）')}
         {btn('目录', tocAction, false, '插入/定位目录：按标题实时汇总；导出为 Word 原生 TOC 域')}
-        {btn('导航', () => setNavOpen((v) => !v), navOpen, '文档结构图：按标题 1-4 汇总，点击跳转，随编辑实时刷新')}
+        {btn('导航', () => openNav('outline'), navOpen && navTab === 'outline', '文档结构图：按标题 1-4 汇总，点击跳转，随编辑实时刷新')}
+        {btn('书签', () => openNav('bookmarks'), navOpen && navTab === 'bookmarks', '书签：选中正文后命名保存，点击列表跳转；新建书签带唯一 docx 编号')}
         {btn('分页符', () => editor.chain().focus().insertPageBreak().run(), false, 'Ctrl+Enter：打印与导出 PDF 时从此处另起一页（docx/odt 同步写分页）')}
         {btn('页眉页脚', () => setHfOpen((v) => !v), hfOpen || !!(meta.headerText || meta.footerText || meta.footerPageNumber), '设置页眉、页脚与页码')}
         {btn('页面设置', () => setPgOpen((v) => !v), pgOpen || !!meta.page, '纸张与页边距：同步应用到视图、打印与 docx/odt 导出')}
@@ -3841,28 +4061,151 @@ function DocEditor({ tab }: Props) {
         {navOpen && (
           <aside className="doc-outline">
             <div className="doc-outline-head">
-              <span>文档结构</span>
+              <span>{navTab === 'outline' ? '文档结构' : '书签'}</span>
               <button className="tb-btn doc-outline-close" onClick={() => setNavOpen(false)} title="收起导航窗格">
                 ✕
               </button>
             </div>
-            <div className="doc-outline-list">
-              {outline.length === 0 ? (
-                <div className="doc-outline-empty">给段落设「标题 1–4」，这里就会列出结构并随编辑刷新。</div>
-              ) : (
-                outline.map((h) => (
-                  <button
-                    key={h.pos}
-                    className={`doc-outline-item doc-outline-l${h.level}${h.pos === activeOutline ? ' doc-outline-active' : ''}`}
-                    onClick={() => jumpToHeading(h.pos)}
-                    title={h.text}
-                  >
-                    {h.text}
-                  </button>
-                ))
-              )}
+            <div className="doc-outline-tabs">
+              <button
+                className={`doc-outline-tab${navTab === 'outline' ? ' on' : ''}`}
+                onClick={() => setNavTab('outline')}
+              >
+                结构
+              </button>
+              <button
+                className={`doc-outline-tab${navTab === 'bookmarks' ? ' on' : ''}`}
+                onClick={() => setNavTab('bookmarks')}
+              >
+                书签
+              </button>
             </div>
-            <div className="doc-outline-foot">{outline.length} 个标题 · 点击跳转</div>
+            {navTab === 'outline' ? (
+              <>
+                <div className="doc-outline-search">
+                  <input
+                    className="tb-input"
+                    value={outlineQuery}
+                    onChange={(e) => setOutlineQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setOutlineQuery('')
+                      }
+                    }}
+                    placeholder="筛选标题"
+                    aria-label="筛选标题"
+                    title="按标题文字筛选；Esc 清空，不改动文档"
+                  />
+                  {outlineQuery.trim() && (
+                    <button
+                      className="tb-btn doc-outline-search-clear"
+                      onClick={() => setOutlineQuery('')}
+                      title="清空标题筛选"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+                <div className="doc-outline-list">
+                  {outline.length === 0 ? (
+                    <div className="doc-outline-empty">给段落设「标题 1–4」，这里就会列出结构并随编辑刷新。</div>
+                  ) : shownOutline.length === 0 ? (
+                    <div className="doc-outline-empty">没有匹配「{outlineQuery.trim()}」的标题。</div>
+                  ) : (
+                    shownOutline.map((h) => (
+                      <button
+                        key={h.pos}
+                        className={`doc-outline-item doc-outline-l${h.level}${h.pos === activeOutline ? ' doc-outline-active' : ''}`}
+                        onClick={() => jumpToHeading(h.pos)}
+                        title={h.text}
+                      >
+                        {h.text}
+                      </button>
+                    ))
+                  )}
+                </div>
+                <div className="doc-outline-foot">
+                  {outlineQuery.trim() ? `${shownOutline.length}/${outline.length} 个标题` : `${outline.length} 个标题`} · 点击跳转
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="doc-bm-add">
+                  <input
+                    className="tb-input"
+                    value={bmDraft}
+                    onChange={(e) => setBmDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        addBookmark()
+                      }
+                    }}
+                    placeholder="书签名"
+                    title="先在正文选中一段文字，再输入书签名；字母/汉字/数字/下划线，最多 40 字，回车或点「新建」"
+                  />
+                  <button className="tb-btn" onClick={addBookmark} disabled={!bmDraft.trim()} title="把当前选区存成书签">
+                    新建
+                  </button>
+                </div>
+                {(bookmarks.length > 0 || bookmarkFiltering) && (
+                  <div className="doc-outline-search">
+                    <input
+                      className="tb-input"
+                      value={bookmarkQuery}
+                      onChange={(e) => setBookmarkQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          setBookmarkQuery('')
+                        }
+                      }}
+                      placeholder="筛选书签"
+                      aria-label="筛选书签"
+                      title="按书签名或正文摘录筛选；Esc 清空，不改动文档"
+                    />
+                    {bookmarkFiltering && (
+                      <button
+                        className="tb-btn doc-outline-search-clear"
+                        onClick={() => setBookmarkQuery('')}
+                        title="清空书签筛选"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="doc-outline-list">
+                  {bookmarks.length === 0 && !bookmarkFiltering ? (
+                    <div className="doc-outline-empty">选中正文文字，输入书签名后点「新建」。书签随 docx/odt 保存。</div>
+                  ) : shownBookmarks.length === 0 ? (
+                    <div className="doc-outline-empty">没有匹配「{bookmarkQuery.trim()}」的书签。</div>
+                  ) : (
+                    shownBookmarks.map((b) => (
+                      <div key={b.name} className="doc-bm-item">
+                        <button className="doc-outline-item doc-bm-jump" onClick={() => jumpToBookmark(b)} title={b.text || b.name}>
+                          <span className="doc-bm-name">{b.name}</span>
+                          <span className="doc-bm-text">
+                            {b.text.trim() ? (b.text.trim().length > 24 ? `${b.text.trim().slice(0, 24)}…` : b.text.trim()) : '（点书签）'}
+                          </span>
+                        </button>
+                        <button className="doc-bm-del" onClick={() => removeBookmark(b)} title={`删除书签「${b.name}」`}>
+                          ✕
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="doc-outline-foot">
+                  {bookmarkFiltering
+                    ? `命中 ${shownBookmarks.length}/${bookmarks.length} 个书签`
+                    : `${bookmarks.length} 个书签`} · 点击跳转
+                </div>
+              </>
+            )}
           </aside>
         )}
         <div
@@ -3907,7 +4250,7 @@ function DocEditor({ tab }: Props) {
                   className="doc-ruler-h"
                   style={{ left: effPx.left, width: rulerGeom.contentWidthPx }}
                   onPointerMove={rulerDrag}
-                  onPointerUp={() => { rulerDragRef.current = null }}
+                  onPointerUp={endRulerDrag}
                 >
                   {rulerTicksNow.map((t, i) => (
                     <span
@@ -4001,6 +4344,35 @@ function DocEditor({ tab }: Props) {
               <button className="tb-btn" onClick={() => setCmOpen(false)}>收起</button>
             </div>
             {/* v0.195：筛选只影响侧栏显示，不改动文档里的批注；作者口径与卡片一致 */}
+            {comments.length > 0 && (
+              <div className="doc-comments-search" title="按批注正文或原文筛选：只影响侧栏显示，不改动文档里的批注">
+                <input
+                  className="tb-input"
+                  type="text"
+                  placeholder="筛选批注内容/原文"
+                  aria-label="筛选批注内容或原文"
+                  value={cmQuery}
+                  onChange={(e) => setCmQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setCmQuery('')
+                    }
+                  }}
+                />
+                {cmQuery.trim() && (
+                  <button
+                    className="doc-comments-search-clear"
+                    type="button"
+                    title="清空批注搜索"
+                    onClick={() => setCmQuery('')}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            )}
             <div className="doc-comments-tools" title="只看未解决 / 按作者筛选：仅影响侧栏显示，不改动文档里的批注">
               <label className="tb-check">
                 <input type="checkbox" checked={cmOnlyOpen} onChange={(e) => setCmOnlyOpen(e.target.checked)} />
@@ -4010,9 +4382,26 @@ function DocEditor({ tab }: Props) {
                 <option value="">全部作者</option>
                 {cmAuthors.map((a) => <option key={a} value={a}>{a}</option>)}
               </select>
+              {cmFilterCount > 0 && (
+                <button
+                  className="tb-btn doc-comments-reset"
+                  type="button"
+                  title="重置批注筛选：清空搜索、作者与只看未解决"
+                  onClick={resetCommentFilters}
+                >
+                  重置筛选 ({cmFilterCount})
+                </button>
+              )}
             </div>
             {shownComments.length === 0 && comments.length > 0 && (
-              <div className="doc-comment-empty">没有符合筛选的批注</div>
+              <div className="doc-comment-empty">
+                <span>没有符合筛选的批注</span>
+                {cmFilterCount > 0 && (
+                  <button className="tb-btn" type="button" onClick={resetCommentFilters}>
+                    重置筛选 ({cmFilterCount})
+                  </button>
+                )}
+              </div>
             )}
             {draft && (
               <div className="doc-comment-card doc-comment-draft">
@@ -4036,15 +4425,9 @@ function DocEditor({ tab }: Props) {
             {comments.length === 0 && !draft && (
               <div className="doc-comment-empty">选中正文文字后点「新建批注」</div>
             )}
-            {[...shownComments]
-              .sort(
-                (a, b) =>
-                  (findCommentAnchor(editor, a.id)?.pos ?? Number.MAX_SAFE_INTEGER) -
-                  (findCommentAnchor(editor, b.id)?.pos ?? Number.MAX_SAFE_INTEGER),
-              )
-              .map((c) => {
-                const anchor = findCommentAnchor(editor, c.id)
-                return (
+            {shownCommentsSorted.map((c) => {
+              const anchor = commentAnchors.get(c.id) ?? null
+              return (
                   <div key={c.id} className={`doc-comment-card${c.resolved ? ' doc-comment-done' : ''}`}>
                     <div className="doc-comment-meta">
                       {c.author || '我'}
@@ -4087,6 +4470,50 @@ function DocEditor({ tab }: Props) {
           ),
         ])}
       </div>
+      {statsOpen && fullStats && (
+        <div className="doc-stats-mask" onClick={() => setStatsOpen(false)}>
+          <div
+            className="doc-stats-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="字数统计"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="doc-stats-head">
+              <span>字数统计</span>
+              <button className="tb-btn" title="关闭 (Esc)" onClick={() => setStatsOpen(false)}>
+                ✕
+              </button>
+            </div>
+            <div className="doc-stats-scope">全文</div>
+            <div className="doc-stats-grid">
+              {statCells(fullStats).map(([k, v]) => (
+                <div key={k} className="doc-stats-cell">
+                  <span>{k}</span>
+                  <b>{v}</b>
+                </div>
+              ))}
+            </div>
+            {selStats && (
+              <>
+                <div className="doc-stats-scope">选中</div>
+                <div className="doc-stats-grid">
+                  {statCells(selStats).map(([k, v]) => (
+                    <div key={k} className="doc-stats-cell">
+                      <span>{k}</span>
+                      <b>{v}</b>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+            <div className="doc-stats-note">
+              字数按空白分隔统计（与状态栏同一口径）：中文连续文本按一段计；字符数按可见文字计，不额外加块间分隔符。
+              Ctrl+Shift+G 可再次打开。
+            </div>
+          </div>
+        </div>
+      )}
       {ctxMenu && (
         <div
           className="doc-ctx-menu"

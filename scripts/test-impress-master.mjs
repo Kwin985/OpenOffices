@@ -82,7 +82,9 @@ const theme = themeOf(base.theme)
   check('ppt.ts 导出 withMaster / stageColors',
     /export function withMaster/.test(lib) && /export function stageColors/.test(lib))
   check('UI 的 patchMaster 走 withMaster 并换引用',
-    /const patchMaster = \(p: Partial<MasterStyle>\) =>[\s\S]{0,140}d\.master = withMaster\(d, p\)\.master/.test(ui))
+    // v0.261：签名多了一枚可选的合并键（撤销/重做的连续拖动合并）；v0.273 改走
+    // commitDeck 的窄更新（不再克隆全部 slides），核心判据仍是「唯一出口 + withMaster 换引用」
+    /const patchMaster = \(p: Partial<MasterStyle>(?:, coalesceKey\?: string)?\) =>[\s\S]{0,160}commitDeck\(\(d\) => withMaster\(d, p\), coalesceKey\)/.test(ui))
   check('UI 有开关 state 与面板', /const \[showMaster, setShowMaster\]/.test(ui) && /母版背景 \/ 配色/.test(ui))
   check('UI 三个颜色输入复用 ppt-shape-color',
     (ui.match(/type="color"[\s\S]{0,120}className="ppt-shape-color"/g) ?? []).length >= 3)

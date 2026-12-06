@@ -70,7 +70,7 @@ const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8')
   check('组件：从 pdf-geo 引入 clampPdfPage / pageNav',
     /clampPdfPage,/.test(ui) && /pageNav,/.test(ui))
   check('组件：gotoPage 内部统一钳制',
-    /const gotoPage = \(n: number\) => \{[\s\S]{0,140}pageEl\(clampPdfPage\(n, doc\?\.numPages \?\? 1\)\)/.test(ui))
+    /const gotoPage = useCallback\(\(n: number\) => \{[\s\S]{0,220}clampPdfPage\(n, docRef\.current\?\.numPages \?\? 1\)/.test(ui))
   check('组件：pageNav 驱动四枚按钮的目标页',
     ['nav.first', 'nav.prev', 'nav.next', 'nav.last'].every((x) => ui.includes(`gotoPage(${x})`)))
   check('组件：上一页/下一页的 disabled 走 nav 的可用状态',

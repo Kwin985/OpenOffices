@@ -47,7 +47,9 @@ check('时长清空给 undefined', ui.includes("v < 50 ? undefined : Math.min(60
 check('动画关闭清时长', ui.includes('animDur: v ? sh.animDur : undefined'))
 check('时长只在有动画时出现', ui.indexOf('sh.anim && (') > 0)
 check('图表标题控件', ui.includes('placeholder="图表标题"') && ui.includes("value={sh.chart!.title ?? ''}"))
-check('标题走 patchShape', ui.includes("patchShape(sh.id, { chart: { ...sh.chart!, title: e.target.value || undefined } })"))
+// v0.261：patchShape 多了一枚可选的合并键（撤销/重做把连续输入合成一步），
+// 判据仍是「标题写回走 patchShape 那一条路」而不是按钮/局部 state
+check('标题走 patchShape', /patchShape\(sh\.id, \{ chart: \{ \.\.\.sh\.chart!, title: e\.target\.value \|\| undefined \} \}(?:, '[^']+')?\)/.test(ui))
 check('标题说明导出边界', ui.includes('导出 pptx 为图片，标题不进原生图表对象'))
 
 for (const n of ok) console.log(`  ✓ ${n}`)
