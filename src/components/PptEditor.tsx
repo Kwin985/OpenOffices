@@ -5,6 +5,8 @@ import { emit, listen } from '@tauri-apps/api/event'
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type { Tab } from '../store'
 import { useApp } from '../store'
+import './PptEditor.css'
+import './PrintOverlay.css'
 import { readBytes, readText, writeBytes, writeText, pickSaveFile, baseName } from '../lib/fs'
 import {
   emptyDeck,

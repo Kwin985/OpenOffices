@@ -4,6 +4,7 @@ import { message, open } from '@tauri-apps/plugin-dialog'
 import { invoke } from '@tauri-apps/api/core'
 import type { Tab } from '../store'
 import { useApp } from '../store'
+import './DocEditor.css'
 
 import { baseName, pickDirectory, pickSaveFile, pickSubDocs, readBytes, readText, writeBytes, writeText } from '../lib/fs'
 import {

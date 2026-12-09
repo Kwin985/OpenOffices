@@ -1,0 +1,90 @@
+/* v0.106 命名样式表面板：一行一样式，行内直接改定义——渲染层与导出都吃这份定义 */
+.doc-style-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.doc-style-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* 表样式条件层（v0.116）：条件面板挂在所属那一样式行的下面，Row 内每一行是一块 w:tblStylePr */
+.doc-tblcond-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 6px 12px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--border);
+  background: var(--code-bg);
+  font-size: 12px;
+}
+
+.doc-tblcond-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.doc-tblcond-name {
+  min-width: 46px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.doc-style-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.4fr) 64px 32px 32px 34px 76px 64px 64px 56px 56px 32px;
+  gap: 6px;
+  align-items: center;
+}
+
+.doc-style-row .doc-style-name {
+  width: 100%;
+  min-width: 0;
+}
+
+.doc-style-num {
+  width: 100%;
+}
+
+.doc-style-color {
+  width: 30px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+
+.doc-style-chk {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.doc-style-tag {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 4px;
+  margin-left: 6px;
+}
+
+.doc-style-del {
+  color: #b91c1c;
+}
+

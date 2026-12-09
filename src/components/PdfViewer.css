@@ -1,0 +1,1546 @@
+/* PDF 查看器（pdf.js）专用：v0.335 起从 index.css 拆出，随 PdfViewer 动态加载。 */
+.pdf-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.pdf-pageinfo {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.pdf-page-input {
+  width: 72px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.pdf-zoom {
+  font-size: 13px;
+  color: var(--text);
+  min-width: 42px;
+  text-align: center;
+}
+
+.pdf-scroll {
+  flex: 1;
+  overflow: auto;
+  background: var(--bg);
+  padding: 28px 0 60px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.pdf-page {
+  position: relative;
+  flex-shrink: 0;
+}
+
+/* v0.324 虚拟化：视口外占位 div，只保持高度不建 canvas/textlayer */
+.pdf-page-ph {
+  flex-shrink: 0;
+  background: transparent;
+}
+.pdf-page-ph .pdf-canvas,
+.pdf-page-ph .pdf-textlayer {
+  display: none;
+}
+
+.pdf-canvas {
+  display: block;
+  background: #fff;
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 12px rgba(31, 41, 55, 0.12);
+}
+
+/* v0.309：/Link 注解的透明热区。悬停才显形，标注/改字模式让位给绘制与命中判定 */
+.pdf-link {
+  position: absolute;
+  z-index: 3;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+}
+
+.pdf-link:hover {
+  background: rgba(44, 102, 212, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(44, 102, 212, 0.55);
+}
+
+/* v0.326：属性页清单悬停/聚焦时，页面热区与清单行同步显形 */
+.pdf-link.hot {
+  background: rgba(44, 102, 212, 0.16);
+  box-shadow: inset 0 0 0 2px rgba(44, 102, 212, 0.72);
+}
+
+.pdf-page.anno-mode .pdf-link,
+.pdf-page.textedit-mode .pdf-link {
+  pointer-events: none;
+}
+
+/* pdf.js 文字层：透明字形叠在 canvas 上供选择复制；字号由 TextLayer 内联给出 */
+.pdf-textlayer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  line-height: calc(var(--scale-factor) * 1);
+  text-orientation: mixed;
+}
+
+.pdf-textlayer span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  color: transparent;
+  font-family: "Helvetica Neue", "Segoe UI", Arial, sans-serif;
+  transform-origin: 0% 0%;
+  white-space: pre;
+  cursor: text;
+}
+
+.pdf-textlayer ::selection {
+  background: rgba(59, 130, 246, 0.35);
+}
+
+/* 搜索命中：CSS Custom Highlight API 上色，不动文字层布局 */
+::highlight(pdf-find) {
+  background-color: rgba(250, 204, 21, 0.45);
+}
+
+::highlight(pdf-find-active) {
+  background-color: rgba(249, 115, 22, 0.8);
+}
+
+.pdf-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+}
+
+.pdf-search-input {
+  width: 160px;
+}
+
+.pdf-search-count {
+  min-width: 48px;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+/* v0.176 查找替换：与搜索条同一行，窄窗时整组换行而不是挤掉命中计数 */
+.pdf-search {
+  flex-wrap: wrap;
+}
+
+.pdf-replace {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border);
+}
+
+.pdf-replace-input {
+  width: 128px;
+}
+
+/* v0.27 侧栏：缩略图 + 大纲，与主滚动区并排 */
+.pdf-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.pdf-sidebar {
+  width: 180px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  min-height: 0;
+}
+
+.pdf-side-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.side-tab {
+  flex: 1;
+  padding: 6px 0;
+  font-size: 12px;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+
+.side-tab.on {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+/* v0.308：PDF 文档属性（180px 侧栏里竖排字段，只读项跟在编辑项后面） */
+.pdf-info {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  font-size: 12px;
+}
+
+.pdf-info-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-weight: 600;
+}
+
+.pdf-info-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+}
+
+.pdf-info-row > span {
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.pdf-info-row .tb-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.pdf-info-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px;
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.pdf-info-meta > div {
+  display: flex;
+  gap: 6px;
+  line-height: 1.45;
+}
+
+.pdf-info-meta span {
+  flex: 0 0 40px;
+  color: var(--text-2);
+}
+
+.pdf-info-meta b {
+  flex: 1;
+  min-width: 0;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.pdf-info-a11y {
+  margin: 10px 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.pdf-info-a11y-head {
+  margin-bottom: 5px;
+  font-weight: 600;
+}
+
+.pdf-info-a11y .ok {
+  color: #2e8b57;
+}
+
+.pdf-info-a11y .warn {
+  color: #b26a00;
+}
+
+.pdf-info-a11y p {
+  margin: 6px 0 0;
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.pdf-info-std {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.pdf-info-std-head {
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.pdf-info-std .ok {
+  color: #2e8b57;
+}
+
+.pdf-info-std p {
+  margin-top: 4px;
+}
+
+/* v0.323：当前页字体清单。180px 侧栏里只保留字体名、标记与一行统计 */
+.pdf-info-fonts {
+  margin: 10px 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.pdf-info-fonts-head {
+  margin-bottom: 5px;
+  font-weight: 600;
+}
+
+.pdf-font-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pdf-font-row {
+  min-width: 0;
+}
+
+.pdf-font-line {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pdf-font-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-font-badge {
+  flex: 0 0 auto;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-2);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.pdf-font-meta {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-font-hint {
+  margin: 6px 0 0;
+  color: var(--text-2);
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+/* v0.324：属性页里的当前页链接清单；内部目标复用 PageLabels */
+.pdf-info-links {
+  margin: 10px 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.pdf-info-links-head {
+  margin-bottom: 5px;
+  font-weight: 600;
+}
+
+.pdf-info-link-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pdf-info-link {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 4px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pdf-info-link:hover {
+  background: var(--bg);
+}
+
+.pdf-info-link.hot,
+.pdf-info-link:focus-visible {
+  background: var(--bg);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.pdf-link-kind {
+  flex: 0 0 auto;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-2);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.pdf-link-kind.ext {
+  color: var(--accent);
+}
+
+.pdf-link-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-info-link-hint {
+  margin: 6px 0 0;
+  color: var(--text-2);
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+/* v0.310：属性页里的当前页结构树。只读基线，行高/缩进按 180px 侧栏收紧 */
+.pdf-struct {
+  margin: 10px 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.pdf-struct-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-weight: 600;
+}
+
+.pdf-struct-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.pdf-struct-head-acts .link-btn {
+  font-size: 11px;
+}
+
+.pdf-struct-sum {
+  margin-top: 4px;
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.pdf-struct-tree {
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.pdf-struct-row {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  min-height: 18px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.pdf-struct-fold,
+.pdf-struct-fold-spacer {
+  flex: 0 0 14px;
+  width: 14px;
+}
+
+.pdf-struct-fold {
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.pdf-struct-role {
+  flex: 0 1 auto;
+  max-width: 74px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.pdf-struct-lang {
+  flex: 0 0 auto;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-2);
+  font-size: 9px;
+}
+
+.pdf-struct-alt {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.pdf-struct-alt-missing {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, var(--ppt) 45%, var(--border));
+  border-radius: 3px;
+  color: var(--ppt);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.pdf-struct-table-missing {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, var(--ppt) 45%, var(--border));
+  border-radius: 3px;
+  color: var(--ppt);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.pdf-struct-list-missing {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, var(--ppt) 45%, var(--border));
+  border-radius: 3px;
+  color: var(--ppt);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.pdf-struct-heading-jump {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, var(--ppt) 45%, var(--border));
+  border-radius: 3px;
+  color: var(--ppt);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.pdf-struct-counts {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.pdf-struct-empty,
+.pdf-struct-more {
+  margin-top: 5px;
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.pdf-struct-hint {
+  margin: 6px 0 0;
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+/* v0.311：无结构树页的版面块回退。只读文字项近似分块，不是结构树/OCR */
+.pdf-layout-list {
+  max-height: 220px;
+  overflow: auto;
+  margin-top: 5px;
+  border-top: 1px solid var(--border);
+}
+
+.pdf-layout-block {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.pdf-layout-index {
+  flex: 0 0 16px;
+  color: var(--text-2);
+  text-align: right;
+}
+
+.pdf-layout-kind {
+  flex: 0 0 auto;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-2);
+  font-size: 9px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.pdf-layout-kind-heading {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+.pdf-layout-kind-list {
+  color: #1a7a4d;
+  border-color: color-mix(in srgb, var(--sheet) 35%, var(--border));
+  background: color-mix(in srgb, var(--sheet) 10%, transparent);
+}
+
+.pdf-layout-kind-table {
+  color: #9a5b00;
+  border-color: color-mix(in srgb, var(--ppt) 35%, var(--border));
+  background: color-mix(in srgb, var(--ppt) 9%, transparent);
+}
+
+.pdf-layout-kind-paragraph {
+  background: color-mix(in srgb, var(--text-2) 5%, transparent);
+}
+
+.pdf-layout-counts {
+  margin-top: 4px;
+  color: var(--text-2);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.pdf-layout-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.pdf-layout-meta {
+  flex: 0 0 auto;
+  color: var(--text-2);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.pdf-info-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.pdf-info-actions .tb-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+}
+
+.pdf-info-hint {
+  margin-top: 8px;
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.pdf-thumbs {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0 24px;
+}
+
+.pdf-thumb {
+  position: relative;
+  width: fit-content;
+  flex-shrink: 0;
+  background: #fff;
+  border: 2px solid var(--border);
+  border-radius: 2px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.pdf-thumb.active {
+  border-color: var(--accent);
+}
+
+.pdf-thumb[draggable='true'] {
+  cursor: grab;
+}
+
+.pdf-thumb[draggable='true']:active {
+  cursor: grabbing;
+}
+
+/* 拖放落点：虚线框不能被 .pdf-thumb 的 overflow:hidden 裁掉，outline 画在盒子外 */
+.pdf-thumb.pdf-thumb-drop {
+  border-color: var(--accent);
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+}
+
+.pdf-thumb canvas {
+  display: block;
+}
+
+.pdf-thumb-no {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  font-size: 10px;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.85);
+  padding: 0 4px;
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.pdf-outline {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 0;
+}
+
+.pdf-outline-row {
+  display: flex;
+  align-items: center;
+}
+
+.pdf-outline-row .pdf-outline-item {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  padding-left: 0;
+}
+
+.pdf-outline-fold,
+.pdf-outline-fold-spacer {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 22px;
+}
+
+.pdf-outline-fold {
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.pdf-outline-fold:hover {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.pdf-outline-fold-spacer {
+  display: block;
+}
+
+.pdf-outline-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pdf-outline-search {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  font-size: 12px;
+}
+
+.pdf-outline-search-clear {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.pdf-outline-search-clear:hover {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.pdf-outline-fold-all {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pdf-outline-fold-all:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pdf-outline-count {
+  padding: 4px 10px;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.pdf-outline-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  padding: 4px 8px;
+  font-size: 12px;
+  border: none;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.pdf-outline-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-outline-target {
+  flex: 0 0 auto;
+  max-width: 92px;
+  overflow: hidden;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-2);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-outline-item:hover:not(:disabled) {
+  background: var(--bg);
+}
+
+.pdf-outline-item.active {
+  color: var(--accent);
+}
+
+.pdf-outline-item:disabled {
+  color: var(--text-2);
+  cursor: default;
+  opacity: 0.7;
+}
+
+.pdf-outline-empty {
+  padding: 16px 12px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* v0.28 PDF 标注：高亮覆盖层 / 便签 / 选区弹层 / 标注列表 */
+.pdf-anno-hl {
+  position: absolute;
+  z-index: 1;
+  opacity: 0.38;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+
+/* v0.29 标注编辑工具态：文字层让位，高亮可直接点选/拖移 */
+.pdf-page.anno-mode .pdf-textlayer {
+  pointer-events: none;
+}
+
+/* v0.129 原地改字：文字层让位给命中判定；草稿/待写框各自一套视觉，
+   草稿是"正在改这一格"，待写是"已经排上队、保存后才烧进去" */
+.pdf-page.textedit-mode .pdf-textlayer {
+  pointer-events: none;
+}
+
+.pdf-page.textedit-mode {
+  cursor: text;
+}
+
+.pdf-te-draft {
+  position: absolute;
+  z-index: 2;
+  border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  pointer-events: none;
+}
+
+.pdf-te-pending {
+  position: absolute;
+  z-index: 1;
+  border: 1px dashed #d97706;
+  background: rgba(217, 119, 6, 0.1);
+  pointer-events: none;
+}
+
+.pdf-te-pop {
+  position: absolute;
+  z-index: 30;
+  min-width: 260px;
+  padding: 8px 10px;
+  background: var(--panel, #fff);
+  border: 1px solid var(--border, #d0d0d0);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pdf-te-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pdf-te-from {
+  font-size: 12px;
+  color: var(--text-2, #666);
+  word-break: break-all;
+}
+
+.pdf-te-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  font-size: 13px;
+  border: 1px solid var(--border, #d0d0d0);
+  border-radius: 4px;
+  background: var(--panel, #fff);
+  color: inherit;
+}
+
+.pdf-te-err {
+  font-size: 12px;
+  color: #dc2626;
+}
+
+.pdf-te-btns button {
+  padding: 3px 10px;
+  font-size: 12px;
+  border: 1px solid var(--border, #d0d0d0);
+  border-radius: 4px;
+  background: var(--panel, #fff);
+  color: inherit;
+  cursor: pointer;
+}
+
+.pdf-te-btns button:first-child {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.pdf-te-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-2, #888);
+}
+
+.pdf-tools-note {
+  font-size: 12px;
+  color: var(--text-2, #666);
+  align-self: center;
+  padding-left: 4px;
+}
+
+.pdf-page.anno-mode .pdf-anno-hl {
+  pointer-events: auto;
+  cursor: move;
+}
+
+.pdf-anno-hl.sel {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  opacity: 0.55;
+}
+
+.pdf-anno-note.sel {
+  outline: 2px solid var(--accent);
+  border-radius: 3px;
+}
+
+/* v0.32 形状标注：SVG 覆盖层（矩形/椭圆/直线/手绘）。
+   根 svg 恒 none（空白区落到页面），可命中性由 [data-anno] 分组按模式开关：
+   标注工具态开、绘制态关（让 pointerdown 落到页面起笔）、文字态关。 */
+.pdf-anno-svg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.pdf-anno-svg [data-anno] {
+  pointer-events: none;
+}
+
+.pdf-page.anno-mode .pdf-anno-svg:not(.drawing) [data-anno] {
+  pointer-events: auto;
+  cursor: move;
+}
+
+.pdf-anno-selbox {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+
+/* v0.99 图章：图片烙在页面上，标注态可拖可删 */
+.pdf-anno-stamp {
+  position: absolute;
+  z-index: 3;
+  object-fit: fill;
+  pointer-events: auto;
+  cursor: move;
+  outline: 1px dashed transparent;
+}
+
+.pdf-anno-stamp.sel {
+  outline-color: var(--accent);
+}
+
+/* v0.99 表单控件（AcroForm widget 的屏幕替身）：贴着字段块摆放，
+   平时半透明、悬停/聚焦实起来；只读的完全隐身（只留底下的页面外观） */
+.pdf-form {
+  position: absolute;
+  z-index: 3;
+  margin: 0;
+  padding: 0 2px;
+  font: 12px/1.3 'Segoe UI', sans-serif;
+  color: #111;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid rgba(59, 130, 246, 0.55);
+  border-radius: 2px;
+  opacity: 0.72;
+}
+
+.pdf-form:focus,
+.pdf-form:hover {
+  opacity: 1;
+  border-color: var(--accent);
+}
+
+.pdf-form.ro {
+  pointer-events: none;
+  opacity: 0;
+}
+
+.pdf-form-ta {
+  resize: none;
+}
+
+.pdf-form-chk {
+  padding: 0;
+  margin: 0;
+  opacity: 0.85;
+}
+
+.pdf-form-sig {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--text-3, #9ca3af);
+  background: rgba(255, 255, 255, 0.4);
+  border: 1px dashed rgba(107, 114, 128, 0.5);
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+/* v0.99 打印覆盖层：每页一个页盒（pt 定尺寸、页间强制分页），位图铺满页盒 */
+.pdf-print-overlay {
+  background: #fff;
+}
+
+.pdf-print-page {
+  overflow: hidden;
+  page-break-after: always;
+  break-after: page;
+}
+
+.pdf-print-page:last-child {
+  page-break-after: auto;
+  break-after: auto;
+}
+
+.pdf-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.pdf-tool {
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 4px 9px;
+  border-radius: 4px;
+  color: var(--text-2);
+}
+
+.pdf-tool.on {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(31, 41, 55, 0.18);
+}
+
+.pdf-textlayer {
+  z-index: 2;
+}
+
+.pdf-anno-note {
+  position: absolute;
+  z-index: 3;
+  width: 20px;
+  height: 20px;
+  font-size: 15px;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+  filter: saturate(1.2);
+}
+
+/* 文本框（v0.128）：屏上这一段是用系统字画出来的"预览"，
+   真落盘是 /FreeText 注解，字形由打开文件的阅读器按 /DA 自己配——
+   两边字体可能不一样，所以这里不追求像素级一致，只保证位置与大小对得上 */
+.pdf-anno-textbox {
+  position: absolute;
+  z-index: 3;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: text;
+  pointer-events: auto;
+}
+
+.pdf-anno-textbox.sel {
+  outline: 1px dashed var(--accent);
+  outline-offset: 1px;
+}
+
+/* v0.29 Acrobat 风便签弹卡：淡黄便签纸 */
+.pdf-note-pop {
+  position: absolute;
+  left: 22px;
+  top: -6px;
+  width: 190px;
+  background: #fef9c3;
+  border: 1px solid #fde047;
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(113, 63, 18, 0.25);
+  padding: 6px;
+  cursor: default;
+}
+
+.pdf-note-ta {
+  width: 100%;
+  height: 56px;
+  resize: vertical;
+  font-size: 12px;
+  border: 1px solid #fde68a;
+  border-radius: 4px;
+  padding: 4px 6px;
+  background: transparent;
+  color: #713f12;
+}
+
+.pdf-note-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+/* v0.29 Acrobat 风深色胶囊弹层（选区菜单 / 选中编辑条共用） */
+.pdf-anno-pop {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  background: rgba(31, 41, 55, 0.94);
+  border: none;
+  border-radius: 999px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.pdf-anno-edit {
+  position: absolute;
+  z-index: 6;
+  transform: translateX(-50%);
+}
+
+.pdf-anno-pop .tb-btn {
+  background: none;
+  border: none;
+  color: #e5e7eb;
+  font-size: 14px;
+  padding: 2px 4px;
+}
+
+.pdf-anno-pop .tb-btn:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.pdf-anno-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  cursor: pointer;
+  padding: 0;
+}
+
+.pdf-anno-swatch:hover {
+  transform: scale(1.15);
+}
+
+.pdf-anno-swatch.on {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.pdf-note-input {
+  width: 170px;
+  background: rgba(255, 255, 255, 0.12);
+  border: none;
+  color: #fff;
+}
+
+.pdf-note-input::placeholder {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+/* 页面管理面板：页码表达式 + 勾选列表 + 操作条 */
+.pdf-pages {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pdf-pages-spec {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pdf-spec-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pdf-pages-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.pdf-page-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.pdf-page-row:hover {
+  background: var(--bg);
+}
+
+.pdf-page-row.sel {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.pdf-page-row.active .pdf-page-jump {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pdf-page-jump {
+  border: none;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0;
+  text-align: left;
+}
+
+.pdf-page-label {
+  flex: 0 0 auto;
+  max-width: 72px;
+  overflow: hidden;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-2);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pdf-page-dim {
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.pdf-pages-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.pdf-pages-hint {
+  padding: 6px 8px 10px;
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.pdf-annos {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.pdf-annos-tools {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pdf-annos-tools .tb-select {
+  flex: 0 0 auto;
+  max-width: 112px;
+  height: 24px;
+  padding: 0 2px;
+  font-size: 12px;
+}
+
+.pdf-anno-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+}
+
+.pdf-anno-item.sel {
+  background: rgba(59, 130, 246, 0.14);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.pdf-anno-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.pdf-anno-jump {
+  flex: 1;
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+  min-width: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text);
+  text-align: left;
+}
+
+.pdf-anno-jump:hover .pdf-anno-sum {
+  text-decoration: underline;
+}
+
+.pdf-anno-page {
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+
+.pdf-anno-sum {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pdf-anno-del {
+  border: none;
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.pdf-anno-del:hover {
+  color: #dc2626;
+}
+
+/* ---------- v0.65 加密 PDF 的密码面板 ---------- */
+.pdf-pwd-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.42);
+}
+
+.pdf-pwd-card {
+  width: min(420px, calc(100vw - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  color: var(--text);
+}
+
+.pdf-pwd-title {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-pwd-ask {
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.pdf-pwd-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.pdf-pwd-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pdf-pwd-note {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}

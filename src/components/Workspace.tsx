@@ -4,6 +4,7 @@ import { requestCloseTab, reopenClosedTab } from '../lib/open'
 import { saveTab } from '../lib/registry'
 import { loadEditor, peekEditor, type EditorComp } from '../lib/editors'
 import { nextTabId, tabsToCloseRight } from '../lib/tab-cycle'
+import './Workspace.css'
 
 // 编辑器不经 React.lazy + Suspense：自己持有已解析的组件（见 lib/editors）。
 // React 对 Suspense 边界有一条「兜底至少可见 ~300ms」的节流，同一次构建的 A/B 实测：

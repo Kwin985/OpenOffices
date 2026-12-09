@@ -4,6 +4,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { Deck } from '../lib/ppt'
 import { revealAt, revealSteps } from '../lib/ppt'
 import StaticSlide from './StaticSlide'
+import './Presenter.css'
+import './PptEditor.css'
 
 interface Snap {
   deck: Deck

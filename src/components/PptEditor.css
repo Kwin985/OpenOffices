@@ -1,0 +1,1010 @@
+/* Impress 编辑/放映样式：随 PptEditor 与 Presenter 动态加载 */
+.ppt-loading {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+}
+
+.ppt-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.ppt-sidebar {
+  width: 168px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  padding: 10px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* v0.303：缩略图标题筛选条。吸顶并通栏，滚动缩略图时输入框仍够得着 */
+.ppt-thumb-filter {
+  position: sticky;
+  top: -10px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: -10px -10px 0;
+  padding: 8px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.ppt-thumb-filter .tb-input {
+  width: 100%;
+  height: 24px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.ppt-thumb-filter-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.ppt-thumb-filter-clear {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.ppt-thumb-filter-clear:hover {
+  color: var(--accent);
+}
+
+.ppt-thumb-hidden {
+  display: none;
+}
+
+.ppt-thumb-empty {
+  padding: 6px 2px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.ppt-thumb {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  cursor: pointer;
+}
+
+/* v0.284：缩略图拖动排序；落点用虚线框，和当前页的实线框区分 */
+.ppt-thumb[draggable='true'] {
+  cursor: grab;
+}
+
+.ppt-thumb[draggable='true']:active {
+  cursor: grabbing;
+}
+
+.ppt-thumb-no {
+  width: 16px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 68px;
+  flex-shrink: 0;
+}
+
+.ppt-thumb-mini {
+  flex: 1;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  position: relative;
+}
+
+.ppt-thumb-active .ppt-thumb-mini {
+  outline: 2px solid var(--ppt);
+}
+
+/* 落点虚线框放在当前页实线框之后：目标恰好是当前页时也要看得见拖放落点 */
+.ppt-thumb-drop .ppt-thumb-mini {
+  outline: 2px dashed var(--ppt);
+  outline-offset: 2px;
+}
+
+.ppt-stage-wrap {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 26px;
+}
+
+/* v0.178：舞台缩放控件与 Writer 的 .doc-zoom 同一套档位，用 Impress 自己的按钮皮肤 */
+.ppt-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ppt-zoom .tool-select {
+  width: 72px;
+}
+
+/* 屏幕缩放不上纸/不进导出：Impress 的 PDF 走离屏 .ppt-print-page（本就不读 zoom），
+   这条是给直接 window.print() 的兜底——内联 zoom 优先级高，必须 !important 压回去 */
+@media print {
+  .ppt-stage {
+    zoom: 1 !important;
+  }
+}
+
+.ppt-stage {
+  width: min(100%, 900px);
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 20px rgba(31, 41, 55, 0.12);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 4.5% 5.5%;
+  box-sizing: border-box;
+}
+
+/* v0.186：母版占位框（标题 / 正文）。百分比定位由 lib/master-rect.ts 给出；
+   随 .ppt-stage 的内联 zoom 一起缩放，打印/导出走离屏 DOM，不吃这层样式 */
+.ppt-master-rect {
+  position: absolute;
+  border: 1px dashed var(--accent, #3b82f6);
+  background: rgba(59, 130, 246, 0.07);
+  box-sizing: border-box;
+  cursor: move;
+  touch-action: none;
+}
+.ppt-master-rect-tag {
+  position: absolute;
+  left: -1px;
+  top: -19px;
+  padding: 0 5px;
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--accent, #3b82f6);
+  pointer-events: none;
+}
+.ppt-master-rect-handle {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--accent, #3b82f6);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.ppt-stage textarea {
+  font: inherit;
+  border: none;
+  background: transparent;
+  resize: none;
+  outline: none;
+  width: 100%;
+  color: inherit;
+}
+
+.ppt-edit-title-wrap {
+  margin: auto;
+  text-align: center;
+  width: 82%;
+}
+
+.ppt-edit-title {
+  font-size: 34px;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.3;
+}
+
+.ppt-edit-sub {
+  font-size: 16px;
+  text-align: center;
+  margin-top: 14px;
+  line-height: 1.5;
+}
+
+.ppt-edit-head {
+  font-size: 24px;
+  font-weight: 700;
+  border-bottom: 2px solid currentColor;
+  padding-bottom: 6px;
+  margin-bottom: 12px;
+  line-height: 1.25;
+}
+
+.ppt-edit-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 16px;
+}
+
+.ppt-edit-img-col {
+  flex: 1.3;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ppt-edit-img {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.08);
+}
+
+.ppt-img-add {
+  flex: 1;
+  border: 1.5px dashed var(--border);
+  border-radius: 8px;
+  color: var(--text-2);
+  background: transparent;
+}
+
+.ppt-img-add:hover {
+  border-color: var(--ppt);
+  color: var(--ppt);
+}
+
+.ppt-img-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ppt-edit-body {
+  flex: 1;
+  font-size: 16px;
+  line-height: 1.9;
+}
+
+.ppt-edit-content .ppt-edit-body {
+  flex: 1;
+}
+
+.ppt-stage-no {
+  position: absolute;
+  right: 10px;
+  bottom: 6px;
+  font-size: 11px;
+  opacity: 0.45;
+}
+
+/* v0.107 自由形状层：编辑态叠加（放映/缩略图走 StaticSlide 里的同名渲染类） */
+.ppt-shape-text {
+  position: absolute;
+  inset: 0;
+  white-space: pre-wrap;
+  overflow: hidden;
+  pointer-events: none;
+  line-height: 1.35;
+}
+
+.ppt-shape-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+}
+
+.ppt-shape-box {
+  position: absolute;
+  cursor: move;
+  touch-action: none;
+}
+
+.ppt-shape-box.ppt-shape-sel {
+  outline: 1.5px dashed var(--ppt);
+  outline-offset: 2px;
+}
+
+.ppt-shape-handle {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  background: var(--ppt);
+  border: 2px solid var(--panel);
+  border-radius: 2px;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.ppt-shape-textedit {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  border: none;
+  background: transparent;
+  outline: none;
+  font: inherit;
+  line-height: 1.35;
+  padding: 0;
+}
+
+.ppt-shape-bar {
+  position: absolute;
+  left: 0;
+  /* v0.111 起属性条挂了动画三件（可能换行）：按底边贴住形状上方，多高都不压住形状 */
+  bottom: calc(100% + 6px);
+  display: flex;
+  flex-wrap: wrap;
+  max-width: 560px;
+  gap: 4px;
+  align-items: center;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 6px;
+  box-shadow: 0 2px 8px rgba(31, 41, 55, 0.18);
+  z-index: 5;
+  white-space: nowrap;
+}
+
+/* v0.141：属性条里的（列宽%/行高%）、（形状名/替代文本）各成一组——
+   组内挨紧、组间留缝，否则一列四个数字框看起来像四个无关的控件 */
+.ppt-bar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+}
+.ppt-bar-label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.ppt-bar-text {
+  width: 92px;
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+}
+.ppt-btn-italic {
+  font-style: italic;
+}
+.ppt-btn-underline {
+  text-decoration: underline;
+}
+
+.ppt-shape-color {
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+
+/* 表格形状（v0.127） */
+.ppt-shape-table {
+  overflow: hidden;
+}
+
+.ppt-table-grid {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  background: var(--panel);
+}
+
+.ppt-table-cell {
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  padding: 0.15em 0.3em;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+}
+
+/* 图表形状（v0.127）：PNG 还没渲好时的占位框——虚线框说的是「这里本该有一张图」 */
+.ppt-shape-chart-hollow {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  background: var(--panel);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 编辑台占位框里的淡提示；放映态的空框不带这行字，不破坏演示观感 */
+.ppt-chart-hollow-hint {
+  color: var(--text-dim);
+  font-size: 11px;
+  opacity: 0.7;
+  pointer-events: none;
+  text-align: center;
+}
+
+/* 图表数据的 CSV 编辑面板：形状条挂不下网格，做成一层小浮层 */
+.ppt-chart-data {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 40px);
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  box-shadow: 0 2px 8px rgba(31, 41, 55, 0.18);
+  z-index: 6;
+}
+
+.ppt-chart-data-label {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.ppt-chart-data-csv {
+  width: 100%;
+  height: 120px;
+  resize: vertical;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
+/* 表格形状（v0.127） */
+.ppt-shape-table {
+  overflow: hidden;
+}
+
+.ppt-table-grid {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  background: var(--panel);
+}
+
+.ppt-table-cell {
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  padding: 0.15em 0.3em;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+}
+
+/* 图表形状（v0.127）：PNG 还没渲好时的占位框——虚线框说的是「这里本该有一张图」 */
+.ppt-shape-chart-hollow {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  background: var(--panel);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 编辑台占位框里的淡提示；放映态的空框不带这行字，不破坏演示观感 */
+.ppt-chart-hollow-hint {
+  color: var(--text-dim);
+  font-size: 11px;
+  opacity: 0.7;
+  pointer-events: none;
+  text-align: center;
+}
+
+/* 图表数据的 CSV 编辑面板：形状条挂不下网格，做成一层小浮层 */
+.ppt-chart-data {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 40px);
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  box-shadow: 0 2px 8px rgba(31, 41, 55, 0.18);
+  z-index: 6;
+}
+
+.ppt-chart-data-label {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.ppt-chart-data-csv {
+  width: 100%;
+  height: 120px;
+  resize: vertical;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
+/* 静态幻灯片渲染（缩略图 / 放映共用，靠父级 font-size 缩放） */
+.ppt-slide-static {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 7% 8%;
+  overflow: hidden;
+}
+
+.ppt-slide-big {
+  position: relative;
+  width: min(92vw, 160vh);
+  aspect-ratio: 16 / 9;
+  padding: 4.5% 5.5%;
+  border-radius: 8px;
+  box-shadow: 0 10px 50px rgba(0, 0, 0, 0.5);
+}
+
+.ppt-sl-title {
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+
+.ppt-st-title-wrap {
+  margin: auto;
+  text-align: center;
+  max-width: 90%;
+}
+
+.ppt-st-title {
+  font-weight: 700;
+  line-height: 1.3;
+  font-size: 0.62em;
+}
+
+.ppt-sl-title .ppt-st-title {
+  font-size: 1em;
+}
+
+.ppt-slide-big.ppt-sl-title .ppt-st-title {
+  font-size: 1.15em;
+}
+
+.ppt-st-sub {
+  margin-top: 0.4em;
+  font-size: 0.4em;
+  opacity: 0.85;
+  white-space: pre-wrap;
+}
+
+.ppt-slide-big .ppt-st-sub {
+  font-size: 0.45em;
+}
+
+.ppt-sl-title .ppt-st-sub {
+  font-size: 0.45em;
+}
+
+.ppt-slide-big .ppt-st-title {
+  font-size: 0.72em;
+}
+
+.ppt-slide-big .ppt-st-list {
+  font-size: 0.44em;
+}
+
+.ppt-st-list {
+  margin: 0.5em 0 0;
+  padding-left: 1.1em;
+  font-size: 0.4em;
+  line-height: 1.8;
+}
+
+.ppt-st-list li {
+  list-style: disc;
+  margin-bottom: 0.2em;
+}
+
+.ppt-st-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 2%;
+}
+
+.ppt-st-img {
+  flex: 1.3;
+  min-width: 0;
+  object-fit: contain;
+  align-self: center;
+}
+
+.ppt-sl-image .ppt-st-list {
+  flex: 1;
+}
+
+/* 放映 */
+.ppt-present {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2.4vmin;
+}
+
+/* v0.266 放映器黑屏/白屏：B 或 . 黑屏，W 或 , 白屏，再按一次或点一下恢复。
+   压在舞台、备注与右下操作条之上，黑屏时不漏出页码/按钮。 */
+.ppt-present-blank {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+}
+
+.ppt-present-blank.black {
+  background: #000;
+}
+
+.ppt-present-blank.white {
+  background: #fff;
+}
+
+.ppt-present-stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 切页动画：进入放映的第 N 页时按该页 transition 播放 */
+@keyframes ppt-anim-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes ppt-anim-push {
+  from {
+    transform: translateX(55%);
+  }
+}
+
+@keyframes ppt-anim-wipe {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+}
+
+@keyframes ppt-anim-split {
+  from {
+    clip-path: inset(50% 0 50% 0);
+  }
+}
+
+.ppt-tr-fade {
+  animation: ppt-anim-fade 0.5s ease;
+}
+
+.ppt-tr-push {
+  animation: ppt-anim-push 0.5s ease;
+}
+
+.ppt-tr-wipe {
+  animation: ppt-anim-wipe 0.5s ease;
+}
+
+.ppt-tr-split {
+  animation: ppt-anim-split 0.5s ease;
+}
+
+/* 要点逐条入场（放映/演讲者视图揭示），方向类按 从下方/上方/左侧/右侧 */
+@keyframes ppt-in-item-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes ppt-in-fly-bottom {
+  from {
+    opacity: 0;
+    transform: translateY(0.8em);
+  }
+}
+
+@keyframes ppt-in-fly-top {
+  from {
+    opacity: 0;
+    transform: translateY(-0.8em);
+  }
+}
+
+@keyframes ppt-in-fly-left {
+  from {
+    opacity: 0;
+    transform: translateX(-1.4em);
+  }
+}
+
+@keyframes ppt-in-fly-right {
+  from {
+    opacity: 0;
+    transform: translateX(1.4em);
+  }
+}
+
+@keyframes ppt-in-wipe-bottom {
+  from {
+    clip-path: inset(100% 0 0 0);
+  }
+}
+
+@keyframes ppt-in-wipe-top {
+  from {
+    clip-path: inset(0 0 100% 0);
+  }
+}
+
+@keyframes ppt-in-wipe-left {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+}
+
+@keyframes ppt-in-wipe-right {
+  from {
+    clip-path: inset(0 0 0 100%);
+  }
+}
+
+@keyframes ppt-out-item-fade {
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+.ppt-item-in {
+  animation-duration: 0.45s;
+  animation-timing-function: ease;
+}
+
+.ppt-in-fade {
+  animation-name: ppt-in-item-fade;
+}
+
+.ppt-in-fly-bottom {
+  animation-name: ppt-in-fly-bottom;
+}
+
+.ppt-in-fly-top {
+  animation-name: ppt-in-fly-top;
+}
+
+.ppt-in-fly-left {
+  animation-name: ppt-in-fly-left;
+}
+
+.ppt-in-fly-right {
+  animation-name: ppt-in-fly-right;
+}
+
+.ppt-in-wipe-bottom {
+  animation-name: ppt-in-wipe-bottom;
+}
+
+.ppt-in-wipe-top {
+  animation-name: ppt-in-wipe-top;
+}
+
+.ppt-in-wipe-left {
+  animation-name: ppt-in-wipe-left;
+}
+
+.ppt-in-wipe-right {
+  animation-name: ppt-in-wipe-right;
+}
+
+/* 逐条出场：退去的条目播一次淡出并保持隐藏 */
+.ppt-item-out {
+  animation-duration: 0.4s;
+  animation-timing-function: ease;
+  animation-fill-mode: forwards;
+}
+
+.ppt-out-fade {
+  animation-name: ppt-out-item-fade;
+}
+
+/* 逐条还没轮到的那一项（v0.111 形状、v0.115 正文条目同用一枚）：
+   不 display:none 而是留着位置—— PPT 未揭示的内容占位不动，条目不会随揭示往上跳 */
+/* v0.115 播放顺序面板：一行排下本页的揭示序，↑↓ 就在原处调这一次序 */
+.ppt-seq-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  font-size: 12px;
+}
+
+.ppt-seq-label {
+  color: var(--fg-muted, #6b7280);
+  margin-right: 2px;
+}
+
+.ppt-seq-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+}
+
+.ppt-seq-no {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent, #2c66d4);
+  color: #fff;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ppt-seq-name {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ppt-seq-hint {
+  color: var(--fg-muted, #6b7280);
+  margin-left: 4px;
+}
+
+.ppt-anim-hide {
+  visibility: hidden;
+}
+
+.ppt-present-bar {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #cfd4dd;
+  font-size: 13px;
+}
+
+/* 演讲者备注：编辑面板底部条 + 放映浮层 */
+.ppt-notes-wrap {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 12px 8px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+
+.ppt-notes-label {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 22px;
+  flex-shrink: 0;
+}
+
+.ppt-notes {
+  flex: 1;
+  min-height: 34px;
+  max-height: 110px;
+  resize: vertical;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--sheet-input, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 8px;
+  box-sizing: border-box;
+}
+
+.ppt-present-notes {
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  bottom: 48px;
+  background: rgba(10, 12, 16, 0.82);
+  color: #e8ecf5;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  max-height: 32%;
+  overflow: auto;
+}
+
+/* 字色 / 高亮控件 */
+
+/* v0.290 Impress 缩略图右键：头行显示目标页，其余沿用 doc-ctx-menu */
+.ppt-thumb-ctx {
+  min-width: 188px;
+}
+
+.ppt-thumb-ctx-head {
+  padding: 3px 10px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+:root[data-theme='dark'] .ppt-edit-img,
+:root[data-theme='dark'] .ppt-img-add {
+  background: rgba(255, 255, 255, 0.05);
+}
+

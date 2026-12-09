@@ -1,0 +1,1276 @@
+/* 工作区外壳：随 Workspace 动态加载；首页不解析标签/编辑器容器样式 */
+/* ---------- 工作区 ---------- */
+.workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tabbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 0;
+  background: var(--bg);
+  flex-shrink: 0;
+  overflow-x: auto;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 8px 8px 0 0;
+  border: 1px solid transparent;
+  border-bottom: none;
+  background: transparent;
+  cursor: pointer;
+  max-width: 220px;
+  user-select: none;
+}
+
+.tab:hover {
+  background: #e9edf3;
+}
+
+.tab-active {
+  background: var(--panel);
+  border-color: var(--border);
+}
+
+.tab-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.tab-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-dirty {
+  color: var(--accent);
+  font-size: 10px;
+}
+
+.tab-close {
+  color: var(--text-2);
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 2px;
+  border-radius: 4px;
+}
+
+.tab-close:hover {
+  background: #fde8e8;
+  color: #d33;
+}
+
+.tab-new-wrap {
+  position: relative;
+}
+
+.tab-new {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px dashed var(--border);
+  color: var(--text-2);
+  font-size: 15px;
+}
+
+.tab-new:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.tab-menu {
+  position: absolute;
+  top: 30px;
+  left: 0;
+  z-index: 50;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(31, 41, 55, 0.12);
+  display: flex;
+  flex-direction: column;
+  min-width: 130px;
+}
+
+.tab-menu button {
+  text-align: left;
+  padding: 8px 14px;
+}
+
+.tab-menu button:hover {
+  background: var(--bg);
+}
+
+.editor-area {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+
+.editor-slot {
+  flex: 1;
+  min-width: 0;
+}
+
+.editor-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.editor-toolbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #fafbfc;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.tool-btn {
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.tool-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.editor-status {
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.editor-hint {
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+
+
+.chart-pop {
+  position: absolute;
+  top: 40px;
+  left: 10px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
+}
+
+.chart-pop label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.chart-pop select,
+.chart-pop input {
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.chart-pop-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.chart-pop-empty {
+  font-size: 12px;
+  color: #6b7280;
+}
+.chart-list-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chart-list-row .tool-btn:first-child {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-pop-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 表格的页面设置面板：项多，沿用 chart-pop 的定位与控件外观，只把身子撑宽 */
+.print-pop {
+  position: absolute;
+  top: 40px;
+  left: 10px;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(880px, calc(100% - 20px));
+  max-height: calc(100% - 60px);
+  overflow: auto;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
+}
+
+.print-pop select,
+.print-pop input {
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.print-pop-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.print-pop-sub {
+  margin-left: 8px;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.print-pop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.print-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.print-sec legend {
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.print-sec label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.print-sec-wide {
+  grid-column: 1 / -1;
+}
+
+.print-inline {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.print-num {
+  width: 58px;
+}
+
+.print-short {
+  width: 92px;
+}
+
+.print-pop-hint {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* 定义名称管理器（v0.104）：弹层骨架沿用 print-pop，行内三件套按「名字窄 / 所指宽 / 作用域中」分 */
+.names-pop {
+  position: absolute;
+  top: 40px;
+  left: 10px;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(760px, calc(100% - 20px));
+  max-height: calc(100% - 60px);
+  overflow: auto;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
+}
+
+.names-pop-empty {
+  padding: 10px;
+  font-size: 13px;
+  color: var(--text-2);
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+}
+
+.names-row {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr) 140px auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.names-row input,
+.names-row select {
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.names-pop-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.names-pop-spring {
+  flex: 1;
+}
+
+.names-pop-err {
+  font-size: 12px;
+  color: #c0392b;
+}
+
+@media print {
+  .names-pop {
+    display: none;
+  }
+}
+
+.print-margin-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.print-margin {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.print-margin input {
+  width: 100%;
+}
+
+.print-checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+}
+
+.print-checks label {
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.print-hf-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.print-hf-label {
+  width: 34px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.print-hf {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.print-hf-codes {
+  display: flex;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.print-hf-codes .tool-btn {
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.print-chips {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-height: 20px;
+}
+
+.print-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 4px 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.print-chip-x {
+  padding: 0 3px;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.print-chip-x:hover {
+  color: var(--danger);
+}
+
+.print-pop-errs {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.print-pop-notes {
+  padding: 6px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.print-pop-notes-title {
+  margin-bottom: 2px;
+}
+
+.print-pop-notes ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.doc-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.tb-btn {
+  padding: 4px 9px;
+  border-radius: 5px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.tb-btn:hover {
+  background: var(--bg);
+}
+
+.tb-active {
+  background: #e8f0fd;
+  color: var(--accent);
+}
+
+.tb-select {
+  font: inherit;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel);
+}
+
+.tb-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 4px;
+}
+
+.tb-link-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tb-input {
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  width: 240px;
+}
+
+.tb-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* 预览态是「纸面只读镜像」，标尺与工具条一起收起 */
+.editor-pane.is-preview .doc-ruler-h,
+.editor-pane.is-preview .doc-ruler-v {
+  display: none;
+}
+
+/* 目录节点（按标题实时汇总，点击跳转） */
+.doc-content .doc-toc {
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  padding: 12px 16px;
+  margin: 12px 0;
+}
+
+.doc-toc-title {
+  font-weight: 600;
+  font-size: 15px;
+  margin-bottom: 6px;
+}
+
+.doc-toc-empty {
+  color: #6b7280;
+  font-size: 13px;
+}
+
+/* 分页符节点：屏幕上一条居中带标签的虚线，打印/导出 PDF 时真正另起一页 */
+.doc-page-break {
+  position: relative;
+  height: 0;
+  margin: 20px 0;
+  border-top: 1px dashed #b6bcc6;
+}
+
+.doc-page-break::after {
+  content: '分页符';
+  position: absolute;
+  top: -9px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 16px;
+  color: #6b7280;
+  background: var(--panel);
+  border: 1px dashed #b6bcc6;
+  border-radius: 999px;
+}
+
+.doc-note {
+  vertical-align: super;
+  font-size: 0.72em;
+  line-height: 0;
+  padding: 0 3px;
+  margin: 0 1px;
+  color: var(--accent);
+  background: rgba(44, 102, 212, 0.1);
+  border-radius: 4px;
+  cursor: default;
+  user-select: none;
+}
+
+.doc-note[data-oo-note-kind='footnote'] {
+  counter-increment: oo-fn;
+}
+
+.doc-note[data-oo-note-kind='footnote']::before {
+  content: counter(oo-fn);
+}
+
+.doc-note[data-oo-note-kind='endnote'] {
+  counter-increment: oo-en;
+}
+
+.doc-note[data-oo-note-kind='endnote']::before {
+  content: counter(oo-en);
+}
+
+.doc-note-row .tb-btn {
+  flex-shrink: 0;
+}
+
+.doc-toc-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  font-size: 14px;
+  cursor: pointer;
+  color: inherit;
+}
+
+.doc-toc-item:hover {
+  text-decoration: underline;
+}
+
+.doc-hf-panel .tb-input {
+  width: 220px;
+}
+.doc-props-panel .tb-input {
+  width: 160px;
+}
+
+@media print {
+  .doc-style-panel,
+  .doc-style-row {
+    display: none !important;
+  }
+}
+
+.doc-pg-borders .tb-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+/* 拼写检查：波浪线走 SVG data-uri 的斜纹背景，不用 text-decoration——
+   后者只有 Firefox 认 wavy，且颜色改不动 */
+.oo-spell {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='3'%3E%3Cpath d='M0 3 L1.5 1 L3 3 L4.5 1 L6 3' fill='none' stroke='%23e0483a' stroke-width='0.7'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-position: left bottom;
+  background-size: 6px 3px;
+  padding-bottom: 2px;
+}
+
+/* 疑似档（不在英文词典里）：换成橙色虚线。与确认档的红波浪线一眼分得开——
+   这一档会把人名、品牌、术语一起划上，不该跟"确凿的错"画成同一种线 */
+.oo-spell-unknown {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='3'%3E%3Cpath d='M0 2 L3 2' fill='none' stroke='%23d98a12' stroke-width='0.8' stroke-dasharray='2 1'/%3E%3C/svg%3E");
+}
+
+.doc-spell-bar,
+.doc-macro-bar,
+.doc-collab-bar {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  align-items: center;
+}
+
+/* —— y-prosemirror 的远程光标与选区 ——
+   库只给元素上内联的 border-color / background-color（协作者自己的颜色），
+   几何与名牌的位置全落在样式表里。颜色一律不碰——那是用户的身份色，
+   拿项目配色去盖它，两个协作者就分不出来了。
+   注意与上游那份示例 CSS 的差别：示例写的是 border-top/bottom: 2px solid transparent，
+   但内联的 border-color 会把四条边的颜色都设上，透明那一手被内联压掉，结果光标两头
+   各多一节 2px 的色头、还会把行高顶起来。这里改成把上/右/下的**宽度**压成 0
+   （宽度不在内联样式里，压得掉），只留左边那一根线 */
+.ProseMirror-yjs-cursor {
+  position: relative;
+  margin-left: -1px;
+  margin-right: -1px;
+  border-left: 2px solid currentcolor;
+  border-right-width: 0;
+  border-top-width: 0;
+  border-bottom-width: 0;
+  word-break: break-all;
+  pointer-events: none;
+}
+
+/* 名牌：挂在光标上方，不占行高（position:absolute 才不会把行撑开） */
+.ProseMirror-yjs-cursor > div {
+  position: absolute;
+  top: -1.15em;
+  left: -2px;
+  padding: 0 4px;
+  border-radius: 3px 3px 3px 0;
+  font-size: 11px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  opacity: 0.95;
+}
+
+/* 远程选区：库给的是 <color>70 这种带透明的底色，这里只补一条同色描边，
+   让它在大段同色文字上也看得见 */
+.ProseMirror-yjs-selection {
+  border-radius: 2px;
+}
+
+.doc-macro-code {
+  flex: 1 1 100%;
+  min-height: 120px;
+  font-family: var(--mono, Consolas, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text);
+  resize: vertical;
+}
+
+.doc-macro-out.err {
+  color: #c0392b;
+}
+
+.doc-macro-warn {
+  flex: 1 1 100%;
+  opacity: 0.75;
+}
+
+/* 兼容桩常驻标识：琥珀色警示条，一眼可辨但不是刺眼的红色错误 */
+.stub-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 100%;
+  padding: 4px 8px;
+  margin: 2px 0;
+  border: 1px solid #b8860b;
+  border-radius: 4px;
+  background: rgba(184, 134, 11, 0.1);
+  color: #a67c00;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.stub-notice-tag {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #b8860b;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.stub-notice-compact {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 2px 6px;
+}
+
+/* VBA 那一档的说明与转译预览 */
+.doc-macro-vba {
+  flex: 1 1 100%;
+  opacity: 0.8;
+  line-height: 1.5;
+}
+
+.doc-macro-pre.err {
+  color: #c0392b;
+}
+
+.tb-label {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-right: 2px;
+}
+
+.tb-bullet {
+  padding: 3px 7px;
+  font-size: 14px;
+  line-height: 1.2;
+  min-width: 26px;
+}
+
+/* 编辑器共享样式：随工作区外壳加载，首页不解析 */
+.doc-fr-panel {
+  background: rgba(255, 180, 0, 0.06);
+}
+
+.fr-hit {
+  background: rgba(255, 200, 40, 0.35);
+  border-radius: 2px;
+}
+
+.fr-active {
+  background: rgba(255, 150, 0, 0.6);
+  outline: 1px solid rgba(255, 150, 0, 0.9);
+}
+
+/* v0.174 内容区右键菜单：视口定位、点外部/Esc 收起；只用主题变量，暗色自动跟 */
+.doc-ctx-menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 176px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 8px 26px rgba(31, 41, 55, 0.18);
+}
+
+.doc-ctx-item {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+.doc-ctx-item:hover:not(:disabled) {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.doc-ctx-item:disabled {
+  color: var(--text-2);
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* v0.288 缩略图右键：目标页头，菜单主体沿用 doc-ctx-menu */
+.pdf-thumb-menu {
+  min-width: 208px;
+}
+
+.pdf-thumb-menu-head {
+  padding: 3px 10px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.doc-ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+/* v0.175 独立打印预览：同一棵 DOM 切只读，不改文档、不另画一份。
+   一条规则把 editor-pane 的所有直接子级（两条工具条 + 所有内联面板）收起来，
+   只留纸面与预览条——比逐个面板加条件渲染稳，新面板也不会漏。 */
+.editor-pane.is-preview > :not(.doc-body):not(.doc-preview-bar):not(.doc-ctx-menu) {
+  display: none;
+}
+
+.editor-pane.is-preview .doc-outline,
+.editor-pane.is-preview .doc-comments {
+  display: none;
+}
+
+.editor-pane.is-preview .doc-page {
+  box-shadow: 0 10px 34px rgba(31, 41, 55, 0.22);
+}
+
+.doc-preview-pager .tb-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.doc-comments-search .tb-input {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.doc-comments-tools .tb-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.doc-comments-tools .tb-input {
+  min-width: 0;
+  width: 100%;
+  flex: 1;
+}
+
+.doc-comment-empty .tb-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+/* 打印与导出 PDF 时保留修订视觉：纸面上定稿前也要看得出哪些是改动 */
+@media print {
+  .doc-content span[data-rev='ins'] {
+    text-decoration: underline;
+    text-decoration-color: #2e7d32;
+  }
+  .doc-content span[data-rev='del'] {
+    text-decoration: line-through;
+    text-decoration-color: #c62828;
+    color: #9e9e9e;
+  }
+}
+/* 表头行的纸面克隆：屏幕上不占位（原行照旧好好待在 tbody 里），只在纸上作为重复表头组出现。
+   标记由 IndentTableView 挂在 <table> 上（v0.95：给 <tr> 打的 class 会被 ProseMirror 的观察器抹掉） */
+.doc-content table.doc-th-rep > thead.doc-th {
+  display: none;
+}
+
+/* 表格容器 */
+.sheet-container {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.sheet-container .univer-app-container {
+  position: absolute;
+  inset: 0;
+}
+
+/* 演示模块 */
+.tool-select {
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.tool-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.tool-num-input {
+  width: 56px;
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.tool-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 4px;
+}
+
+.tool-btn-mini {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.tool-btn-primary {
+  background: var(--ppt);
+  border-color: var(--ppt);
+  color: #fff;
+}
+
+.tool-btn-primary:hover {
+  color: #fff;
+  filter: brightness(1.08);
+}
+
+.tb-color {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text);
+  padding: 2px 6px;
+}
+
+.tb-color input[type='color'] {
+  width: 26px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.tb-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+
+.tb-swatch:hover {
+  transform: scale(1.08);
+}
+
+.doc-content mark {
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.tab-ctxmenu {
+  position: fixed;
+  z-index: 900;
+  min-width: 140px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+}
+
+.tab-ctxmenu button {
+  text-align: left;
+  padding: 7px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.tab-ctxmenu button:hover {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.tab-ctxmenu button:disabled {
+  background: transparent;
+  color: var(--text-2);
+  opacity: 0.5;
+  cursor: default;
+}
+
+.doc-formula {
+  display: inline-block;
+  padding: 0 2px;
+  cursor: pointer;
+  border-radius: 3px;
+}
+.doc-formula:hover,
+.doc-formula.ProseMirror-selectednode {
+  outline: 1px solid var(--border);
+  background: var(--panel);
+}
+
+/* 数据透视表面板（v0.231）：沿用 chart-pop 的定位与控件，身子宽一点放预览表 */
+.pivot-pop {
+  position: absolute;
+  top: 40px;
+  left: 10px;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
+  max-height: 70vh;
+  overflow: auto;
+}
+.pivot-pop label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text);
+}
+.pivot-pop select {
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+}
+.pivot-preview {
+  border-collapse: collapse;
+  font-size: 12px;
+  color: var(--text);
+}
+.pivot-preview td {
+  border: 1px solid var(--border);
+  padding: 3px 8px;
+  text-align: right;
+}
+.pivot-preview tr:first-child td {
+  background: var(--bg);
+  font-weight: 500;
+}
+
+/* PDF 本地 OCR 面板（v0.232）：识别当前页的扫描文字，结果进搜索缓存并可复制 */
+.pdf-ocr-panel {
+  position: absolute;
+  top: 76px;
+  right: 12px;
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 420px;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
+}
+.pdf-ocr-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+}
+.pdf-ocr-head > span:first-child { flex: 1; }
+.pdf-ocr-info {
+  font-size: 12px;
+  color: #6b7280;
+}
+.pdf-ocr-scan {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.pdf-ocr-scan.warn {
+  color: var(--ppt);
+}
+.pdf-ocr-text {
+  width: 100%;
+  min-height: 90px;
+  resize: vertical;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 文档比较预览（v0.234）：del 红删除线、ins 绿下划线；应用后 mark 用同款语义色 */
+.doc-compare-preview {
+  width: 100%;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.7;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.doc-compare-preview p { margin: 0 0 4px; }
+.doc-compare-preview [data-rev='del'] {
+  color: #b91c1c;
+  text-decoration: line-through;
+  background: #fef2f2;
+}
+.doc-compare-preview [data-rev='ins'] {
+  color: #15803d;
+  text-decoration: underline;
+  background: #f0fdf4;
+}
+
+/* RTL 段落（v0.238）：data-ppr 的 bidi=1 由段落扩展发 dir=rtl，样式在这里兜。
+   用属性选择器而不是内联 style，避免覆盖行距/缩进等由其它 attr 生成的 style。 */
+.ProseMirror p[dir='rtl'],
+.ProseMirror h1[dir='rtl'], .ProseMirror h2[dir='rtl'], .ProseMirror h3[dir='rtl'] {
+  text-align: right;
+}
+
+/* 无障碍（v0.239）：仅屏幕阅读器可见的播报区，不占视觉空间 */
+
+/* ---------- 打印态：纸是纸，屏幕是屏幕 ---------- */
+/* 暗色主题往纸上漏色有两条路，都得在这儿堵住：
+   ① :root 的 color-scheme:dark 让浏览器把「画布底色」涂成深色，PrintToPdf 连画布一起抓走，
+      于是纸上凭空一层深灰底 —— 这条连 html,body{background:#fff !important} 都压不住（实测）；
+   ② 主题色以 var() 落在元素上（.doc-page 的纸面、代码块与引用块的底、正文与次要文字），
+      所以覆盖变量而不是逐个选择器打补丁 —— 新增的主题色只要走变量就自动被管住。
+   只覆盖「纸本身」的颜色：文档自己声明的段落底纹与字色、表格单元格底色、幻灯片的主题背景
+   都是字面色，不经过这条规则，照旧上纸。 */
+@media print {
+  :root,
+  :root[data-theme='dark'] {
+    color-scheme: light;
+    --bg: #ffffff;
+    --panel: #ffffff;
+    --border: #d8dce3;
+    --text: #111111;
+    --text-2: #444444;
+    /* 正文里的链接色也走变量：暗色下它是淡蓝 #5b8cff，白纸上会浅得读不清，
+       而且"同一篇文档换个屏幕主题导出，纸上的颜色不一样"本身就不该成立 */
+    --accent: #2c66d4;
+    --code-bg: #f5f6f7;
+    --quote-bg: #f5f8fc;
+    /* 屏幕报错红固定成同一档：面板本身不上纸，但漏上来也不该是暗色那支浅红 */
+    --danger: #b91c1c;
+  }
+
+  /* 查找命中的黄色高亮是屏幕辅助，不该跟着正文上纸 */
+  .fr-hit,
+  .fr-active {
+    background: transparent !important;
+    outline: none !important;
+  }
+}
+
