@@ -57,3 +57,15 @@
 - `docs/wps-gap-assessment.md` 停 v0.247、`real-corpus-report.md` 停 v0.253、
   `odt-chain-gaps.md` 停 v0.228、`xlsx-styles-gap.md` 停 v0.220——96 轮能力增量尚未进差距表。
 - 建议顺序：分批提交未跟踪文件（未跟踪模块必须一起进）→ 重跑五本账落盘 → 更新差距评估 → 定发版口径。
+
+## 六、CSS 拆分批次入库（`6c75ea7`）
+
+- 15 个文件：`src/index.css` 由 5,584 行收到 578 行，8 份组件 CSS 共 5,321 行入库；
+  6 个已跟踪组件只取 **8 行 CSS import**（DocEditor 1、PdfViewer 1、PptEditor 2、Presenter 2、
+  SheetEditor 1、Workspace 1），同文件里的功能改动一字未并，留给后续批次。
+- 类名守恒实测：`HEAD:src/index.css` 的 545 个类名，与「新 index.css + 8 份组件 CSS」的 570 个类名并集相减，**缺失 0**；
+  其中 12 个只在 `DocPagePanel.css` / `DocStylePanel.css` 里，因此这两份也同批入库（样式先于组件落位，但类名不丢）。
+- 门禁：`CLEAN_TAG=cssbatch-… node scripts/check-clean-tree.mjs --index` → `tsc --noEmit` PASS、`vite build` PASS（4m38s）。
+  这是**暂存树**口径，不是工作树；工作树里尚未提交的功能改动不在这一次的证明范围。
+- 口径：这一笔只交样式落点与 import；新组件的 `.tsx`、新 lib、新测试与 README 的 45 节仍在未提交区。
+- 入库后剩余未提交改动 105 项（其中未跟踪 36 项），本地领先远端 3 笔。
