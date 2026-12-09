@@ -74,10 +74,11 @@ async function main() {
 
   // ── ③ 源码级：模型字段、包原生槽、读手零改动 ─────────────────────
   const w = read('../src/lib/docx.ts')
+  const light = read('../src/lib/docx-light.ts')
   const r = read('../src/lib/docx-fidelity.ts')
   check('写手把 initials 传给包', /\.\.\.\(c\.initials \? \{ initials: c\.initials \} : \{\}\)/.test(w))
   check('不传缺省值（没写就不发）', /c\.initials \?/.test(w) && !/initials: c\.initials \|\|/.test(w))
-  check('DocComment 有 initials 字段', /initials\?: string/.test(w))
+  check('DocComment 有 initials 字段（按需 docx-light）', /initials\?: string/.test(light))
   check('读手零改动（v0.154 的解析仍在）', /const initials = attr\(c, 'w:initials'\)/.test(r))
   const dts = read('../node_modules/.pnpm/docx@9.7.1/node_modules/docx/dist/index.d.ts')
   check('包 ICommentOptions 确有 initials 原生槽（类型面核实）',

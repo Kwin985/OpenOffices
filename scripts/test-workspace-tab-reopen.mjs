@@ -135,7 +135,7 @@ const c = { path: 'C:/docs/c.pptx', title: '丙', kind: 'ppt' }
 
 // ---- 8. 样式与旧守卫 ---------------------------------------------------
 {
-  const css = read('../src/index.css')
+  const css = read('../src/index.css') + read('../src/components/Workspace.css')
   check('右键菜单禁用态仍存在', /\.tab-ctxmenu button:disabled \{/.test(css))
   const old = read('../scripts/test-workspace-tab-close.mjs')
   check('旧关闭守卫仍覆盖 requestCloseTab', /requestCloseTab/.test(old) && /activeId/.test(old))

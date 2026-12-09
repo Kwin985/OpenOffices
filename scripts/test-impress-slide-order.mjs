@@ -87,7 +87,7 @@ const deck = { app: 'openoffices', kind: 'deck', version: 1, title: '页序', th
 // ---- 5. 接线：缩略图 drag/drop 与 click 抑制 -----------------------------
 {
   const src = read('../src/components/PptEditor.tsx')
-  const css = read('../src/index.css')
+  const css = read('../src/index.css') + read('../src/components/PptEditor.css')
   check('缩略图可拖动且刷子模式禁用', /draggable=\{!animBrush\}/.test(src))
   check('拖动提示写进 title', /拖动调整页序；右键复制\/删除\/移动；也可用 ↑\/↓/.test(src))
   check('dragStart 写 ref/state 与 text/plain', /dragFromRef\.current = i[\s\S]{0,180}dataTransfer\.setData\('text\/plain', String\(i\)\)/.test(src))

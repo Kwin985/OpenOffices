@@ -53,6 +53,7 @@ check('工具条有 RTL 按钮', ui.includes("btn('RTL'"))
 check('切换走 withRtlPpr', ui.includes('withRtlPpr('))
 check('写回 data-ppr 属性', ui.includes("updateAttributes('paragraph', { [PPR_ATTR]: next || null })"))
 const css = fs.readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
+  + fs.readFileSync(new URL('../src/components/Workspace.css', import.meta.url), 'utf8')
 check('CSS 按 dir 选择器定右对齐', css.includes("p[dir='rtl']") && css.includes('text-align: right'))
 
 for (const n of ok) console.log(`  ✓ ${n}`)

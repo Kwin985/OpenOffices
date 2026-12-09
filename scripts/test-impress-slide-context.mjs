@@ -209,7 +209,7 @@ const disabled = (items, id) => {
 
 // ---- 7. 接线：样式与暗色变量 --------------------------------------------
 {
-  const css = read('../src/index.css')
+  const css = read('../src/index.css') + read('../src/components/PptEditor.css')
   check('缩略图菜单样式存在', /\.ppt-thumb-ctx \{/.test(css))
   check('菜单头样式存在', /\.ppt-thumb-ctx-head \{/.test(css))
   check('菜单头使用主题变量', /\.ppt-thumb-ctx-head \{[^}]*var\(--text-2\)[^}]*\}/.test(css))

@@ -31,7 +31,7 @@ check('parseHf 认字号码', setup.includes('/[0-9]/.test(code)') && setup.incl
 // ④ 面板按钮
 check('格式码含字号', HF_CODES.some((c) => c.code === '&12'))
 check('格式码含字体', HF_CODES.some((c) => c.code === '&"宋体"'))
-const ui = fs.readFileSync(new URL('../src/components/SheetEditor.tsx', import.meta.url), 'utf8')
+const ui = fs.readFileSync(new URL('../src/components/SheetPrintPanel.tsx', import.meta.url), 'utf8')
 check('面板渲染 HF_CODES 按钮', ui.includes('HF_CODES.map'))
 
 for (const n of ok) console.log(`  ✓ ${n}`)

@@ -84,7 +84,7 @@ const tabs = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }]
 
 // ---- 6. 样式 ------------------------------------------------------------
 {
-  const css = read('../src/index.css')
+  const css = read('../src/index.css') + read('../src/components/Workspace.css')
   check('右键菜单禁用态有样式', /\.tab-ctxmenu button:disabled \{/.test(css))
   check('禁用态不改背景', /\.tab-ctxmenu button:disabled \{[^}]*background: transparent/.test(css))
 }

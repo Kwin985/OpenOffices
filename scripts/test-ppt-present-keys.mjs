@@ -89,7 +89,7 @@ const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8')
 // ---- 5. 接线：编辑态起播 / 放映态状态机 / 覆盖层 -------------------------
 {
   const src = read('../src/components/PptEditor.tsx')
-  const css = read('../src/index.css')
+  const css = read('../src/index.css') + read('../src/components/PptEditor.css')
   check('引入 present-keys', /from '\.\.\/lib\/present-keys'/.test(src))
   check('F5 先于输入框守卫', /if \(e\.key === 'F5' && !e\.ctrlKey && !e\.altKey && !e\.metaKey\)/.test(src))
   check('Shift+F5 从当前页', /startPresent\(e\.shiftKey \? 'first' : 'current'\)/.test(src))

@@ -40,7 +40,7 @@ const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringi
 {
   const src = read('../src/components/PptEditor.tsx')
   const zoomSrc = read('../src/lib/view-zoom.ts')
-  const css = read('../src/index.css')
+  const css = read('../src/index.css') + read('../src/components/PptEditor.css')
   // v0.185 起同一行还带 fitZoom / nearestZoomStep / FitMode（自动缩放档），
   // 所以按「这一行里同时有 ZOOM_STEPS 与 stageZoomStyle」判，不钉死整串导入名
   check('接线：从共用模块导入档位与 stageZoomStyle',

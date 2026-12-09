@@ -131,7 +131,7 @@ async function patched(xml, shells) {
 {
   const w = read('../src/lib/docx.ts')
   const ui = read('../src/components/DocEditor.tsx')
-  const css = read('../src/index.css')
+  const css = read('../src/index.css') + read('../src/components/DocEditor.css') + read('../src/components/Workspace.css')
   check('docPrShells 从源包正则提取（不进保真账）', /const docPrShells = \[\.\.\.docXml\.matchAll\(\/<wp:docPr/.test(w))
   check('主链挂 patchDocPr', /const withDocPr = await patchDocPr\(withRev, meta\?\.docPrShells, sess\)/.test(w))
   // v0.190：动态链校验，不钉链尾变量名（见 test-bookmark-ids.mjs）

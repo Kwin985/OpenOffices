@@ -39,10 +39,10 @@ async function main() {
 
   // ── ② 源码级：DocEditor 接线 ─────────────────────────────────────
   const ui = read('../src/components/DocEditor.tsx')
-  const css = read('../src/index.css')
-  const lib = read('../src/lib/docx.ts')
-  check('从 docx.ts 导入纯函数（不新增 lib 文件）', /filterDocComments,/.test(ui))
-  check('纯函数在已有文件里导出', /export function filterDocComments\(/.test(lib))
+  const css = read('../src/index.css') + read('../src/components/DocEditor.css') + read('../src/components/Workspace.css')
+  const lib = read('../src/lib/docx-light.ts')
+  check('从按需 docx-light 导入纯函数', /from '\.\.\/lib\/docx-light'/.test(ui) && /filterDocComments,/.test(ui))
+  check('纯函数在 docx-light 里导出', /export function filterDocComments\(/.test(lib))
   check('两个筛选状态都是组件内 useState',
     /const \[cmOnlyOpen, setCmOnlyOpen\] = useState\(false\)/.test(ui) &&
     /const \[cmAuthor, setCmAuthor\] = useState\(''\)/.test(ui))

@@ -89,14 +89,14 @@ const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8')
 // ---- 5. 接线（源码级；真机拖拽没做浏览器对撞） -----------------------------
 {
   const p = read('../src/components/PptEditor.tsx')
-  const css = read('../src/index.css')
+  const css = read('../src/index.css') + read('../src/components/PptEditor.css')
   const ppt = read('../src/lib/ppt.ts')
   const lib = read('../src/lib/master-rect.ts')
   check('组件引入 master-rect 的换算', /from '\.\.\/lib\/master-rect'/.test(p) && /dragRect\(d\.from, d\.mode, dx, dy\)/.test(p))
   check('第二套拖拽状态机按 kind/mode 记录', /masterDragRef = useRef/.test(p) && /kind: PlaceholderKind/.test(p))
   check('位移按舞台宽高折成比例（与形状拖拽同款）',
-    /\(e\.clientX - d\.sx\) \/ d\.stage\.width/.test(p) && /\(e\.clientY - d\.sy\) \/ d\.stage\.height/.test(p))
-  check('写回复用母版写入唯一出口 patchMaster（换引用，memo 才重渲染）', /patchMaster\(\{ \[key\]: next \}\)/.test(p))
+    /\(pt\.x - d\.sx\) \/ d\.stage\.width/.test(p) && /\(pt\.y - d\.sy\) \/ d\.stage\.height/.test(p))
+  check('写回复用母版写入唯一出口 patchMaster（换引用，memo 才重渲染）', /patchMaster\(\{ \[key\]: next \}, 'master\.drag'\)/.test(p))
   check('没有绕过唯一出口自己改 master', !/dk\.master = \{/.test(p))
   check('占位框百分比定位且随舞台 zoom', /rectStyle\(rectFor\(deck\.master, kind\)\)/.test(p))
   check('工具条有显隐开关', /setShowPlaceholders\(\(v\) => !v\)/.test(p))
