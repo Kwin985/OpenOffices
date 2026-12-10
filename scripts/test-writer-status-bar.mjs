@@ -74,7 +74,7 @@ eq('版心非正时至少一页', statusBarPages({ ...base, pageH: 100, marginTo
 {
   const lib = read('../src/lib/status-bar.ts')
   const ui = read('../src/components/DocEditor.tsx')
-  const css = read('../src/index.css')
+  const css = read('../src/components/DocEditor.css') + read('../src/components/Workspace.css')
   // 注释里会提到这些名字，只查非注释代码行
   const libCode = lib.split('\n').filter((l) => !/^\s*(\/\/|\/\*|\*|\*\/)/.test(l)).join('\n')
   check('lib 代码不碰 Date / Intl / toLocaleTimeString',

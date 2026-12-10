@@ -1,29 +1,8 @@
 // 首页模板体系：模板即"预置初始内容"，标签经 Tab.template 携带 id，
 // 三编辑器在各自的无路径启动分支消费（Doc 走 setContent、Sheet 走 payloadToWorkbook、PPT 走 useState 初始值）。
+// 首页只引 templates-meta.ts 的目录；本文件里的正文随编辑器按需加载。
 import type { DocMeta, PMNode } from './docx'
 import type { WorkbookPayload, CellPayload, CellStyle } from './fs'
-import { THEMES, newId, type Deck, type Slide } from './ppt'
-
-export interface TemplateDef {
-  id: string
-  kind: 'doc' | 'sheet' | 'ppt'
-  name: string
-  desc: string
-}
-
-export const TEMPLATES: TemplateDef[] = [
-  { id: 'doc-official', kind: 'doc', name: '公文', desc: '标题 + 主送 + 正文 + 落款，页脚带页码' },
-  { id: 'doc-meeting', kind: 'doc', name: '会议纪要', desc: '会议信息 / 议题 / 结论 / 待办' },
-  { id: 'doc-weekly', kind: 'doc', name: '周报', desc: '本周工作 / 下周计划 / 问题与风险' },
-  { id: 'sheet-ledger', kind: 'sheet', name: '记账表', desc: '收支明细 + 合计公式 + 金额格式' },
-  { id: 'sheet-inventory', kind: 'sheet', name: '库存清单', desc: '冻结表头 + 金额列公式' },
-  ...THEMES.map((t) => ({
-    id: `ppt-${t.id}`,
-    kind: 'ppt' as const,
-    name: `演示 · ${t.name}`,
-    desc: `${t.name}配色 · 标题/要点/收束三页`,
-  })),
-]
 
 // ---------- doc ----------
 
@@ -134,17 +113,8 @@ export function sheetTemplate(id: string): WorkbookPayload {
 }
 
 // ---------- ppt ----------
-
-export function pptTemplate(id: string): Deck {
-  const theme = id.replace(/^ppt-/, '')
-  const t = THEMES.find((x) => x.id === theme) ?? THEMES[0]
-  const slides: Slide[] = [
-    { id: newId(), layout: 'title', title: `${t.name}演示模板`, body: '副标题 / 汇报人 / 日期' },
-    { id: newId(), layout: 'bullets', title: '要点页', body: '第一条要点\n第二条要点\n第三条要点' },
-    { id: newId(), layout: 'bullets', title: '结束页', body: '谢谢观看' },
-  ]
-  return { app: 'openoffices', kind: 'deck', version: 1, title: `演示 · ${t.name}`, theme: t.id, slides }
-}
+// 演示模板已移到 ppt-templates.ts：它只被 PptEditor 消费，不能让 Writer/Sheet
+// 的 templates 静态带上整份 ppt.ts。
 
 // ── 邮件合并（v0.236）───────────────────────────────────────────────────────
 // 第一版：粘贴 CSV/TSV 作数据源，正文用 «列名» 作占位，按行生成 N 份结果。

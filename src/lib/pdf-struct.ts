@@ -1,5 +1,8 @@
 // v0.310：PDF 结构树。Weavon 的 PDF 输入侧会读 tagged PDF 的 /StructTreeRoot；
 // 本项目只在“属性”页里做当前页的只读基线：role、Alt、Lang、内容块计数。
+// v0.317 扩 Table/TR/TH/TD 的表头覆盖统计。
+// v0.321 扩 L/LI/Lbl/LBody 的列表结构覆盖统计。
+// v0.322 扩 H1-H6 的标题层级跳级提示。
 // 这里刻意不生成结构树、不写 /StructTreeRoot，也不把“读得到”说成 PDF/UA 合规。
 
 export interface PdfStructNode {
@@ -28,6 +31,60 @@ export interface PdfStructSummary {
   contentCount: number
   objectCount: number
   annotationCount: number
+}
+
+export interface PdfStructFigureAltStats {
+  figures: number
+  withAlt: number
+  missingAlt: number
+}
+
+export interface PdfStructTableStats {
+  tables: number
+  withHeader: number
+  missingHeader: number
+  rows: number
+  headerCells: number
+  dataCells: number
+}
+
+export interface PdfStructListStats {
+  lists: number
+  items: number
+  withLabel: number
+  missingLabel: number
+  withBody: number
+  missingBody: number
+}
+
+export interface PdfStructListItemMissing {
+  missingLabel: boolean
+  missingBody: boolean
+}
+
+export interface PdfStructHeadingStats {
+  headings: number
+  h1: number
+  h2: number
+  h3: number
+  h4: number
+  h5: number
+  h6: number
+  generic: number
+  firstLevel: number
+  jumps: number
+}
+
+interface PdfStructTableOwnCounts {
+  rows: number
+  headerCells: number
+  dataCells: number
+}
+
+interface PdfStructListOwnCounts {
+  items: number
+  withLabel: number
+  withBody: number
 }
 
 export interface PdfStructView {
@@ -175,6 +232,231 @@ export function pdfStructSummary(tree: PdfStructNode | null): PdfStructSummary {
     for (const child of node.children) stack.push({ node: child, depth: depth + 1 })
   }
   return out
+}
+
+/** 标准结构角色 Figure（不区分大小写）；只用于图 Alt 覆盖统计，不推断整份 PDF/UA。 */
+export function pdfStructIsFigure(role: string): boolean {
+  return role.trim().toLowerCase() === 'figure'
+}
+
+/** 当前结构树里的 Figure 节点与 /Alt 覆盖；missingAlt = figures - withAlt。 */
+export function pdfStructFigureAltStats(tree: PdfStructNode | null): PdfStructFigureAltStats {
+  const out: PdfStructFigureAltStats = { figures: 0, withAlt: 0, missingAlt: 0 }
+  if (!tree) return out
+  const stack: PdfStructNode[] = [tree]
+  while (stack.length) {
+    const node = stack.pop()!
+    if (pdfStructIsFigure(node.role)) {
+      out.figures++
+      if (typeof node.alt === 'string' && node.alt.trim()) out.withAlt++
+    }
+    for (const child of node.children) stack.push(child)
+  }
+  out.missingAlt = out.figures - out.withAlt
+  return out
+}
+
+/** 标准结构角色 Table（不区分大小写）；只用于表头覆盖统计，不推断整份 PDF/UA。 */
+export function pdfStructIsTable(role: string): boolean {
+  return role.trim().toLowerCase() === 'table'
+}
+
+/**
+ * 一张表自己的行/表头/数据单元格计数。
+ * 遍历到嵌套 Table 就停：嵌套表由外层统计循环单独算，避免内外层重复计数。
+ */
+function pdfStructTableOwnCounts(table: PdfStructNode): PdfStructTableOwnCounts {
+  const out: PdfStructTableOwnCounts = { rows: 0, headerCells: 0, dataCells: 0 }
+  const stack = [...table.children]
+  while (stack.length) {
+    const node = stack.pop()!
+    if (pdfStructIsTable(node.role)) continue
+    const role = node.role.trim().toLowerCase()
+    if (role === 'tr') out.rows++
+    else if (role === 'th') out.headerCells++
+    else if (role === 'td') out.dataCells++
+    for (const child of node.children) stack.push(child)
+  }
+  return out
+}
+
+/** 这张 Table 子树里有没有自己的 TH（不把嵌套表里的 TH 算给外层）。 */
+export function pdfStructTableHasHeader(table: PdfStructNode): boolean {
+  return pdfStructTableOwnCounts(table).headerCells > 0
+}
+
+/** 当前结构树里的 Table/TR/TH/TD 覆盖；missingHeader = tables - withHeader。 */
+export function pdfStructTableStats(tree: PdfStructNode | null): PdfStructTableStats {
+  const out: PdfStructTableStats = {
+    tables: 0,
+    withHeader: 0,
+    missingHeader: 0,
+    rows: 0,
+    headerCells: 0,
+    dataCells: 0,
+  }
+  if (!tree) return out
+  const stack: PdfStructNode[] = [tree]
+  while (stack.length) {
+    const node = stack.pop()!
+    if (pdfStructIsTable(node.role)) {
+      out.tables++
+      const own = pdfStructTableOwnCounts(node)
+      if (own.headerCells > 0) out.withHeader++
+      out.rows += own.rows
+      out.headerCells += own.headerCells
+      out.dataCells += own.dataCells
+    }
+    for (const child of node.children) stack.push(child)
+  }
+  out.missingHeader = out.tables - out.withHeader
+  return out
+}
+
+/** 标准结构角色 L（不区分大小写）；只用于列表结构覆盖统计，不推断整份 PDF/UA。 */
+export function pdfStructIsList(role: string): boolean {
+  return role.trim().toLowerCase() === 'l'
+}
+
+/**
+ * 一个列表自己的 LI/Lbl/LBody 计数。
+ * 遍历到嵌套 L 就停：嵌套列表由外层统计循环单独算，避免内外层重复计数。
+ * Lbl/LBody 只认 LI 的直属子节点；包在 Div/Span 里的标签不冒充标准列表结构。
+ */
+function pdfStructListOwnCounts(list: PdfStructNode): PdfStructListOwnCounts {
+  const out: PdfStructListOwnCounts = { items: 0, withLabel: 0, withBody: 0 }
+  const stack = [...list.children]
+  while (stack.length) {
+    const node = stack.pop()!
+    if (pdfStructIsList(node.role)) continue
+    if (node.role.trim().toLowerCase() === 'li') {
+      out.items++
+      let hasLabel = false
+      let hasBody = false
+      for (const child of node.children) {
+        const role = child.role.trim().toLowerCase()
+        if (role === 'lbl') hasLabel = true
+        else if (role === 'lbody') hasBody = true
+      }
+      if (hasLabel) out.withLabel++
+      if (hasBody) out.withBody++
+    }
+    for (const child of node.children) stack.push(child)
+  }
+  return out
+}
+
+/** 单个 LI 的直属子节点是否缺 Lbl/LBody；非 LI 返回 null。 */
+export function pdfStructListItemMissing(
+  node: PdfStructNode | null | undefined,
+): PdfStructListItemMissing | null {
+  if (!node || node.role.trim().toLowerCase() !== 'li') return null
+  let hasLabel = false
+  let hasBody = false
+  for (const child of node.children) {
+    const role = child.role.trim().toLowerCase()
+    if (role === 'lbl') hasLabel = true
+    else if (role === 'lbody') hasBody = true
+  }
+  return { missingLabel: !hasLabel, missingBody: !hasBody }
+}
+
+/** 当前结构树里的 L/LI/Lbl/LBody 覆盖；嵌套列表分开统计。 */
+export function pdfStructListStats(tree: PdfStructNode | null): PdfStructListStats {
+  const out: PdfStructListStats = {
+    lists: 0,
+    items: 0,
+    withLabel: 0,
+    missingLabel: 0,
+    withBody: 0,
+    missingBody: 0,
+  }
+  if (!tree) return out
+  const stack: PdfStructNode[] = [tree]
+  while (stack.length) {
+    const node = stack.pop()!
+    if (pdfStructIsList(node.role)) {
+      out.lists++
+      const own = pdfStructListOwnCounts(node)
+      out.items += own.items
+      out.withLabel += own.withLabel
+      out.withBody += own.withBody
+    }
+    for (const child of node.children) stack.push(child)
+  }
+  out.missingLabel = out.items - out.withLabel
+  out.missingBody = out.items - out.withBody
+  return out
+}
+
+/**
+ * 标题级别：H1-H6 返回 1-6，单角色 H 返回 0，其余（含 H7/H10）返回 null。
+ * 单独 H 只算“无级别标题”，不参与跳级序列。
+ */
+export function pdfStructHeadingLevel(role: string): number | null {
+  const r = role.trim().toLowerCase()
+  if (r === 'h') return 0
+  if (/^h[1-6]$/.test(r)) return Number(r.slice(1))
+  return null
+}
+
+/**
+ * 按结构树深度优先顺序统计 H1-H6。
+ * jumps 只在“前一个有级别的标题 → 当前标题”跨两级以上时加一；
+ * 单独 H 不更新前级，也不计入 headings。
+ */
+export function pdfStructHeadingStats(tree: PdfStructNode | null): PdfStructHeadingStats {
+  const out: PdfStructHeadingStats = {
+    headings: 0,
+    h1: 0,
+    h2: 0,
+    h3: 0,
+    h4: 0,
+    h5: 0,
+    h6: 0,
+    generic: 0,
+    firstLevel: 0,
+    jumps: 0,
+  }
+  if (!tree) return out
+  let prev = 0
+  const walk = (node: PdfStructNode) => {
+    const level = pdfStructHeadingLevel(node.role)
+    if (level === 0) {
+      out.generic++
+    } else if (level !== null) {
+      out.headings++
+      if (level === 1) out.h1++
+      else if (level === 2) out.h2++
+      else if (level === 3) out.h3++
+      else if (level === 4) out.h4++
+      else if (level === 5) out.h5++
+      else out.h6++
+      if (!out.firstLevel) out.firstLevel = level
+      if (prev > 0 && level > prev + 1) out.jumps++
+      prev = level
+    }
+    for (const child of node.children) walk(child)
+  }
+  walk(tree)
+  return out
+}
+
+/** 与 pdfStructHeadingStats 同一顺序，返回跳级标题的结构树路径键。 */
+export function pdfStructHeadingJumpKeys(tree: PdfStructNode | null): Set<string> {
+  const keys = new Set<string>()
+  if (!tree) return keys
+  let prev = 0
+  const walk = (node: PdfStructNode, key: string) => {
+    const level = pdfStructHeadingLevel(node.role)
+    if (level !== null && level > 0) {
+      if (prev > 0 && level > prev + 1) keys.add(key)
+      prev = level
+    }
+    node.children.forEach((child, i) => walk(child, `${key}.${i}`))
+  }
+  walk(tree, '0')
+  return keys
 }
 
 /** 所有有结构子节点的键（用于“全折叠”）。键路径与 visiblePdfStructRows 同一套。 */

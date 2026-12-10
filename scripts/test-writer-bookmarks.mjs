@@ -142,7 +142,7 @@ const doc = (...kids) => schema.node('doc', null, kids)
 // ───────────────────── 5. DocEditor 接线 ─────────────────────
 {
   const ui = fs.readFileSync(new URL('../src/components/DocEditor.tsx', import.meta.url), 'utf8')
-  const css = fs.readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/components/DocEditor.css', import.meta.url), 'utf8') + fs.readFileSync(new URL('../src/components/Workspace.css', import.meta.url), 'utf8')
 
   check('接线：导入书签纯函数', /from '\.\.\/lib\/bookmarks'/.test(ui))
   check('接线：navTab 两态', /useState<'outline' \| 'bookmarks'>\('outline'\)/.test(ui) && /setNavTab/.test(ui))

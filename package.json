@@ -10,6 +10,8 @@
     "build:harmony": "node scripts/copy-pdfjs-assets.mjs && tsc && vite build --mode harmony",
     "preview": "vite preview",
     "test": "node scripts/run-tests.mjs",
+    "perf:bundle": "node scripts/bench-bundle.mjs",
+    "perf:budget": "node scripts/test-perf-budget.mjs",
     "check:clean": "node scripts/check-clean-tree.mjs",
     "tauri": "tauri",
     "release:updater": "node scripts/updater-release.mjs"

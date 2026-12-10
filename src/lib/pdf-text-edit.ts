@@ -26,7 +26,6 @@
 // INEFFECTIVE_DYNAMIC_IMPORT。PDFDocument 由调用方动态加载后传进来，本模块只在
 // 真正要改字时取 rgb（同一个模块缓存，零额外下载）。
 import type { PDFDocument, PDFFont } from 'pdf-lib'
-import fontkit from '@pdf-lib/fontkit'
 import { readBytes } from './fs'
 import { fromDisplayRect, type PdfRect, type Rot } from './pdf-geo'
 
@@ -95,17 +94,27 @@ export async function loadCjkFont(): Promise<CjkFont | null> {
   return null
 }
 
-/** 拆 TTC 的 fontkit 包装。`create` 拿到集合对象时取第一个字体，其余原样透传 */
-const collectionSafeFontkit = {
-  ...fontkit,
-  create: (bytes: Uint8Array, postscriptName?: string) => {
-    const f = fontkit.create(bytes, postscriptName)
-    const maybe = f as { fonts?: unknown[] }
-    if (maybe && Array.isArray(maybe.fonts) && maybe.fonts.length > 0) {
-      return maybe.fonts[0]
-    }
-    return f
-  },
+/** 拆 TTC 的 fontkit 包装。`create` 拿到集合对象时取第一个字体，其余原样透传。
+ *  fontkit 本身只在真要嵌中文字体时才动态加载，不跟 PDF 首开一起进包。 */
+type Fontkit = typeof import('@pdf-lib/fontkit')
+
+async function loadFontkit(): Promise<Fontkit> {
+  const m = await import('@pdf-lib/fontkit')
+  return ((m as unknown as { default?: Fontkit }).default ?? m) as Fontkit
+}
+
+function collectionSafeFontkit(fontkit: Fontkit) {
+  return {
+    ...fontkit,
+    create: (bytes: Uint8Array, postscriptName?: string) => {
+      const f = fontkit.create(bytes, postscriptName)
+      const maybe = f as { fonts?: unknown[] }
+      if (maybe && Array.isArray(maybe.fonts) && maybe.fonts.length > 0) {
+        return maybe.fonts[0]
+      }
+      return f
+    },
+  }
 }
 
 // ───────────────── 底色采样 ─────────────────
@@ -244,7 +253,8 @@ export async function applyTextEdits(
           continue
         }
         if (!fontkitRegistered) {
-          pdoc.registerFontkit(collectionSafeFontkit as unknown as typeof fontkit)
+          const fontkit = await loadFontkit()
+          pdoc.registerFontkit(collectionSafeFontkit(fontkit) as unknown as typeof fontkit)
           fontkitRegistered = true
         }
         try {

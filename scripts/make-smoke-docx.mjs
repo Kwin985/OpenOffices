@@ -6,7 +6,7 @@ const doc = new Document({
   sections: [
     {
       children: [
-        new Paragraph({ children: [new TextRun({ text: 'ArtsOffice Harmony DOCX smoke test', bold: true, size: 32 })] }),
+        new Paragraph({ children: [new TextRun({ text: 'ArtOffice Harmony DOCX smoke test', bold: true, size: 32 })] }),
         new Paragraph({ children: [new TextRun('打开、编辑、保存流程验证。')] }),
       ],
     },

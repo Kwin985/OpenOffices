@@ -17,6 +17,8 @@
 import { getVersion } from '@tauri-apps/api/app'
 import type { DownloadEvent, Update } from '@tauri-apps/plugin-updater'
 
+export { installBlock } from './update-light'
+
 export type UpdateInfo = {
   version: string
   /** 发布说明（清单里的 notes，可能是 markdown，这里按纯文本一行显示） */
@@ -157,14 +159,8 @@ export async function downloadUpdate(
 }
 
 /**
- * 「装」前面那道闸的唯一一句话：返回 null 才许往下走。
- * 它是纯函数而不是内联 if——这句话必须排在 `install()` **之前**，因为 Windows 那一拍以
- * `std::process::exit(0)` 收尾，进了里面再报错就没有人能听见了。
+ * 「装」前面那道闸：正文在 `update-light.ts`，首页只同步拿这一枚纯函数。
  */
-export function installBlock(dirtyCount: number): string | null {
-  if (dirtyCount > 0) return `还有 ${dirtyCount} 处未保存改动，先保存再装（装上会立刻退出应用）`
-  return null
-}
 
 export type InstallResult = { state: 'launched' } | { state: 'failed'; message: string }
 

@@ -143,7 +143,7 @@ const idx = (rows) => rows.map((r) => r.index).join(',')
 }
 
 {
-  const css = read('../src/index.css')
+  const css = read('../src/components/PdfViewer.css')
   check('有行布局样式', /\.pdf-outline-row \{/.test(css))
   check('有折叠按钮样式', /\.pdf-outline-fold,/.test(css))
   check('有折叠占位样式', /\.pdf-outline-fold-spacer \{/.test(css))

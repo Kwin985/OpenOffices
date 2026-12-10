@@ -124,7 +124,7 @@ const doc = (...kids) => schema.node('doc', null, kids)
 
 {
   const src = fs.readFileSync(new URL('../src/components/DocEditor.tsx', import.meta.url), 'utf8')
-  const css = fs.readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/components/DocEditor.css', import.meta.url), 'utf8') + fs.readFileSync(new URL('../src/components/Workspace.css', import.meta.url), 'utf8')
   check('接线：导航窗格接 outlineOf / activeOutlinePos', src.includes('outlineOf(') && src.includes('activeOutlinePos('))
   check('接线：格式刷接 captureFormat / paintableMarkNames / marksForSchema',
     src.includes('captureFormat(') && src.includes('paintableMarkNames(') && src.includes('marksForSchema('))

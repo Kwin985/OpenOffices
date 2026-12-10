@@ -55,7 +55,7 @@ const comments = [
 // ---- 3. 接线：DocEditor ------------------------------------------------
 {
   const src = read('../src/components/DocEditor.tsx')
-  const css = read('../src/index.css')
+  const css = read('../src/components/DocEditor.css') + read('../src/components/Workspace.css')
   check('引入计数函数', /docCommentFilterCount,/.test(src))
   check('计数走同一组状态', /const cmFilterCount = docCommentFilterCount\(\{ openOnly: cmOnlyOpen, author: cmAuthor, query: cmQuery \}\)/.test(src))
   check('重置函数存在', /const resetCommentFilters = \(\) => \{[\s\S]{0,180}setCmOnlyOpen\(false\)[\s\S]{0,120}setCmAuthor\(''\)[\s\S]{0,120}setCmQuery\(''\)[\s\S]{0,40}\}/.test(src))

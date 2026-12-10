@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
 import { message, open } from '@tauri-apps/plugin-dialog'
 import { invoke } from '@tauri-apps/api/core'
@@ -6,37 +6,27 @@ import type { Tab } from '../store'
 import { useApp } from '../store'
 import './DocEditor.css'
 
-import { baseName, pickDirectory, pickSaveFile, pickSubDocs, readBytes, readText, writeBytes, writeText } from '../lib/fs'
+import { pickDirectory, pickSaveFile, pickSubDocs, readBytes, readText, writeBytes, writeText } from '../lib/fs'
+import { baseName } from '../lib/path'
 import {
-  docxToCommentHtml,
-  docxToDocMeta,
-  docxToHtml,
-  prosemirrorToDocxBytes,
-  pageNumberParts,
-  pageSetupOf,
-  resolvePage,
-  DEFAULT_PAGE_BORDERS,
-  PAGE_BORDER_STYLES,
-  pageBorderCss,
-  contentPxOf,
-  MM_PX,
-  PAGE_NUMBER_FORMATS,
-  BUILTIN_STYLE_IDS,
-  TABLE_COND_LABEL,
-  TABLE_COND_TYPES,
-  type DocComment,
-  type DocMeta,
-  type DocxStyleInfo,
-  type PageNumberFormat,
-  type PMNode,
-  type TableCond,
-  type TableCondType,
-  type DocProps,
   docCommentFilterCount,
   docPropsOf,
   filterDocComments,
-  openDocxZip,
-} from '../lib/docx'
+  pageNumberParts,
+  pageSetupOf,
+  pageBorderCss,
+  resolvePage,
+  contentPxOf,
+  DEFAULT_PAGE_BORDERS,
+  PAGE_BORDER_STYLES,
+  MM_PX,
+  PAGE_NUMBER_FORMATS,
+  type DocComment,
+  type DocxStyleInfo,
+  type PageNumberFormat,
+  type DocProps,
+} from '../lib/docx-light'
+import type { DocMeta, PMNode } from '../lib/docx'
 import {
   addCommentMark,
   commentAnchorsIn,
@@ -66,9 +56,10 @@ import {
   spellUnignore,
   type SpellIssue,
 } from '../lib/spell'
-import { CollabSession, type CollabPeer, type CollabStatus } from '../lib/collab'
-import { loadMacros, newMacro, runMacro, saveMacros, recordSummary, recordedStepsToCode, stepsFromTransaction, type Macro, type MacroRun, type RecordedStep } from '../lib/macro'
-import { looksLikeVba, runVba, transpileVba, VBA_SAMPLE } from '../lib/vba'
+import type { CollabPeer, CollabSession, CollabStatus } from '../lib/collab'
+import { looksLikeVba } from '../lib/macro-light'
+import { loadMacroLib, peekMacroLib } from '../lib/macro-load'
+import type { Macro, MacroRun, RecordedStep } from '../lib/macro'
 import { authorColor, identityName, setIdentityName } from '../lib/identity'
 import {
   BORDER_STYLES,
@@ -100,11 +91,10 @@ import { frPluginKey, activeIndexOf } from '../lib/find-replace'
 import { docTemplate, parseMergeSource, mergeFieldsOf, addSubDoc, removeSubDoc, moveSubDoc, mergeFieldSnippet, mergeDocJson, mergeFieldsOfDoc, docContentFromOdoc, mergeMasterDocs, compareTextFromSource } from '../lib/templates'
 import { isRtlParagraph, withRtlPpr, PPR_ATTR } from '../lib/cell-style'
 import { htmlToDocNodes } from '../lib/doc-feed'
-import { odtToHtml, prosemirrorToOdtBytes } from '../lib/odt'
 import { planFeed, runFeed, type FeedSource } from '../lib/doc-feed'
 import { registerSaver, runExclusive } from '../lib/registry'
 import { failDialog, failStatus } from '../lib/fail-msg'
-import { aiErrorMessage, AI_ACTION_LABEL, listAiModels, prepareAiSource, runAiAction, type AiAction, type AiModel } from '../lib/cloud-ai'
+import { aiErrorMessage, AI_ACTION_LABEL, prepareAiSource, type AiAction, type AiModel } from '../lib/cloud-ai-light'
 import { renderFormulas } from '../lib/note-extension'
 import { compareTextToHtml, compareParagraphsResult } from '../lib/revision-extension'
 // v0.180：可交互状态栏的条目表住在 lib；fail-msg / print-preview / view-zoom 的口径在那里转调
@@ -121,7 +111,27 @@ interface Props {
 
 const ODOC_HEADER = { app: 'openoffices', kind: 'doc', version: 1 }
 
+// docx 写包与 6800 行读写手只在真的打开/另存 .docx 时才需要；空白 Writer
+// 不该为首屏拖上 docx-vendor。这里做一次模块级缓存，多个入口共用同一趟 import。
+type DocxModule = typeof import('../lib/docx')
+let docxModule: Promise<DocxModule> | null = null
+function loadDocx(): Promise<DocxModule> {
+  return (docxModule ??= import('../lib/docx'))
+}
+
+// AI 面板的 SDK 只在用户第一次点「AI」时才需要；空白 Writer 与不用 AI 的文档
+// 不该为首屏拖上 WorkBuddy SDK。模块级缓存让模型清单和真正生成共用同一趟 import。
+type CloudAiModule = typeof import('../lib/cloud-ai')
+let cloudAiModule: Promise<CloudAiModule> | null = null
+function loadCloudAi(): Promise<CloudAiModule> {
+  return (cloudAiModule ??= import('../lib/cloud-ai'))
+}
+
 const HL_COLORS = ['#fff59d', '#a5d6a7', '#90caf9', '#f48fb1']
+
+// 样式表面板只在点「样式表」时用；空白 Writer 不该为首开拖上整套命名样式编辑器。
+const DocStylePanel = lazy(() => import('./DocStylePanel'))
+const DocPagePanel = lazy(() => import('./DocPagePanel'))
 
 /** v0.268 字数面板的格子表：全文与选中共用；blocks 只在全文那一档出现。 */
 function statCells(s: TextStats): [string, number][] {
@@ -133,21 +143,6 @@ function statCells(s: TextStats): [string, number][] {
   ]
   if (s.blocks > 0) rows.push(['段落/文本块', s.blocks])
   return rows
-}
-
-/**
- * 表样式的六条边（v0.114）：外框四边（`w:tblBorders` 的 top/left/bottom/right）
- * 加内部横竖线（insideH/insideV）——表有别于单元格的一侧就在这里。
- */
-const TABLE_BD_KEYS = ['bdTop', 'bdRight', 'bdBottom', 'bdLeft', 'bdInsideH', 'bdInsideV'] as const
-type TableBdKey = (typeof TABLE_BD_KEYS)[number]
-const TABLE_BD_LABEL: Record<TableBdKey, string> = {
-  bdTop: '上边',
-  bdRight: '右边',
-  bdBottom: '下边',
-  bdLeft: '左边',
-  bdInsideH: '横线',
-  bdInsideV: '竖线',
 }
 
 // 字体族候选（与 docx/odt 导出同一串名字，Word/LibreOffice 按本机字体回退）
@@ -197,6 +192,8 @@ function DocEditor({ tab }: Props) {
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
   const [meta, setMeta] = useState<DocMeta>({})
   const [hfOpen, setHfOpen] = useState(false)
+  // v0.352：首页另版面板是否展开；空串也算「已开」，否则点开复选框会立刻收起
+  const hasFirstHf = meta.headerTextFirst !== undefined || meta.footerTextFirst !== undefined
   // v0.188：文档属性面板（标题/主题/作者/关键词/备注 → docProps/core.xml）
   const [propsOpen, setPropsOpen] = useState(false)
   // 样式表面板（v0.106）：清单在 meta.styles 上，编辑即回写——渲染层与导出共用这一份
@@ -228,9 +225,6 @@ function DocEditor({ tab }: Props) {
 
   // 边框的待用档位（线型/磅/颜色）：点哪条边才把它写下去，所以这一份不进文档、只是工具条上的"笔"
   const [bdSel, setBdSel] = useState({ style: 'solid', pt: 0.5, hex: '#000000' })
-  // 条件层面板（v0.116）：一次只放行一枚表样式，挑部位的下拉也算这一层的小状态
-  const [condOpenId, setCondOpenId] = useState<string | null>(null)
-  const [condType, setCondType] = useState<TableCondType>('firstRow')
   const [, setTick] = useState(0)
   // —— AI 面板（v0.229）：选中的正文只在点「生成」时才送出，出稿后可插入/丢弃 ——
   const [aiOpen, setAiOpen] = useState(false)
@@ -273,8 +267,9 @@ function DocEditor({ tab }: Props) {
     collabRef.current = null
   }, [])
   // 宏：内置那几条每次都在（删不掉），自己写的那几条存 localStorage
-  const [macros, setMacros] = useState<Macro[]>(() => loadMacros())
+  const [macros, setMacros] = useState<Macro[]>([])
   const [macroOpen, setMacroOpen] = useState(false)
+  const macroLoaded = useRef(false)
   const [macroSel, setMacroSel] = useState<string>('')
   const [macroCode, setMacroCode] = useState('')
   // 宏录制器（v0.235）：录制期间收集可重放的纯文本步骤，停止后生成 JS 宏代码
@@ -486,7 +481,10 @@ function DocEditor({ tab }: Props) {
 
   // 生效页面设置：未显式设定走 A4 + 默认边距（与 converter 导出同一 resolve）
   const eff = resolvePage(meta.page)
-  const pnPreview = pageNumberParts(meta.pageNumberFormat)
+  const headPageFormat = meta.headerPageNumberFormat ?? meta.pageNumberFormat
+  const footPageFormat = meta.footerPageNumberFormat ?? meta.pageNumberFormat
+  const headPnPreview = pageNumberParts(headPageFormat)
+  const footPnPreview = pageNumberParts(footPageFormat)
   const effPx = {
     w: eff.w * MM_PX,
     h: eff.h * MM_PX,
@@ -508,31 +506,53 @@ function DocEditor({ tab }: Props) {
       document.head.appendChild(el)
     }
     const boxes: string[] = []
+    // 页眉/页脚内容：两枚页码槽各吃自己的格式（旧档才回退共用 pageNumberFormat）。
+    const pageExpr = (format: PageNumberFormat | undefined): string => {
+      const pn = pageNumberParts(format)
+      const seg: string[] = []
+      if (pn.before) seg.push(JSON.stringify(pn.before))
+      seg.push('counter(page)')
+      if (pn.after) seg.push(JSON.stringify(pn.after))
+      if (pn.total) seg.push('" / "', 'counter(pages)')
+      return seg.join(' ')
+    }
+    const contentWithPage = (
+      text: string | undefined,
+      withPage: boolean | undefined,
+      format: PageNumberFormat | undefined
+    ): string => {
+      // v0.355：多段页眉在 margin box 里用 CSS \A 换行，白空格由盒子的 white-space:pre 保住。
+      // 页码仍只接在最后一段后面。
+      const cssText = (s: string): string => JSON.stringify(s).replace(/\\n/g, '\\A ')
+      let expr = text ? cssText(text) : ''
+      if (withPage) {
+        if (text) expr = cssText(`${text} · `)
+        expr += (expr ? ' ' : '') + pageExpr(format)
+      }
+      return expr
+    }
+    const footerContent = (text: string | undefined): string =>
+      contentWithPage(text, meta.footerPageNumber, footPageFormat)
+    const headerContent = (text: string | undefined): string =>
+      contentWithPage(text, meta.headerPageNumber, headPageFormat)
     const head = meta.headerText?.trim()
-    if (head) boxes.push(`@top-center{content:${JSON.stringify(head)};font-size:9pt;color:#6b7280}`)
+    if (head || meta.headerPageNumber) {
+      boxes.push(`@top-center{content:${headerContent(head)};font-size:9pt;color:#6b7280;white-space:pre}`)
+    }
     const foot = meta.footerText?.trim()
     if (foot || meta.footerPageNumber) {
-      // Blink 只吃空格串接的 content 片段，写成 "a" + counter(page) 会整条声明失效
-      let expr = foot ? JSON.stringify(`${foot}${meta.footerPageNumber ? ' · ' : ''}`) : ''
-      if (meta.footerPageNumber) {
-        const pn = pageNumberParts(meta.pageNumberFormat)
-        const seg: string[] = []
-        if (pn.before) seg.push(JSON.stringify(pn.before))
-        seg.push('counter(page)')
-        if (pn.after) seg.push(JSON.stringify(pn.after))
-        if (pn.total) seg.push('" / "', 'counter(pages)')
-        expr += (expr ? ' ' : '') + seg.join(' ')
-      }
-      boxes.push(`@bottom-center{content:${expr};font-size:9pt;color:#6b7280}`)
+      boxes.push(`@bottom-center{content:${footerContent(foot)};font-size:9pt;color:#6b7280;white-space:pre}`)
     }
-    // 首页另版那一层（b39 ODT 读侧）：只多立 `@page:first` 那一枝，缺的那一格回退基档而不复位
-    // （实测 v0.54：`:first` 的排名高于基 `@page`，按框逐条比）。屏上那两条 .doc-hf 仍吃基档——
-    // 屏幕是连续流，没有「首页」这一位，这一层只有纸能兑现。
+    // 首页另版那一层（b39 ODT 读侧 / v0.352 UI+写侧）：只多立 `@page:first` 那一枝，
+    // 缺的那一格回退基档而不复位（实测 v0.54：`:first` 的排名高于基 `@page`，按框逐条比）。
+    // 屏上那两条 .doc-hf 仍吃基档——屏幕是连续流，没有「首页」这一位，这一层只有纸能兑现。
     const firstBoxes: string[] = []
     const headFirst = meta.headerTextFirst?.trim()
-    if (headFirst) firstBoxes.push(`@top-center{content:${JSON.stringify(headFirst)};font-size:9pt;color:#6b7280}`)
+    if (headFirst) firstBoxes.push(`@top-center{content:${headerContent(headFirst)};font-size:9pt;color:#6b7280;white-space:pre}`)
     const footFirst = meta.footerTextFirst?.trim()
-    if (footFirst) firstBoxes.push(`@bottom-center{content:${JSON.stringify(footFirst)};font-size:9pt;color:#6b7280}`)
+    if (footFirst) {
+      firstBoxes.push(`@bottom-center{content:${footerContent(footFirst)};font-size:9pt;color:#6b7280;white-space:pre}`)
+    }
     el.textContent =
       `@media print { @page { size: ${eff.w}mm ${eff.h}mm; ` +
       `margin: ${eff.margin.top}mm ${eff.margin.right}mm ${eff.margin.bottom}mm ${eff.margin.left}mm;` +
@@ -549,7 +569,10 @@ function DocEditor({ tab }: Props) {
     meta.footerText,
     meta.headerTextFirst,
     meta.footerTextFirst,
+    meta.headerPageNumber,
     meta.footerPageNumber,
+    meta.headerPageNumberFormat,
+    meta.footerPageNumberFormat,
     meta.pageNumberFormat,
   ])
 
@@ -811,6 +834,7 @@ function DocEditor({ tab }: Props) {
         if (tab.path.toLowerCase().endsWith('.docx')) {
           const bytes = await readBytes(tab.path)
           // v0.180：meta 与保真读手共用一次解包、一份部件文本缓存
+          const { openDocxZip, docxToDocMeta } = await loadDocx()
           const zipSession = await openDocxZip(bytes)
           const m = await docxToDocMeta(bytes, zipSession)
           // 保真导入器直接读 OOXML 的 pPr/rPr，样式还原度远高于 mammoth；
@@ -846,6 +870,7 @@ function DocEditor({ tab }: Props) {
               if (fid.warnings.length)
                 note = `保真导入：${fid.warnings.length} 项未保留（${fid.warnings[0]}${fid.warnings.length > 1 ? '…' : ''}）`
             } else {
+              const { docxToHtml, docxToCommentHtml } = await loadDocx()
               const baseHtml = await docxToHtml(bytes)
               const { html, comments } = await docxToCommentHtml(bytes, baseHtml)
               await applyContent({ kind: 'html', html, emitUpdate: true })
@@ -855,6 +880,7 @@ function DocEditor({ tab }: Props) {
           }
         } else if (tab.path.toLowerCase().endsWith('.odt')) {
           const bytes = await readBytes(tab.path)
+          const { odtToHtml } = await import('../lib/odt')
           const { html, meta: m, warnings } = await odtToHtml(bytes)
           if (!disposed) await applyContent({ kind: 'html', html, emitUpdate: false })
           if (!disposed && Object.keys(m).length) setMeta(m)
@@ -896,12 +922,14 @@ function DocEditor({ tab }: Props) {
   // v0.71 之前这两句挂在写手身上，于是「导出 docx」那一路也说「已保存（docx）」，
   // 而 .docx 标签按 Ctrl+S 走同一个写手 ⇒ 文件真写进去了、标签的 ● 却还挂着（界面自相矛盾）
   const writeDocxTo = async (path: string, json: PMNode) => {
+    const { prosemirrorToDocxBytes } = await loadDocx()
     const bytes = await prosemirrorToDocxBytes(json, meta)
     await writeBytes(path, bytes)
     markRecent(path, 'doc')
   }
 
   const writeOdtTo = async (path: string, json: PMNode) => {
+    const { prosemirrorToOdtBytes } = await import('../lib/odt')
     const bytes = await prosemirrorToOdtBytes(json, meta)
     await writeBytes(path, bytes)
     markRecent(path, 'doc')
@@ -1169,10 +1197,8 @@ function DocEditor({ tab }: Props) {
     if (positions.length) setStatus(`已删除样式并摘除 ${positions.length} 处引用`)
   }
 
-  const pg = meta.page ?? {}
-  const setPg = (p: Partial<typeof pg>) => patchMeta({ page: { ...pg, ...p } })
   // v0.192：页面边框不只随 docx 往返，屏上纸面与打印预览也画出来
-  const pageBorder = pageBorderCss(pg.pageBorders)
+  const pageBorder = pageBorderCss(meta.page?.pageBorders)
 
   // 图片宽度按版心百分比设定；height 用当前显示比例换算，docx/odt 导出才能保形
   const setImageWidth = (pct: number) => {
@@ -1289,6 +1315,8 @@ function DocEditor({ tab }: Props) {
     }
     const room = collabRoom.trim() || defaultRoom()
     setCollabRoom(room)
+    // Yjs + y-prosemirror 约 290KB：只有真的点「开始」才值得加载
+    const { CollabSession } = await import('../lib/collab')
     const session = new CollabSession(editor, setCollab)
     collabRef.current = session
     await session.start(room)
@@ -1304,21 +1332,46 @@ function DocEditor({ tab }: Props) {
   const peerTag = (p: CollabPeer) => (p.name === '匿名' ? `匿名#${p.id}` : p.name)
   // —— 宏 ——
   const macroCurrent = macros.find((m) => m.id === macroSel) ?? null
-  const macroOpenOne = (id: string) => {
-    const m = macros.find((x) => x.id === id)
-    if (!m) return
-    setMacroSel(id)
+  const toggleMacroPanel = () => {
+    if (macroOpen) {
+      setMacroOpen(false)
+      return
+    }
+    if (macroLoaded.current) {
+      setMacroOpen(true)
+      return
+    }
+    // 第一次打开才把宏引擎 + VBA 子集拉进来；空白 Writer 不该付这份钱
+    void (async () => {
+      try {
+        const lib = await loadMacroLib()
+        setMacros(lib.macro.loadMacros())
+        macroLoaded.current = true
+        setMacroOpen(true)
+      } catch (e) {
+        setStatus(`宏模块加载失败：${e instanceof Error ? e.message : String(e)}`)
+      }
+    })()
+  }
+  const macroSelect = (m: Macro) => {
+    setMacroSel(m.id)
     setMacroCode(m.code)
     setMacroOut(null)
   }
+  const macroOpenOne = (id: string) => {
+    const m = macros.find((x) => x.id === id)
+    if (m) macroSelect(m)
+  }
   const macroAdd = () => {
-    const m = newMacro()
+    const lib = peekMacroLib()
+    if (!lib) return
+    const m = lib.macro.newMacro()
     // 内置的可以照着改：新建时把选中那条的代码带过来当起点
     if (macroCurrent) m.code = macroCurrent.code
     const next = [...macros, m]
     setMacros(next)
-    saveMacros(next)
-    macroOpenOne(m.id)
+    lib.macro.saveMacros(next)
+    macroSelect(m)
   }
   // 切标签/卸载时若还在录制，解绑监听（否则事务会继续灌进已卸载组件的 ref）
   useEffect(() => () => {
@@ -1328,12 +1381,13 @@ function DocEditor({ tab }: Props) {
   // 录制器：录文本区间编辑（api.replaceRange）与格式 mark（api.addMark/removeMark）。
   // 块级结构操作跳过并如实计数。
   const macroRecordHandler = ({ transaction }: { transaction: import('@tiptap/pm/state').Transaction }) => {
-    const got = stepsFromTransaction(transaction)
+    const lib = peekMacroLib()
+    const got = lib ? lib.macro.stepsFromTransaction(transaction) : []
     macroSteps.current.push(...got)
     if (transaction.docChanged && !got.length) macroSkipped.current++
   }
   const macroStartRecord = () => {
-    if (!editor) return
+    if (!editor || !peekMacroLib()) return
     macroSteps.current = []
     macroSkipped.current = 0
     editor.on('transaction', macroRecordHandler)
@@ -1341,41 +1395,43 @@ function DocEditor({ tab }: Props) {
     setStatus('宏录制中：现在开始编辑正文（录文本增删改与加粗/颜色），完成后点「停止录制」')
   }
   const macroStopRecord = () => {
-    if (!editor) return
+    const lib = peekMacroLib()
+    if (!editor || !lib) return
     editor.off('transaction', macroRecordHandler)
     setMacroRecording(false)
-    const code = recordedStepsToCode(macroSteps.current)
+    const code = lib.macro.recordedStepsToCode(macroSteps.current)
     setMacroCode(code)
     setMacroSel('') // 清掉旧宏关联，免得「保存」覆盖了选中的那条
-    setStatus(recordSummary(macroSteps.current, macroSkipped.current) + '，代码已填入编辑框，可改后另存为新宏')
+    setStatus(lib.macro.recordSummary(macroSteps.current, macroSkipped.current) + '，代码已填入编辑框，可改后另存为新宏')
   }
 
   const macroSave = () => {
     const next = macros.map((m) => (m.id === macroSel ? { ...m, code: macroCode } : m))
     setMacros(next)
-    saveMacros(next)
+    peekMacroLib()?.macro.saveMacros(next)
   }
   const macroDrop = (id: string) => {
     const next = macros.filter((m) => m.id !== id)
     setMacros(next)
-    saveMacros(next)
+    peekMacroLib()?.macro.saveMacros(next)
     if (macroSel === id) {
       setMacroSel('')
       setMacroCode('')
     }
   }
   const macroRun = () => {
-    if (!editor || !macroCurrent) return
+    const lib = peekMacroLib()
+    if (!editor || !macroCurrent || !lib) return
     // VBA 与 JS 走同一条沙箱、同一份 api：认得出 VBA 骨架就先转译再跑
     if (looksLikeVba(macroCode)) {
-      const res = runVba(macroCode, editor, setStatus, tab.path)
+      const res = lib.vba.runVba(macroCode, editor, setStatus, tab.path)
       setMacroOut(res)
       // 宏改了文档就得标脏：不然这一趟的改动会在切标签时悄悄没了
       if (res.changed) markDirty(tab.id, true)
       if (!res.ok) setStatus(`VBA 出错：${res.error ?? '未知原因'}`)
       return
     }
-    const res = runMacro(macroCode, editor, setStatus)
+    const res = lib.macro.runMacro(macroCode, editor, setStatus)
     setMacroOut(res)
     // 宏改了文档就得标脏：不然这一趟的改动会在切标签时悄悄没了
     if (res.changed) markDirty(tab.id, true)
@@ -1383,15 +1439,17 @@ function DocEditor({ tab }: Props) {
   }
   /** 转译预览：VBA → JS 的产物摊开给人看。转译失败时把错也摊开 */
   const macroIsVba = looksLikeVba(macroCode)
-  const vbaPreview = macroIsVba && vbaShow ? transpileVba(macroCode) : null
+  const vbaPreview = macroIsVba && vbaShow ? peekMacroLib()?.vba.transpileVba(macroCode) ?? null : null
   /** 一条能跑的 VBA 样例：存成一条真宏，既能直接跑也能照着改 */
   const macroSampleVba = () => {
-    const m = newMacro('VBA 示例')
-    m.code = VBA_SAMPLE
+    const lib = peekMacroLib()
+    if (!lib) return
+    const m = lib.macro.newMacro('VBA 示例')
+    m.code = lib.vba.VBA_SAMPLE
     const next = [...macros, m]
     setMacros(next)
-    saveMacros(next)
-    macroOpenOne(m.id)
+    lib.macro.saveMacros(next)
+    macroSelect(m)
     setMacroOut(null)
     setVbaShow(true)
   }
@@ -1754,11 +1812,11 @@ function DocEditor({ tab }: Props) {
         } else {
           // .docx 子文档：走保真读手 → HTML → PM 节点，与打开 docx 同一条解析路径
           const { docxToHtmlFidelity } = await import('../lib/docx-fidelity')
-          const { openDocxZip } = await import('../lib/docx')
           const bytes = await readBytes(p)
+          const { openDocxZip, docxToHtml } = await loadDocx()
           const zipSession = await openDocxZip(bytes)
           const r = await docxToHtmlFidelity(bytes, 0, zipSession)
-          const html = r.blocks > 0 ? r.html : await (await import('../lib/docx')).docxToHtml(bytes)
+          const html = r.blocks > 0 ? r.html : await docxToHtml(bytes)
           const nodes = htmlToDocNodes(html, editor.schema, document)
           parts.push({ type: 'doc', content: nodes })
         }
@@ -1854,7 +1912,7 @@ function DocEditor({ tab }: Props) {
       const lower = p.toLowerCase()
       let raw: string
       if (lower.endsWith('.docx')) {
-        const { docxToHtml } = await import('../lib/docx')
+        const { docxToHtml } = await loadDocx()
         raw = await docxToHtml(await readBytes(p))
       } else if (lower.endsWith('.odt')) {
         const { odtToHtml } = await import('../lib/odt')
@@ -1924,7 +1982,8 @@ function DocEditor({ tab }: Props) {
     setAiOut('')
     setAiOpen(true)
     if (!aiModels.length) {
-      listAiModels()
+      loadCloudAi()
+        .then((m) => m.listAiModels())
         .then((models) => {
           setAiModels(models)
           const first = models.find((m) => !m.disabled)
@@ -1950,6 +2009,7 @@ function DocEditor({ tab }: Props) {
     const ctl = new AbortController()
     aiAbort.current = ctl
     try {
+      const { runAiAction } = await loadCloudAi()
       const out = await runAiAction(aiAction, src, aiModel, (delta) => setAiOut((v) => v + delta), ctl.signal)
       if (!out) setStatus('模型返回了空结果，请重试')
     } catch (e) {
@@ -2379,7 +2439,7 @@ function DocEditor({ tab }: Props) {
         {btn('导航', () => openNav('outline'), navOpen && navTab === 'outline', '文档结构图：按标题 1-4 汇总，点击跳转，随编辑实时刷新')}
         {btn('书签', () => openNav('bookmarks'), navOpen && navTab === 'bookmarks', '书签：选中正文后命名保存，点击列表跳转；新建书签带唯一 docx 编号')}
         {btn('分页符', () => editor.chain().focus().insertPageBreak().run(), false, 'Ctrl+Enter：打印与导出 PDF 时从此处另起一页（docx/odt 同步写分页）')}
-        {btn('页眉页脚', () => setHfOpen((v) => !v), hfOpen || !!(meta.headerText || meta.footerText || meta.footerPageNumber), '设置页眉、页脚与页码')}
+        {btn('页眉页脚', () => setHfOpen((v) => !v), hfOpen || !!(meta.headerText || meta.footerText || meta.headerPageNumber || meta.footerPageNumber) || hasFirstHf, '设置页眉、页脚与页码')}
         {btn('页面设置', () => setPgOpen((v) => !v), pgOpen || !!meta.page, '纸张与页边距：同步应用到视图、打印与 docx/odt 导出')}
         {btn('文档属性', () => setPropsOpen((v) => !v), propsOpen || !!meta.docProps, '标题 / 主题 / 作者 / 关键词 / 备注：写入 docProps/core.xml，随 docx 与 .odoc 往返')}
         {btn('批注', () => setCmOpen((v) => !v), cmOpen || comments.length > 0, '批注侧栏：选中文字后可添加批注，导出为 docx 原生批注')}
@@ -2643,7 +2703,7 @@ function DocEditor({ tab }: Props) {
         {btn('AI', openAi, aiOpen, 'AI 助手：把选中文字交给云端模型做摘要/润色/翻译，结果可插入正文')}
         {btn('拼写', toggleSpell, spellOn, '拼写检查：常见错拼、中文误用、重复字。开着会随输入重扫')}
         {btn('协同', toggleCollabPanel, collabOpen, '实时协同：同一房间名的多个实例一起改同一份文档，改动自动合并，不用互相锁')}
-        {btn('宏', () => setMacroOpen((v) => !v), macroOpen, '脚本宏：一段 JS 操作这篇文档（只跑自己写的）')}
+        {btn('宏', () => void toggleMacroPanel(), macroOpen, '脚本宏：一段 JS 操作这篇文档（只跑自己写的）')}
         {btn('标尺', () => setRulerOn((v) => !v), rulerOn, '水平/垂直标尺：0 点在版心左边缘，拖动三枚滑块改首行/左/右缩进；关着时不计算刻度')}
         <span className="tb-sep" />
         {zoomControls}
@@ -3172,267 +3232,18 @@ function DocEditor({ tab }: Props) {
         </div>
       )}
       {pgOpen && (
-        <div className="doc-pg-panel">
-          <label className="doc-hf-field">
-            纸张
-            <select
-              className="tb-select"
-              value={pg.size ?? 'A4'}
-              onChange={(e) => {
-                const v = e.target.value as 'A4' | 'Letter' | 'custom'
-                if (v === 'custom') setPg({ size: 'custom', w: Math.round(eff.w * 10) / 10, h: Math.round(eff.h * 10) / 10 })
-                else setPg({ size: v, w: undefined, h: undefined })
-              }}
-            >
-              <option value="A4">A4（210×297mm）</option>
-              <option value="Letter">Letter（216×279mm）</option>
-              <option value="custom">自定义</option>
-            </select>
-          </label>
-          {(pg.size ?? 'A4') === 'custom' && (
-            <>
-              <label className="doc-hf-field">
-                宽
-                <input
-                  className="tb-input doc-num"
-                  type="number"
-                  step="0.5"
-                  value={Math.round(eff.w * 10) / 10}
-                  onChange={(e) => Number.isFinite(e.target.valueAsNumber) && e.target.valueAsNumber > 0 && setPg({ w: e.target.valueAsNumber })}
-                />
-                mm
-              </label>
-              <label className="doc-hf-field">
-                高
-                <input
-                  className="tb-input doc-num"
-                  type="number"
-                  step="0.5"
-                  value={Math.round(eff.h * 10) / 10}
-                  onChange={(e) => Number.isFinite(e.target.valueAsNumber) && e.target.valueAsNumber > 0 && setPg({ h: e.target.valueAsNumber })}
-                />
-                mm
-              </label>
-            </>
-          )}
-          <span className="tb-sep" />
-          {(['top', 'right', 'bottom', 'left'] as const).map((side) => (
-            <label key={side} className="doc-hf-field">
-              {{ top: '上', right: '右', bottom: '下', left: '左' }[side]}
-              <input
-                className="tb-input doc-num"
-                type="number"
-                step="0.5"
-                value={Math.round(eff.margin[side] * 10) / 10}
-                onChange={(e) =>
-                  Number.isFinite(e.target.valueAsNumber) &&
-                  e.target.valueAsNumber >= 0 &&
-                  setPg({ margin: { ...eff.margin, [side]: e.target.valueAsNumber } })
-                }
-              />
-            </label>
-          ))}
-          <label className="doc-hf-field" title="装订线宽度（mm）：写回 w:pgMar/@w:gutter；屏上不排，只随 docx 往返">
-            装订线
-            <input
-              className="tb-input doc-num"
-              type="number"
-              step="0.5"
-              min="0"
-              value={pg.gutter ?? ''}
-              placeholder="无"
-              onChange={(e) => {
-                const v = e.target.valueAsNumber
-                setPg({ gutter: e.target.value === '' || !Number.isFinite(v) || v < 0 ? undefined : v })
-              }}
-            />
-            mm
-          </label>
-          <label className="doc-hf-field" title="页眉距纸边（mm）：写回 w:pgMar/@w:header；留空按上边距与 12.7mm 取小">
-            页眉距边
-            <input
-              className="tb-input doc-num"
-              type="number"
-              step="0.5"
-              min="0"
-              value={pg.header ?? ''}
-              placeholder="自动"
-              onChange={(e) => {
-                const v = e.target.valueAsNumber
-                setPg({ header: e.target.value === '' || !Number.isFinite(v) || v < 0 ? undefined : v })
-              }}
-            />
-            mm
-          </label>
-          <label className="doc-hf-field" title="页脚距纸边（mm）：写回 w:pgMar/@w:footer；留空按下边距与 12.7mm 取小">
-            页脚距边
-            <input
-              className="tb-input doc-num"
-              type="number"
-              step="0.5"
-              min="0"
-              value={pg.footer ?? ''}
-              placeholder="自动"
-              onChange={(e) => {
-                const v = e.target.valueAsNumber
-                setPg({ footer: e.target.value === '' || !Number.isFinite(v) || v < 0 ? undefined : v })
-              }}
-            />
-            mm
-          </label>
-          <span className="tb-sep" />
-          <label className="doc-hf-field">
-            分栏
-            <select
-              className="tb-select"
-              value={String(eff.cols)}
-              onChange={(e) => {
-                const v = Number(e.target.value)
-                setPg({ cols: v > 1 ? v : undefined, ...(v > 1 ? {} : { colGap: undefined }) })
-              }}
-            >
-              <option value="1">不分栏</option>
-              <option value="2">两栏</option>
-              <option value="3">三栏</option>
-            </select>
-          </label>
-          {eff.cols > 1 && (
-            <label className="doc-hf-field">
-              栏距
-              <input
-                className="tb-input doc-num"
-                type="number"
-                step="0.5"
-                min="0"
-                value={Math.round(eff.colGap * 10) / 10}
-                onChange={(e) =>
-                  Number.isFinite(e.target.valueAsNumber) &&
-                  e.target.valueAsNumber >= 0 &&
-                  setPg({ colGap: e.target.valueAsNumber })
-                }
-              />
-              mm
-            </label>
-          )}
-          {eff.cols > 1 && (
-            <label
-              className="doc-hf-field"
-              title="Word 的不等宽分栏：逐栏宽按缇原值写回 w:col。屏上 CSS columns 只能等宽，这里只管 docx 往返"
-            >
-              不等宽
-              <input
-                type="checkbox"
-                checked={!!eff.colsLayout?.widths?.length}
-                onChange={(e) => {
-                  if (!e.target.checked) {
-                    setPg({ colsLayout: undefined })
-                    return
-                  }
-                  const widths = eff.colsLayout?.widths?.length
-                    ? eff.colsLayout.widths
-                    : Array.from({ length: eff.cols }, () => ({
-                        w: Math.round(((effPx.w - effPx.left - effPx.right) * 15) / eff.cols),
-                      }))
-                  setPg({ colsLayout: { equalWidth: false, widths } })
-                }}
-              />
-            </label>
-          )}
-          {eff.cols > 1 && !!eff.colsLayout?.widths?.length && (
-            <span className="doc-hf-field" title="缇原值，直接写回 w:col/@w:w；屏上仍按等宽显示">
-              栏宽(缇)
-              {eff.colsLayout!.widths!.map((c, i) => (
-                <input
-                  key={i}
-                  className="tb-input doc-num"
-                  type="number"
-                  step="1"
-                  min="1"
-                  style={{ width: 72, marginRight: 4 }}
-                  value={c.w}
-                  onChange={(ev) => {
-                    const v = ev.target.valueAsNumber
-                    if (!Number.isFinite(v) || v <= 0) return
-                    const widths = eff.colsLayout!.widths!.map((x, j) =>
-                      j === i ? { ...x, w: Math.round(v) } : x,
-                    )
-                    setPg({ colsLayout: { ...eff.colsLayout, widths } })
-                  }}
-                />
-              ))}
-            </span>
-          )}
-          <span className="tb-sep" />
-          <label className="doc-hf-field" title="本节页码型别：写回 w:pgNumType/@w:fmt；屏上页码由域算，这里管 Word 里的显示格式">
-            页码格式
-            <select
-              className="tb-select"
-              value={pg.pageNum?.fmt ?? ''}
-              onChange={(e) => setPg({ pageNum: { ...pg.pageNum, fmt: e.target.value || undefined } })}
-            >
-              <option value="">（默认 1,2,3）</option>
-              <option value="decimal">1, 2, 3</option>
-              <option value="lowerRoman">i, ii, iii</option>
-              <option value="upperRoman">I, II, III</option>
-              <option value="lowerLetter">a, b, c</option>
-              <option value="upperLetter">A, B, C</option>
-            </select>
-          </label>
-          <label className="doc-hf-field" title="本节起始页码：写回 w:pgNumType/@w:start；留空表示接着上一节排">
-            起始页
-            <input
-              className="tb-input doc-num"
-              type="number"
-              min="1"
-              value={pg.pageNum?.start ?? ''}
-              placeholder="接续"
-              onChange={(e) => {
-                const v = e.target.valueAsNumber
-                setPg({ pageNum: { ...pg.pageNum, start: e.target.value === '' || !Number.isFinite(v) || v < 1 ? undefined : Math.floor(v) } })
-              }}
-            />
-          </label>
-          <span className="doc-pg-borders" title="页面边框：走 docx 包原生槽，随 .odoc 与 docx 往返；v0.192 起屏上纸面与打印预览同步显示">
-            <label className="tb-check">
-              <input
-                type="checkbox"
-                checked={!!pg.pageBorders}
-                onChange={(e) => setPg({ pageBorders: e.target.checked ? { ...DEFAULT_PAGE_BORDERS } : undefined })}
-              />
-              页面边框
-            </label>
-            {pg.pageBorders && (
-              <>
-                <select
-                  className="tb-select"
-                  value={pg.pageBorders.style}
-                  onChange={(e) => setPg({ pageBorders: { ...pg.pageBorders!, style: e.target.value } })}
-                  title="线型（只认四档，其它档位导入时宁缺毋滥）"
-                >
-                  {PAGE_BORDER_STYLES.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
-                <input
-                  className="tb-input doc-color"
-                  type="color"
-                  value={`#${pg.pageBorders.color}`}
-                  onChange={(e) => setPg({ pageBorders: { ...pg.pageBorders!, color: e.target.value.replace(/^#/, '').toUpperCase() } })}
-                  title="边框颜色"
-                />
-                <input
-                  className="tb-input doc-num"
-                  type="number"
-                  min={2}
-                  max={96}
-                  step={2}
-                  value={pg.pageBorders.size}
-                  onChange={(e) => setPg({ pageBorders: { ...pg.pageBorders!, size: Math.max(2, Math.min(96, Number(e.target.value) || 4)) } })}
-                  title="线宽（w:sz，八分之一磅，2–96）"
-                />
-              </>
-            )}
-          </span>
-          {meta.page && btn('重置', () => patchMeta({ page: undefined }), false, '恢复 A4 + 默认边距 + 不分栏')}
-        </div>
+        <Suspense fallback={<div className="doc-pg-panel"><span className="editor-status">正在加载页面设置…</span></div>}>
+          <DocPagePanel
+            page={meta.page ?? {}}
+            eff={eff}
+            contentWidth={effPx.w - effPx.left - effPx.right}
+            hasPage={!!meta.page}
+            onPatch={(p) => patchMeta({ page: { ...(meta.page ?? {}), ...p } })}
+            onReset={() => patchMeta({ page: undefined })}
+            defaultBorders={DEFAULT_PAGE_BORDERS}
+            borderStyles={PAGE_BORDER_STYLES}
+          />
+        </Suspense>
       )}
       {masterOpen && (
         <div className="doc-toolbar doc-fr-panel" style={{ flexWrap: 'wrap', gap: 6 }}>
@@ -3619,8 +3430,10 @@ function DocEditor({ tab }: Props) {
         <div className="doc-hf-panel">
           <label className="doc-hf-field">
             页眉
-            <input
-              className="tb-input"
+            <textarea
+              className="tb-input doc-hf-textarea"
+              rows={2}
+              title="可多行：Enter 换行；页码只接在最后一行"
               value={meta.headerText ?? ''}
               placeholder="如：OpenOffices 内部资料（留空则无页眉）"
               onChange={(e) => patchMeta({ headerText: e.target.value || undefined })}
@@ -3628,13 +3441,55 @@ function DocEditor({ tab }: Props) {
           </label>
           <label className="doc-hf-field">
             页脚
-            <input
-              className="tb-input"
+            <textarea
+              className="tb-input doc-hf-textarea"
+              rows={2}
+              title="可多行：Enter 换行；页码只接在最后一行"
               value={meta.footerText ?? ''}
               placeholder="如：机密 · 仅供评审"
               onChange={(e) => patchMeta({ footerText: e.target.value || undefined })}
             />
           </label>
+          <label className="doc-hf-check" title="第 1 页使用单独的页眉页脚；留空沿用默认档">
+            <input
+              type="checkbox"
+              checked={hasFirstHf}
+              onChange={(e) =>
+                patchMeta(
+                  e.target.checked
+                    ? { headerTextFirst: meta.headerTextFirst ?? '', footerTextFirst: meta.footerTextFirst ?? '' }
+                    : { headerTextFirst: undefined, footerTextFirst: undefined }
+                )
+              }
+            />
+            首页另版
+          </label>
+          {hasFirstHf && (
+            <>
+              <label className="doc-hf-field">
+                首页页眉
+                <textarea
+                  className="tb-input doc-hf-textarea"
+                  rows={2}
+                  title="可多行：Enter 换行；留空沿用默认页眉"
+                  value={meta.headerTextFirst ?? ''}
+                  placeholder="留空沿用默认页眉"
+                  onChange={(e) => patchMeta({ headerTextFirst: e.target.value })}
+                />
+              </label>
+              <label className="doc-hf-field">
+                首页页脚
+                <textarea
+                  className="tb-input doc-hf-textarea"
+                  rows={2}
+                  title="可多行：Enter 换行；留空沿用默认页脚"
+                  value={meta.footerTextFirst ?? ''}
+                  placeholder="留空沿用默认页脚"
+                  onChange={(e) => patchMeta({ footerTextFirst: e.target.value })}
+                />
+              </label>
+            </>
+          )}
           <label className="doc-hf-field" title="水印写在页眉部件的 VML 形状里，Word/WPS 都能认；留空则移除">
             水印
             <input
@@ -3644,22 +3499,32 @@ function DocEditor({ tab }: Props) {
               onChange={(e) => patchMeta({ watermark: e.target.value || undefined })}
             />
           </label>
-          <label className="doc-hf-check" title="导出为 Word PAGE 域，每页自动编号">
+          <label className="doc-hf-check" title="在页脚追加 Word PAGE 域，每页自动编号">
             <input
               type="checkbox"
               checked={!!meta.footerPageNumber}
               onChange={(e) => patchMeta({ footerPageNumber: e.target.checked || undefined })}
             />
-            页码
+            页脚页码
           </label>
-          {meta.footerPageNumber && (
+          <label className="doc-hf-check" title="在页眉追加 Word PAGE 域，每页自动编号；格式可单独设置">
+            <input
+              type="checkbox"
+              checked={!!meta.headerPageNumber}
+              onChange={(e) => patchMeta({ headerPageNumber: e.target.checked || undefined })}
+            />
+            页眉页码
+          </label>
+          {meta.headerPageNumber && (
             <label className="doc-hf-field">
-              格式
+              页眉格式
               <select
                 className="tb-select"
-                value={meta.pageNumberFormat ?? 'cn'}
+                value={meta.headerPageNumberFormat ?? meta.pageNumberFormat ?? 'cn'}
                 onChange={(e) =>
-                  patchMeta({ pageNumberFormat: (e.target.value as PageNumberFormat) || undefined })
+                  patchMeta({
+                    headerPageNumberFormat: (e.target.value as PageNumberFormat) || undefined,
+                  })
                 }
               >
                 {PAGE_NUMBER_FORMATS.map((f) => (
@@ -3670,393 +3535,52 @@ function DocEditor({ tab }: Props) {
               </select>
             </label>
           )}
-          {(meta.headerText || meta.footerText || meta.footerPageNumber) && (
-            <button className="tb-btn" onClick={() => patchMeta({ headerText: undefined, footerText: undefined, footerPageNumber: undefined, pageNumberFormat: undefined })}>
+          {meta.footerPageNumber && (
+            <label className="doc-hf-field">
+              页脚格式
+              <select
+                className="tb-select"
+                value={meta.footerPageNumberFormat ?? meta.pageNumberFormat ?? 'cn'}
+                onChange={(e) =>
+                  patchMeta({
+                    footerPageNumberFormat: (e.target.value as PageNumberFormat) || undefined,
+                  })
+                }
+              >
+                {PAGE_NUMBER_FORMATS.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {(meta.headerText || meta.footerText || meta.headerPageNumber || meta.footerPageNumber || hasFirstHf) && (
+            <button className="tb-btn" onClick={() => patchMeta({ headerText: undefined, footerText: undefined, headerTextFirst: undefined, footerTextFirst: undefined, headerPageNumber: undefined, footerPageNumber: undefined, headerPageNumberFormat: undefined, footerPageNumberFormat: undefined, pageNumberFormat: undefined })}>
               清空
             </button>
           )}
         </div>
       )}
       {styleEdOpen && (
-        <div className="doc-style-panel">
-          <div className="doc-style-head">
-            <span className="editor-hint">
-              命名样式：定义一改，挂着该样式的段落/表格全文即时变；存盘导出写入 Word 样式表。
-              段落/字符/表格三类各在自己的维度上，手调格式（行距、逐格边框等）永远优先于样式，套用不清手调。
-            </span>
-            <button className="tb-btn" onClick={addDocStyle} title="新建一枚本文档的段落样式（自动命名 ooS1…），编辑后可在「样式」下拉里套用">
-              新建段落样式
-            </button>
-            <button className="tb-btn" onClick={addCharStyle} title="新建一枚字符样式（v0.113）：套到选中的文字上，只改字号/粗斜/颜色这类文字外观">
-              新建字符样式
-            </button>
-            <button className="tb-btn" onClick={addTableStyle} title="新建一枚表格样式（v0.114）：套到整张表上，管表线型/默认格边距/格底纹与表内文字，逐格手调仍优先">
-              新建表格样式
-            </button>
-          </div>
-          {styleList.length === 0 && (
-            <span className="editor-status">这份文档还没有命名样式——「新建样式」起一枚，或用带样式表的 docx 导入自动带进来</span>
-          )}
-          {styleList.map((s) => {
-            const builtin = BUILTIN_STYLE_IDS.test(s.id)
-            const num = (v: string) => (v === '' ? undefined : Number(v))
-            const conds = s.kind === 'table' ? (s.table?.cond ?? {}) : {}
-            const condKeys = TABLE_COND_TYPES.filter((t) => conds[t])
-            /** 条件层改动（v0.116）：动某一块只动那一块，不动同级其它部位 */
-            const patchCond = (type: TableCondType, p: Partial<TableCond> | null) =>
-              patchStyle(s.id, {
-                table: {
-                  ...(s.table ?? {}),
-                  cond: p === null ? { ...conds, [type]: undefined } : { ...conds, [type]: { ...(conds[type] ?? {}), ...p } },
-                },
-              })
-            return (
-              <>
-              <div
-                key={s.id}
-                className="doc-style-row"
-                title={builtin ? `${s.name}（${s.id}）：库内置样式，屏幕呈现与导出都走 Word 内置定义，这里只读` : `${s.id}${s.basedOn ? `，基于 ${s.basedOn}` : ''}`}
-              >
-                {builtin ? (
-                  <span className="doc-style-name">
-                    {s.name}
-                    <i className="doc-style-tag">内置</i>
-                  </span>
-                ) : s.kind === 'list' ? (
-                  <>
-                    <span className="doc-style-name">
-                      {s.name}
-                      <i className="doc-style-tag">符面</i>
-                    </span>
-                    <button
-                      className="tb-btn doc-style-del"
-                      onClick={() => removeDocStyle(s.id)}
-                      title="删除这条列表符面专字：只去掉屏幕上的 ::marker 规则，文档内容不动"
-                    >
-                      删
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <input
-                      className="tb-input doc-style-name"
-                      value={s.name}
-                      onChange={(e) => patchStyle(s.id, { name: e.target.value.trim() || s.id })}
-                    />
-                    <label className="doc-style-field" title="字号（像素，1px=0.75pt）">
-                      <input
-                        className="tb-input doc-style-num"
-                        type="number"
-                        step="0.5"
-                        min="5"
-                        value={s.run.sizePx ?? ''}
-                        placeholder="字号"
-                        onChange={(e) => patchStyle(s.id, { run: { ...s.run, sizePx: num(e.target.value) } })}
-                      />
-                    </label>
-                    <label className="doc-style-chk" title="粗体">
-                      <input
-                        type="checkbox"
-                        checked={!!s.run.bold}
-                        onChange={(e) => patchStyle(s.id, { run: { ...s.run, bold: e.target.checked || undefined } })}
-                      />
-                      粗
-                    </label>
-                    <label className="doc-style-chk" title="斜体">
-                      <input
-                        type="checkbox"
-                        checked={!!s.run.italic}
-                        onChange={(e) => patchStyle(s.id, { run: { ...s.run, italic: e.target.checked || undefined } })}
-                      />
-                      斜
-                    </label>
-                    <input
-                      className="doc-style-color"
-                      type="color"
-                      title="文字颜色"
-                      value={/^#[0-9a-f]{6}$/i.test(s.run.color ?? '') ? s.run.color! : '#000000'}
-                      onChange={(e) => patchStyle(s.id, { run: { ...s.run, color: e.target.value } })}
-                    />
-                    {s.kind === 'character' ? (
-                      <i className="doc-style-tag">字符</i>
-                    ) : s.kind === 'table' ? (
-                      <>
-                        <i className="doc-style-tag">表格</i>
-                        <span className="tb-sep" />
-                        {(() => {
-                          const t = s.table ?? {}
-                          const patchT = (p: Partial<NonNullable<DocxStyleInfo['table']>>) =>
-                            patchStyle(s.id, { table: { ...t, ...p } })
-                          const css = borderCss(bdSel.style, bdSel.pt, bdSel.hex)
-                          const on = (k: TableBdKey) => borderParts(t[k]) !== null
-                          const toggle = (k: TableBdKey) => patchT({ [k]: on(k) ? undefined : css })
-                          const padNum = (k: 'padTopPx' | 'padRightPx' | 'padBottomPx' | 'padLeftPx', v: string) => {
-                            const n = Number(v)
-                            patchT({ [k]: v === '' || !Number.isFinite(n) || n < 0 ? undefined : n })
-                          }
-                          return (
-                            <>
-                              <select
-                                className="tb-select"
-                                value={bdSel.style}
-                                title="边框线型：先选它，再点要加的边"
-                                onChange={(e) => setBdSel({ ...bdSel, style: e.target.value })}
-                              >
-                                {BORDER_STYLES.map((o) => (
-                                  <option key={o.css} value={o.css}>
-                                    {o.label}
-                                  </option>
-                                ))}
-                              </select>
-                              <select
-                                className="tb-select"
-                                value={String(bdSel.pt)}
-                                title="边框粗细（磅，Word 边框对话框的那几档）"
-                                onChange={(e) => setBdSel({ ...bdSel, pt: Number(e.target.value) })}
-                              >
-                                {BORDER_WIDTH_PT.map((p) => (
-                                  <option key={p} value={String(p)}>
-                                    {p} 磅
-                                  </option>
-                                ))}
-                              </select>
-                              <label className="tb-color" title="边框颜色">
-                                色
-                                <input type="color" value={bdSel.hex} onChange={(e) => setBdSel({ ...bdSel, hex: e.target.value })} />
-                              </label>
-                              {TABLE_BD_KEYS.map((k) =>
-                                btn(
-                                  TABLE_BD_LABEL[k],
-                                  () => toggle(k),
-                                  on(k),
-                                  `${on(k) ? '去掉' : '加上'}${TABLE_BD_LABEL[k]}（表级那一层，逐格手调的边框压得住它）`,
-                                ),
-                              )}
-                              <select
-                                className="tb-select"
-                                value={t.align ?? ''}
-                                title="整张表的水平位置（w:jc）"
-                                onChange={(e) => patchT({ align: e.target.value || undefined })}
-                              >
-                                <option value="">表位置</option>
-                                <option value="left">左</option>
-                                <option value="center">居中</option>
-                                <option value="right">右</option>
-                              </select>
-                              <label className="tb-color" title="默认格底纹（样式自己的 w:tcPr/w:shd，逐格底纹优先）">
-                                格底
-                                <input
-                                  type="color"
-                                  value={/^#[0-9a-f]{6}$/i.test(t.background ?? '') ? t.background! : '#ffffff'}
-                                  onChange={(e) => patchT({ background: e.target.value })}
-                                />
-                              </label>
-                              {btn('无底', () => patchT({ background: undefined }), false, '清掉默认格底纹')}
-                              {(['上', '右', '下', '左'] as const).map((lab, i) => {
-                                const key = (['padTopPx', 'padRightPx', 'padBottomPx', 'padLeftPx'] as const)[i]
-                                return (
-                                  <label key={key} className="doc-style-field" title={`格边距·${lab}（像素）`}>
-                                    <input
-                                      className="tb-input doc-style-num"
-                                      type="number"
-                                      step="1"
-                                      min="0"
-                                      value={t[key] ?? ''}
-                                      placeholder={`边${lab}`}
-                                      onChange={(e) => padNum(key, e.target.value)}
-                                    />
-                                  </label>
-                                )
-                              })}
-                              {btn(
-                                `条件 ${condKeys.length}`,
-                                () => setCondOpenId(condOpenId === s.id ? null : s.id),
-                                condOpenId === s.id,
-                                '条件层（v0.116）：按部位再压一层——首行加粗、奇偶行底纹、四角这一类',
-                              )}
-                            </>
-                          )
-                        })()}
-                      </>
-                    ) : (
-                      <>
-                    <select
-                      className="tb-select"
-                      value={s.para.align ?? ''}
-                      title="对齐"
-                      onChange={(e) => patchStyle(s.id, { para: { ...s.para, align: e.target.value || undefined } })}
-                    >
-                      <option value="">对齐</option>
-                      <option value="left">左</option>
-                      <option value="center">中</option>
-                      <option value="right">右</option>
-                      <option value="justify">两端</option>
-                    </select>
-                    <input
-                      className="tb-input doc-style-num"
-                      type="number"
-                      step="0.05"
-                      min="0"
-                      value={s.para.lineHeight ?? ''}
-                      placeholder="行距"
-                      title={s.para.lineRule === 'exact' || s.para.lineRule === 'atLeast' ? '绝对行距（像素）' : '行距倍数'}
-                      onChange={(e) => patchStyle(s.id, { para: { ...s.para, lineHeight: num(e.target.value) } })}
-                    />
-                    <select
-                      className="tb-select"
-                      value={s.para.lineRule ?? 'auto'}
-                      title="行距规则"
-                      onChange={(e) => patchStyle(s.id, { para: { ...s.para, lineRule: (e.target.value || 'auto') as DocxStyleInfo['para']['lineRule'] } })}
-                    >
-                      <option value="auto">倍</option>
-                      <option value="exact">固定</option>
-                      <option value="atLeast">最小</option>
-                    </select>
-                    <input
-                      className="tb-input doc-style-num"
-                      type="number"
-                      step="1"
-                      min="0"
-                      value={s.para.spaceBeforePx ?? ''}
-                      placeholder="段前"
-                      title="段前距（像素）"
-                      onChange={(e) => patchStyle(s.id, { para: { ...s.para, spaceBeforePx: num(e.target.value) } })}
-                    />
-                    <input
-                      className="tb-input doc-style-num"
-                      type="number"
-                      step="1"
-                      min="0"
-                      value={s.para.spaceAfterPx ?? ''}
-                      placeholder="段后"
-                      title="段后距（像素）"
-                      onChange={(e) => patchStyle(s.id, { para: { ...s.para, spaceAfterPx: num(e.target.value) } })}
-                    />
-                      </>
-                    )}
-                    <button                       className="tb-btn doc-style-del" onClick={() => removeDocStyle(s.id)} title="删除此样式，并摘掉全文对它的引用">
-                      删
-                    </button>
-                  </>
-                )}
-              </div>
-              {!builtin && s.kind === 'table' && condOpenId === s.id && (
-                <div className="doc-tblcond-panel">
-                  <div className="doc-tblcond-row">
-                    <select
-                      className="tb-select"
-                      value={condType}
-                      title="要加哪个部位"
-                      onChange={(e) => setCondType(e.target.value as TableCondType)}
-                    >
-                      {TABLE_COND_TYPES.filter((t) => !conds[t]).map((t) => (
-                        <option key={t} value={t}>
-                          {TABLE_COND_LABEL[t]}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      className="tb-btn"
-                      disabled={!condType || !!conds[condType]}
-                      onClick={() => condType && patchCond(condType, {})}
-                      title="加一块条件：Word 的「表样式」对话框里也是先勾部位再调样子"
-                    >
-                      加这个部位
-                    </button>
-                    <span className="editor-hint">
-                      按部位压一层：位置由行列现算（奇数行就是第 1、3、5…行），手调的逐格格式永远在上面。
-                      导出时连带给表写上 <code>w:tblLook</code> 这枚闸门：没有它，Word 认不出这些部位。
-                    </span>
-                  </div>
-                  {condKeys.length === 0 && <span className="editor-status">还没有条件层；上面选一个部位加上</span>}
-                  {condKeys.map((type) => {
-                    const c = conds[type]!
-                    const patchC = (p: Partial<TableCond>) => patchCond(type, p)
-                    const padNumC = (k: keyof TableCond, v: string) => {
-                      const n = Number(v)
-                      patchC({ [k]: v === '' || !Number.isFinite(n) || n < 0 ? undefined : n })
-                    }
-                    return (
-                      <div key={type} className="doc-tblcond-row">
-                        <span className="doc-tblcond-name" title={`w:tblStylePr w:type="${type}"`}>
-                          {TABLE_COND_LABEL[type]}
-                        </span>
-                        <label className="tb-color" title="这一部位的格底纹">
-                          底
-                          <input
-                            type="color"
-                            value={/^#[0-9a-f]{6}$/i.test(c.background ?? '') ? c.background! : '#ffffff'}
-                            onChange={(e) => patchC({ background: e.target.value })}
-                          />
-                        </label>
-                        <button className="tb-btn" onClick={() => patchC({ background: undefined })} title="不给底纹">
-                          无底
-                        </button>
-                        <label className="doc-style-chk" title="这一部位的文字加粗">
-                          <input type="checkbox" checked={!!c.bold} onChange={(e) => patchC({ bold: e.target.checked || undefined })} />
-                          粗
-                        </label>
-                        {(['上', '右', '下', '左'] as const).map((lab, i) => {
-                          const key = (['padTopPx', 'padRightPx', 'padBottomPx', 'padLeftPx'] as const)[i]
-                          return (
-                            <label key={key} className="doc-style-field" title={`格边距·${lab}（像素）`}>
-                              <input
-                                className="tb-input doc-style-num"
-                                type="number"
-                                step="1"
-                                min="0"
-                                value={c[key] ?? ''}
-                                placeholder={`边${lab}`}
-                                onChange={(e) => padNumC(key, e.target.value)}
-                              />
-                            </label>
-                          )
-                        })}
-                        <span className="tb-sep" />
-                        {CELL_EDGES.map((edge) => {
-                          const on = borderParts(c.borders?.[edge] ?? '') !== null
-                          const toggleBd = () => {
-                            const css = borderCss(bdSel.style, bdSel.pt, bdSel.hex)
-                            const next = { ...(c.borders ?? {}) }
-                            if (on) delete next[edge]
-                            else next[edge] = css
-                            patchC({ borders: next })
-                          }
-                          return btn(
-                            EDGE_LABEL[edge] ?? edge,
-                            toggleBd,
-                            on,
-                            `${on ? '去掉' : '加上'}${EDGE_LABEL[edge] ?? edge}的边框（线型/粗细/颜色按上方「表格」那支笔来）`,
-                          )
-                        })}
-                        <label className="doc-style-field" title="这一部位的行高（px，仅行型条件 firstRow/lastRow/奇数行/偶数行 在 Word 里生效）">
-                          <input
-                            className="tb-input doc-style-num"
-                            type="number"
-                            step="1"
-                            min="0"
-                            value={c.rowHeightPx ?? ''}
-                            placeholder="行高"
-                            onChange={(e) => {
-                              const n = Number(e.target.value)
-                              patchC({
-                                rowHeightPx: e.target.value === '' || !Number.isFinite(n) || n < 0 ? undefined : n,
-                              })
-                            }}
-                          />
-                        </label>
-                        <button className="tb-btn doc-style-del" onClick={() => patchCond(type, null)} title="去掉这一部位">
-                          删
-                        </button>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-              </>
-            )
-          })}
-        </div>
+        <Suspense fallback={<div className="doc-style-panel"><span className="editor-status">正在加载样式表…</span></div>}>
+          <DocStylePanel
+            styles={styleList}
+            bdSel={bdSel}
+            setBdSel={setBdSel}
+            onPatchStyle={patchStyle}
+            onAddParagraph={addDocStyle}
+            onAddCharacter={addCharStyle}
+            onAddTable={addTableStyle}
+            onRemoveStyle={removeDocStyle}
+            borderStyles={BORDER_STYLES}
+            borderWidths={BORDER_WIDTH_PT}
+            cellEdges={CELL_EDGES}
+            edgeLabel={EDGE_LABEL}
+            borderCss={borderCss}
+            borderParts={borderParts}
+          />
+        </Suspense>
       )}
       <div className="doc-body">
         {navOpen && (
@@ -4278,7 +3802,18 @@ function DocEditor({ tab }: Props) {
                 </div>
               </>
             )}
-            {meta.headerText && <div className="doc-hf doc-hf-head">{meta.headerText}</div>}
+            {(meta.headerText || meta.headerPageNumber) && (
+              <div className="doc-hf doc-hf-head">
+                {meta.headerText}
+                {meta.headerText && meta.headerPageNumber ? ' · ' : ''}
+                {meta.headerPageNumber && (
+                  <span className="doc-hf-page">
+                    {headPnPreview.before}[页码]{headPnPreview.after}
+                    {headPnPreview.total ? ' / [总页数]' : ''}
+                  </span>
+                )}
+              </div>
+            )}
             <div
               ref={wrapRef}
               className={eff.cols > 1 ? 'doc-cols' : undefined}
@@ -4330,8 +3865,8 @@ function DocEditor({ tab }: Props) {
                 {meta.footerText && meta.footerPageNumber ? ' · ' : ''}
                 {meta.footerPageNumber && (
                   <span className="doc-hf-page">
-                    {pnPreview.before}[页码]{pnPreview.after}
-                    {pnPreview.total ? ' / [总页数]' : ''}
+                    {footPnPreview.before}[页码]{footPnPreview.after}
+                    {footPnPreview.total ? ' / [总页数]' : ''}
                   </span>
                 )}
               </div>

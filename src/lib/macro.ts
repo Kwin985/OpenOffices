@@ -17,7 +17,7 @@
 
 import type { Editor } from '@tiptap/core'
 import { frPluginKey } from './find-replace'
-import { VBA_BOOK_SAMPLE } from './vba'
+import { VBA_BOOK_SAMPLE } from './vba-samples'
 
 export interface Macro {
   id: string

@@ -97,7 +97,7 @@ const names = (list) => list.map((b) => b.name).join(',')
 
 // ---- 6. 样式与旧守卫 ---------------------------------------------------
 {
-  const css = read('../src/index.css')
+  const css = read('../src/components/DocEditor.css') + read('../src/components/Workspace.css')
   check('复用大纲筛选条样式', /\.doc-outline-search \{/.test(css))
   check('复用清空按钮样式', /\.doc-outline-search-clear \{/.test(css))
   const old = read('../scripts/test-writer-bookmarks.mjs')

@@ -1234,25 +1234,55 @@ class OdtBuilder {
   }
 
   private stylesXml(): string {
+    const headText = this.meta?.headerText?.trim()
+    const headFirstText = this.meta?.headerTextFirst?.trim()
     const footText = this.meta?.footerText?.trim()
-    const withPage = this.meta?.footerPageNumber
-    const pn = pageNumberParts(this.meta?.pageNumberFormat)
+    const footFirstText = this.meta?.footerTextFirst?.trim()
+    const withHeadPage = this.meta?.headerPageNumber
+    const withFootPage = this.meta?.footerPageNumber
+    const headPn = pageNumberParts(this.meta?.headerPageNumberFormat ?? this.meta?.pageNumberFormat)
+    const footPn = pageNumberParts(this.meta?.footerPageNumberFormat ?? this.meta?.pageNumberFormat)
     // ODF 页码/总页数字段：缓存值写 1 / 3，应用打开后自行重算
     const pageField = `<text:page-number text:select-page="current">1</text:page-number>`
     const totalField = `<text:page-count>3</text:page-count>`
-    const pageRun = `${esc(pn.before)}${pageField}${esc(pn.after)}${pn.total ? ` / ${totalField}` : ''}`
-    let footer = ''
-    if (footText && withPage) {
-      footer = `<text:p text:style-name="Footer">${esc(footText)} · ${pageRun}</text:p>`
-    } else if (withPage) {
-      footer = `<text:p text:style-name="Footer">${pageRun}</text:p>`
-    } else if (footText) {
-      footer = `<text:p text:style-name="Footer">${esc(footText)}</text:p>`
+    const pageRun = (pn: { before: string; after: string; total: boolean }): string =>
+      `${esc(pn.before)}${pageField}${esc(pn.after)}${pn.total ? ` / ${totalField}` : ''}`
+    // v0.355：页眉/页脚串里的 \n 拆成多枚 text:p；页码只跟最后一段，
+    // 与 docx 写手同判，避免页码被挤到中间行。
+    const hfBody = (
+      text: string | undefined,
+      withPageNumber: boolean,
+      style: 'Header' | 'Footer',
+      pn: { before: string; after: string; total: boolean }
+    ): string => {
+      if (!text && !withPageNumber) return ''
+      const lines = text ? text.split(/\r?\n/) : ['']
+      return lines
+        .map((line, i) => {
+          const last = i === lines.length - 1
+          if (last && withPageNumber) {
+            const body = line ? `${esc(line)} · ${pageRun(pn)}` : pageRun(pn)
+            return `<text:p text:style-name="${style}">${body}</text:p>`
+          }
+          return `<text:p text:style-name="${style}">${esc(line)}</text:p>`
+        })
+        .join('')
     }
-    const headerText = this.meta?.headerText?.trim()
+    const footerBody = (text: string | undefined, withPageNumber: boolean): string =>
+      hfBody(text, withPageNumber, 'Footer', footPn)
+    const headerBody = (text: string | undefined, withPageNumber: boolean): string =>
+      hfBody(text, withPageNumber, 'Header', headPn)
+    const headerXml = (text: string | undefined, tag = 'header', withPageNumber = false): string => {
+      const body = headerBody(text, withPageNumber)
+      return body ? `<style:${tag}>${body}</style:${tag}>` : ''
+    }
+    const footerXml = (body: string, tag = 'footer'): string =>
+      body ? `<style:${tag}>${body}</style:${tag}>` : ''
     const master = `<style:master-page style:name="Standard" style:page-layout-name="pm1">${
-      headerText ? `<style:header><text:p text:style-name="Header">${esc(headerText)}</text:p></style:header>` : ''
-    }${footer ? `<style:footer>${footer}</style:footer>` : ''}</style:master-page>`
+      headerXml(headText, 'header', !!withHeadPage)
+    }${headFirstText ? headerXml(headFirstText, 'header-first', !!withHeadPage) : ''}${footerXml(
+      footerBody(footText, !!withFootPage)
+    )}${footFirstText ? footerXml(footerBody(footFirstText, !!withFootPage), 'footer-first') : ''}</style:master-page>`
     const stylesNS = NS.split(' ')
       .filter((p) => /office|style|text|fo/.test(p))
       .join(' ')
@@ -1261,6 +1291,11 @@ class OdtBuilder {
     const pageProps =
       `<style:page-layout-properties ` +
       `fo:page-width="${mm2cm(pg.w)}" fo:page-height="${mm2cm(pg.h)}" ` +
+      // v0.351：ODT 的纸张方向是 page-layout-properties 上的 style:print-orientation；
+      // 与 docx 写手同一条判据（显式 orient 优先，没声明时宽>高即横版）。
+      (pg.orient === 'landscape' || (pg.orient !== 'portrait' && pg.w > pg.h)
+        ? `style:print-orientation="landscape" `
+        : '') +
       `fo:margin-top="${mm2cm(pg.margin.top)}" fo:margin-bottom="${mm2cm(pg.margin.bottom)}" ` +
       `fo:margin-left="${mm2cm(pg.margin.left)}" fo:margin-right="${mm2cm(pg.margin.right)}" ` +
       (borderAttrs ? `${borderAttrs} ` : '') +
@@ -1566,7 +1601,8 @@ const hfLine = (el: Element): string => {
         continue
       }
       if (t === 'tab' || t === 'line-break') {
-        s += ' '
+        // v0.355：text:line-break 是段内换行，回读成 \n，别再压成空格
+        s += t === 'line-break' ? '\n' : ' '
         continue
       }
       walk(e)
@@ -1581,19 +1617,25 @@ const hfText = (el: Element | null | undefined): string => {
   const lines: string[] = []
   for (const b of Array.from(el.getElementsByTagNameNS('*', '*'))) {
     if (b.localName !== 'p' && b.localName !== 'h') continue
-    const t = hfLine(b)
-    if (t) lines.push(t)
+    // v0.355：空段也留一行，否则「A\n\nB」回读会塌成「A\nB」
+    lines.push(hfLine(b))
   }
-  return lines.join(' ')
+  return lines.join('\n').replace(/^\n+|\n+$/g, '')
 }
 
-// 页码档里的作者字面残骸：缓存既已不进串，「第 页」「- -」「/ 」这类包裹符就没了数字上下文，
-// 只能按 token 剥——与 docx 读手那一头的 stripPageTokens 同判（那边剥的是 PAGE 域的邻接字面）。
+// 页码档里的作者字面残骸：缓存既已按域元素整棵跳过，「第 页」「- -」「/ 」这类包裹符
+// 就没了数字上下文，只能按 token 剥；v0.356 起不再把纯数字当残骸，作者自己的 2024 要留住。
+// v0.355：逐行剥，保住多段页眉的 \n。
 const stripPageTokens = (t: string) =>
   t
-    .split(/\s+/)
-    .filter((x) => x && x !== '第' && x !== '页' && x !== '共' && x !== '·' && x !== '-' && x !== '/' && !/^\d+$/.test(x))
-    .join(' ')
+    .split('\n')
+    .map((line) =>
+      line
+        .split(/\s+/)
+        .filter((x) => x && x !== '第' && x !== '页' && x !== '共' && x !== '·' && x !== '-' && x !== '/')
+        .join(' ')
+    )
+    .join('\n')
 
 export async function odtToHtml(
   bytes: Uint8Array,
@@ -2743,8 +2785,21 @@ export async function odtToHtml(
     const plain = (n: Element | null | undefined) => (n ? (n.textContent ?? '').replace(/\s+/g, ' ').trim() : '')
     const header = master ? pick(master, 'header') : null
     const footer = master ? pick(master, 'footer') : null
-    const headText = hfText(header)
-    if (headText) meta.headerText = headText
+    // v0.353：页眉与页脚各认一枚页码槽；v0.354 起两枚各带格式，common 只做旧档兜底。
+    if (header) {
+      const kids = allDescOf(header)
+      const hasPage = kids.some((x) => x.localName === 'page-number')
+      const hasCount = kids.some((x) => x.localName === 'page-count')
+      const raw = plain(header)
+      let head = hfText(header)
+      if (hasPage) {
+        meta.headerPageNumber = true
+        meta.headerPageNumberFormat = detectPageFormat(raw, hasCount)
+        meta.pageNumberFormat = meta.headerPageNumberFormat
+        head = stripPageTokens(head)
+      }
+      if (head) meta.headerText = head
+    }
     if (footer) {
       const kids = allDescOf(footer)
       const hasPage = kids.some((x) => x.localName === 'page-number')
@@ -2755,7 +2810,8 @@ export async function odtToHtml(
       let foot = hfText(footer)
       if (hasPage) {
         meta.footerPageNumber = true
-        meta.pageNumberFormat = detectPageFormat(raw, hasCount)
+        meta.footerPageNumberFormat = detectPageFormat(raw, hasCount)
+        meta.pageNumberFormat = meta.footerPageNumberFormat
         foot = stripPageTokens(foot)
       }
       if (foot) meta.footerText = foot
@@ -2764,15 +2820,17 @@ export async function odtToHtml(
     // **另一份作者字面**而不是默认那份的影子（真件 5 件 7 枚里 6 枚与基档字面不同）。取字仍走 `hfText` 那把尺。
     // 两枚决定记在案：① `pick` 只看 localName 不看命名空间，故 LibreOffice 写 `loext:header-first` 的那一族
     // 一并接住（真件 4 枚 58 字；规格里没有这一族，Word 16.0 整枚丢弃，但它们是作者打的字且 LibreOffice 自己认得回读）；
-    // ② 变体档里只要住着页码/总页数域就整枚不吃——DocMeta 只有基档那一枚 `footerPageNumber`，
-    // 给变体上屏一串「第 页」而没有页码，那是谎话而不是账（真件 7 枚带此域 0 枚，故不损失任何字）。
+    // ② 变体档里若住着页码/总页数域，只剥页码缓存而保留作者字面（v0.352 起；此前整枚不吃是因为
+    // DocMeta 只有基档那一枚 `footerPageNumber`——v0.353 起页眉/页脚各有一枚页码槽，首页另版仍复用基档开关）。
     // 只从基档那一枚 master-page 上取，跨枚不回退；`-left`/`-right` 偶数页那一层本轮明不吃（77 枚真件里
     // 声明镜像版式的 0 件：`style:extra-page-layout` 与 `fo:break-before="left"` 各 0 枚）。
     const hfVar = (el: Element | null | undefined): string => {
       if (!el) return ''
       const f = allDescOf(el)
-      if (f.some((x) => x.localName === 'page-number' || x.localName === 'page-count')) return ''
-      return hfText(el)
+      const text = hfText(el)
+      return f.some((x) => x.localName === 'page-number' || x.localName === 'page-count')
+        ? stripPageTokens(text)
+        : text
     }
     const headFirst = hfVar(master ? pick(master, 'header-first') : null)
     if (headFirst) meta.headerTextFirst = headFirst
@@ -2792,7 +2850,12 @@ export async function odtToHtml(
     const plp = (plpEl ? pick(plpEl, 'page-layout-properties') : null) ?? firstPlp
     const pw = cm2mm(plp?.getAttribute('fo:page-width') ?? null)
     const ph = cm2mm(plp?.getAttribute('fo:page-height') ?? null)
+    // v0.351：ODF 的 style:print-orientation 与 fo:page-width/height 分开存；
+    // 只认两档字面，脏值不发（宁可不写方向，也不把纸翻错）。
+    const orientRaw = plp?.getAttribute('style:print-orientation') ?? null
+    const orient = orientRaw === 'portrait' || orientRaw === 'landscape' ? orientRaw : undefined
     const page: PageSetup = {}
+    if (orient) page.orient = orient
     // v0.193：页面边框（page-layout-properties 的 fo:border / fo:padding）。
     // 读回来就进 DocMeta.page.pageBorders，DocEditor 的页面设置面板与 docx 写手共用这一格。
     const pageBorders = parseOdtPageBorderAttrs({
@@ -2804,7 +2867,9 @@ export async function odtToHtml(
     if (pageBorders) page.pageBorders = pageBorders
     if (pw && ph) {
       const near = (a: number, b: number) => Math.abs(a - b) < 1.5
-      const size = near(pw, 210) && near(ph, 297) ? 'A4' : near(pw, 215.9) && near(ph, 279.4) ? 'Letter' : 'custom'
+      const isA4 = (near(pw, 210) && near(ph, 297)) || (orient === 'landscape' && near(pw, 297) && near(ph, 210))
+      const isLetter = (near(pw, 215.9) && near(ph, 279.4)) || (orient === 'landscape' && near(pw, 279.4) && near(ph, 215.9))
+      const size = isA4 ? 'A4' : isLetter ? 'Letter' : 'custom'
       const r1 = (v: number) => Math.round(v * 10) / 10
       const margin: Partial<PageMargin> = {}
       const mt = cm2mm(plp?.getAttribute('fo:margin-top') ?? null)

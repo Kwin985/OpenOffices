@@ -124,7 +124,7 @@ const ids = (list) => list.map((a) => a.id).join(',')
 
 // ---- 8. 样式 -----------------------------------------------------------
 {
-  const css = read('../src/index.css')
+  const css = read('../src/components/PdfViewer.css')
   check('标注筛选行样式', /\.pdf-annos-tools \{/.test(css))
   check('筛选行不随列表滚动', /\.pdf-annos-tools \{[^}]*flex: 0 0 auto/.test(css))
   check('筛选行有底部分隔线', /\.pdf-annos-tools \{[^}]*border-bottom: 1px solid var\(--border\)/.test(css))

@@ -1,10 +1,14 @@
 import { confirm } from '@tauri-apps/plugin-dialog'
 import { useApp } from '../store'
-import { baseName, kindOfPath } from './fs'
+import { baseName, kindOfPath } from './path'
+import { prefetchEditor } from './prewarm'
 
 export function openPath(path: string): boolean {
   const kind = kindOfPath(path)
   if (!kind) return false
+  // 所有文件入口（打开文件、拖拽、Ctrl+O、文件关联、启动 argv）共用这一拍：
+  // 先把对应编辑器 chunk 取起来，再挂标签。prefetchEditor 与挂载点共享模块 promise。
+  prefetchEditor(kind)
   const { markRecent, openTab } = useApp.getState()
   markRecent(path, kind)
   openTab({ kind, title: baseName(path), path })

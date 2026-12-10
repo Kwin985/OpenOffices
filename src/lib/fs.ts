@@ -1,7 +1,11 @@
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { readTextFile, writeTextFile, readFile, writeFile } from '@tauri-apps/plugin-fs'
-import type { DocKind } from '../store'
+
+const SHEET_EXTS = ['xlsx', 'xls', 'ods', 'csv']
+const DOC_EXTS = ['docx', 'odoc', 'odt']
+const PPT_EXTS = ['pptx', 'ppt', 'opd']
+const PDF_EXTS = ['pdf']
 
 // s=OOXML 边框样式名（thin/medium/dashed/dotted/double/hair/thick/…），c=#rrggbb
 export interface BorderLine {
@@ -398,25 +402,6 @@ export interface WorkbookPayload {
   srcPath?: string
   /** 用户定义名称（Univer 装不下，侧通道原样带回；xlsx 读侧才填） */
   definedNames?: DefinedNamePayload[]
-}
-
-const SHEET_EXTS = ['xlsx', 'xls', 'ods', 'csv']
-const DOC_EXTS = ['docx', 'odoc', 'odt']
-const PPT_EXTS = ['pptx', 'ppt', 'opd']
-const PDF_EXTS = ['pdf']
-
-export function kindOfPath(path: string): DocKind | undefined {
-  const ext = path.split('.').pop()?.toLowerCase() ?? ''
-  if (SHEET_EXTS.includes(ext)) return 'sheet'
-  if (DOC_EXTS.includes(ext)) return 'doc'
-  if (PPT_EXTS.includes(ext)) return 'ppt'
-  if (PDF_EXTS.includes(ext)) return 'pdf'
-  return undefined
-}
-
-export function baseName(path: string): string {
-  const parts = path.split(/[\\/]/)
-  return parts[parts.length - 1] || path
 }
 
 export async function pickOpenFile(): Promise<string | null> {

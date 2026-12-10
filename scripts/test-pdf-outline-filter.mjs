@@ -106,7 +106,7 @@ const entries = [
 
 // ---- 7. 样式 -----------------------------------------------------------
 {
-  const css = read('../src/index.css')
+  const css = read('../src/components/PdfViewer.css')
   check('大纲工具栏样式存在', /\.pdf-outline-tools \{/.test(css))
   check('筛选输入样式存在', /\.pdf-outline-search \{/.test(css))
   check('清空按钮样式存在', /\.pdf-outline-search-clear \{/.test(css))

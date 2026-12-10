@@ -89,7 +89,7 @@ async function main() {
   check('行缓存不因 pageBusy 重造（依赖表未加 pageBusy）',
     /\}, \[sideOpen, sideTab, numPages, sizes, est, gotoPage\]\)/.test(ui))
 
-  const css = read('../src/index.css')
+  const css = read('../src/components/PdfViewer.css')
   check('抓取光标只加在可拖动缩略图上', /\.pdf-thumb\[draggable='true'\] \{\s*cursor: grab;/.test(css))
   check('拖动中抓取光标', /\.pdf-thumb\[draggable='true'\]:active \{\s*cursor: grabbing;/.test(css))
   check('落点虚线框', /\.pdf-thumb\.pdf-thumb-drop \{[^}]*outline: 2px dashed var\(--accent\)/.test(css))

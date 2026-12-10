@@ -79,8 +79,8 @@ const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8')
   const seg = ui.slice(ui.indexOf("btn('⏮'"), ui.indexOf("btn('⏭'") + 80)
   check('组件：工具条段内不再手写 Math.max / Math.min 钳制',
     !/Math\.max\(1, curPage/.test(seg) && !/Math\.min\(numPages, curPage/.test(seg))
-  check('组件：输入框越界交给 gotoPage（不再静默不跳）',
-    /if \(doc && Number\.isFinite\(n\)\) gotoPage\(n\)/.test(seg))
+  check('组件：页码框提交走 commitPageInput（不再每键跳）',
+    /onBlur=\{commitPageInput\}/.test(seg) && !/onChange=\{\(e\)[\s\S]{0,160}gotoPage/.test(seg))
   check('组件：首页/末页按钮都在', /⏮/.test(ui) && /⏭/.test(ui))
 }
 

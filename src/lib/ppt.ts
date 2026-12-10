@@ -1,3 +1,5 @@
+import { THEMES, type DeckTheme } from './ppt-themes'
+
 export type SlideLayout = 'title' | 'bullets' | 'image' | 'blank'
 
 export type SlideTransition = 'fade' | 'push' | 'wipe' | 'split'
@@ -171,14 +173,6 @@ export interface SlideShape {
   animDur?: number
 }
 
-export interface DeckTheme {
-  id: string
-  name: string
-  bg: string
-  fg: string
-  accent: string
-}
-
 export interface Deck {
   app: 'openoffices'
   kind: 'deck'
@@ -189,14 +183,8 @@ export interface Deck {
   master?: MasterStyle
 }
 
-export const THEMES: DeckTheme[] = [
-  { id: 'default', name: '简洁白', bg: '#ffffff', fg: '#1f2329', accent: '#2c66d4' },
-  { id: 'dark', name: '深夜蓝', bg: '#141a2b', fg: '#e8ecf5', accent: '#5b8cff' },
-  { id: 'gray', name: '商务灰', bg: '#f2f3f5', fg: '#33383f', accent: '#4e5969' },
-  { id: 'warm', name: '暖阳橙', bg: '#fff8ef', fg: '#4a3520', accent: '#e8732a' },
-  { id: 'green', name: '墨绿青', bg: '#f0f7f2', fg: '#1e3a2b', accent: '#21a366' },
-  { id: 'rose', name: '樱桃红', bg: '#fff5f5', fg: '#4a1f24', accent: '#d43c4f' },
-]
+export { THEMES }
+export type { DeckTheme }
 
 export function themeOf(id: string): DeckTheme {
   return THEMES.find((t) => t.id === id) ?? THEMES[0]

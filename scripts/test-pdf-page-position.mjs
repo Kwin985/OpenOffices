@@ -87,8 +87,8 @@ const at = (i) => tops[i]
   const src = read('../src/components/PdfViewer.tsx')
   check('引入 pageAtViewportTop',
     /import \{ pageScrollTarget, pageAtViewportTop, visiblePageRange \} from '\.\.\/lib\/pdf-scroll'/.test(src))
-  check('滚动容器用 children 当页序',
-    /const pages = el\.children/.test(src))
+  check('滚动容器按 data-page 取真实页壳',
+    /const pages = el\.querySelectorAll<HTMLElement>\('\[data-page\]'\)/.test(src))
   check('二分读取页顶并传视口顶',
     /pageAtViewportTop\(\s*pages\.length,\s*\(i\) => pages\[i\]\.getBoundingClientRect\(\)\.top,\s*el\.getBoundingClientRect\(\)\.top \+ 2,?\s*\)/.test(src))
   check('滚动里不再逐页 querySelectorAll + getBoundingClientRect',

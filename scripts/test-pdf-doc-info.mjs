@@ -1,7 +1,8 @@
 // v0.308 守卫：PDF 文档属性面板 / 可访问性基线 / 元数据写回。
+// v0.316 扩：第一页 TextContent.lang 的文档 /Lang 只读读取。
 //
-// 借鉴 Weavon embedded PDF engine 把信息字典与 /MarkInfo 当一等状态的做法；
-// 这里只钉可读取、可编辑、可写回的那一层，不冒充 PDF/UA 合规认证。
+// 借鉴 Weavon embedded PDF engine 把信息字典、/MarkInfo 与 PDF/UA 状态当一等状态
+// 的做法；这里只钉可读取、可编辑、可写回的那一层，不冒充 PDF/UA 合规认证。
 
 import fs from 'node:fs'
 import {
@@ -10,6 +11,7 @@ import {
   applyPdfInfo,
   normalizePdfInfo,
   pdfDateLabel,
+  pdfDocumentLanguage,
   pdfInfoAccessibility,
   pdfInfoDirtyFields,
   pdfInfoFromInfo,
@@ -23,7 +25,7 @@ const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringi
 const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8')
 
 const ui = read('../src/components/PdfViewer.tsx')
-const css = read('../src/index.css')
+const css = read('../src/components/PdfViewer.css')
 
 // ---- 1. 信息字典映射 ---------------------------------------------------
 {
@@ -166,6 +168,15 @@ const css = read('../src/index.css')
   eq('MarkInfo 空对象', pdfInfoAccessibility(info, {}).marked, false)
   eq('Suspects true', pdfInfoAccessibility(info, { Suspects: true }).suspects, true)
   eq('Suspects 缺省 false', pdfInfoAccessibility(info, { Marked: true }).suspects, false)
+
+  eq('文档语言 null 为空', pdfDocumentLanguage(null), '')
+  eq('文档语言 undefined 为空', pdfDocumentLanguage(undefined), '')
+  eq('文档语言缺 lang 为空', pdfDocumentLanguage({}), '')
+  eq('文档语言去首尾空白', pdfDocumentLanguage({ lang: '  zh-CN  ' }), 'zh-CN')
+  eq('文档语言保留 BCP-47', pdfDocumentLanguage({ lang: 'zh-Hans-CN' }), 'zh-Hans-CN')
+  eq('文档语言空串', pdfDocumentLanguage({ lang: '   ' }), '')
+  eq('文档语言非字符串不硬转', pdfDocumentLanguage({ lang: 42 }), '')
+  eq('文档语言 null 值', pdfDocumentLanguage({ lang: null }), '')
 }
 
 // ---- 6. 接线：PdfViewer 与 CSS -----------------------------------------
@@ -174,6 +185,15 @@ const css = read('../src/index.css')
   check('侧栏页签含 info', /'thumbs' \| 'outline' \| 'annos' \| 'pages' \| 'info'/.test(ui))
   check('侧栏有属性按钮', /sideTab === 'info' \? ' on' : ''[\s\S]{0,160}>[\s\S]{0,40}属性/.test(ui))
   check('读元数据与 MarkInfo 并行', /Promise\.all\(\[[\s\S]{0,120}d\.getMetadata\(\)[\s\S]{0,120}d\.getMarkInfo\(\)\.catch\(\(\) => null\)/.test(ui))
+  check('语言走 TextContent.lang', /pdfDocumentLanguage\(tc\)/.test(ui))
+  check('语言取第一页', /d\.getPage\(1\)[\s\S]{0,80}getTextContent\(\)/.test(ui))
+  check('语言按 doc 缓存', /docLangRef\.current\?\.doc === d/.test(ui))
+  check('属性页触发语言读取', /void loadDocLang\(d\)/.test(ui))
+  check('语言读取状态', /const \[pdfLang, setPdfLang\] = useState<string \| null>\(null\)/.test(ui))
+  check('语言错误状态', /const \[pdfLangError, setPdfLangError\] = useState\(false\)/.test(ui))
+  check('换文档复位语言', /setPdfLang\(null\)[\s\S]{0,80}setPdfLangError\(false\)/.test(ui))
+  check('显示文档语言', /文档语言（\/Lang）：\{pdfLangError \? '读取失败' : pdfLang === null \? '读取中…' : pdfLang \|\| '未声明'\}/.test(ui))
+  check('语言不验证 BCP-47', /只读，不验证 BCP-47/.test(ui))
   check('读取有旧请求序号守卫', /seq !== infoLoadSeq\.current/.test(ui))
   check('换文档复位属性', /infoDocRef\.current = null[\s\S]{0,160}setPdfInfo\(EMPTY_PDF_INFO\)[\s\S]{0,160}setPdfDraft\(EMPTY_PDF_INFO\)/.test(ui))
   check('属性面板按字段表渲染', /PDF_INFO_EDITABLES\.map\(\(f\) =>/.test(ui))
@@ -189,7 +209,7 @@ const css = read('../src/index.css')
   check('不写 Creator/Producer', !/pdoc\.setCreator\(|pdoc\.setProducer\(/.test(ui))
   check('成功后同步快照', /setPdfInfo\(info\)[\s\S]{0,80}setPdfDraft\(info\)/.test(ui))
   check('可访问性只报标题与标记', /标题：\{infoAccess\.hasTitle \? '已填' : '为空'\}/.test(ui) && /结构标记：\{infoAccess\.marked \? '已标记' : '未标记'\}/.test(ui))
-  check('不冒充 PDF/UA 合规', /PDF\/UA 还需要结构树、语言与替代文本，这里不冒充合规认证/.test(ui))
+  check('不冒充 PDF/UA 合规', /PDF\/UA 还需要完整结构树、替代文本与一致性校验，这里不冒充合规认证/.test(ui))
   check('面板样式存在', /\.pdf-info \{/.test(css) && /\.pdf-info-row \{/.test(css) && /\.pdf-info-a11y \{/.test(css))
 }
 

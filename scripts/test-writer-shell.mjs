@@ -71,7 +71,7 @@ const read = (rel) => fs.readFileSync(new URL(rel, import.meta.url), 'utf8')
 
 {
   const src = read('../src/components/DocEditor.tsx')
-  const css = read('../src/index.css')
+  const css = read('../src/components/DocEditor.css') + read('../src/components/Workspace.css')
   check('接线：缩放接进纸面 style', /padding:[^\n]+\n\s+zoom,/.test(src))
   check('接线：Ctrl+滚轮监听挂在 .doc-scroll', src.includes('ref={scrollRef}') && src.includes("addEventListener('wheel'"))
   check('接线：右键入口 preventDefault 后开菜单', src.includes('onContextMenu={(e) =>') && src.includes('setCtxMenu({ x: e.clientX'))
@@ -117,7 +117,7 @@ const read = (rel) => fs.readFileSync(new URL(rel, import.meta.url), 'utf8')
   eq('预览：负内容兜一页', estimatePages(-500, 1000, 100, 100), 1)
 
   const src = read('../src/components/DocEditor.tsx')
-  const css = read('../src/index.css')
+  const css = read('../src/components/DocEditor.css') + read('../src/components/Workspace.css')
   const lib = read('../src/lib/print-preview.ts')
   check('预览：工具条与预览条都接状态函数', src.includes('previewUi(previewOpen).showPreviewBar'))
   check('预览：切只读（setEditable；统计面板也走同一闸）',

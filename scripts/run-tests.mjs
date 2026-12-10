@@ -47,6 +47,10 @@ const OPTIONAL = new Map([])
 const TIMEOUTS = new Map([
   ['test-pptx-corpus.mjs', 480_000],
   ['test-collab.mjs', 660_000],
+  // 本机实测约 196s：默认 180s 会先杀掉一个已经 25/25 的测试，单跑却 PASS。
+  ['test-writer-ruler-perf.mjs', 300_000],
+  // xlsx 变异往返在本机也会越过默认 180s；单跑已 12/12，别让外层先杀。
+  ['test-sheet-roundtrip.mjs', 300_000],
 ])
 
 const files = readdirSync(`${root}scripts`)

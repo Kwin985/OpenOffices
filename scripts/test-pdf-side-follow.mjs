@@ -13,7 +13,7 @@ const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringi
 const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8')
 
 const ui = read('../src/components/PdfViewer.tsx')
-const css = read('../src/index.css')
+const css = read('../src/components/PdfViewer.css')
 
 // ---- 1. 几何口径（PDF 用的是同一枚纯函数） ------------------------------
 {

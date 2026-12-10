@@ -9,7 +9,7 @@
  * 第四型（b49，kind='list'）不挂标签：它按 ODT 读手留在 `<ul>` 上的 `data-oo-bullet-font` 出
  * 一条 scoped 的 `li::marker{font-family}`——只换符面字族而不拖正文，这是行内属性给不了的形状。
  */
-import { BUILTIN_STYLE_IDS, type DocxStyleInfo, type TableCondType } from './docx'
+import { BUILTIN_STYLE_IDS, type DocxStyleInfo, type TableCondType } from './docx-light'
 import { CELL_EDGES } from './cell-style'
 
 /** styleId 会原样进 CSS 属性选择器，反斜杠和引号必须先处理（Word 的 id 一般是 NCName，但别赌） */

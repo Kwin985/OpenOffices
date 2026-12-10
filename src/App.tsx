@@ -6,9 +6,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { message, confirm } from '@tauri-apps/plugin-dialog'
 import { useApp } from './store'
 import Home from './components/Home'
-import { pickOpenFile } from './lib/fs'
+import { loadFs } from './lib/fs-load'
 import { openPath, reopenClosedTab, requestCloseTab } from './lib/open'
-import { startEditorPrewarm } from './lib/prewarm'
+import { startEditorPrewarm, prefetchEditor } from './lib/prewarm'
 import { saveTab } from './lib/registry'
 import { loadWorkspace, peekWorkspace } from './lib/editors'
 
@@ -97,9 +97,11 @@ function MainApp() {
         saveTab(activeId, e.shiftKey)
       } else if (k === 'o') {
         e.preventDefault()
-        void pickOpenFile().then((p) => {
+        void (async () => {
+          const { pickOpenFile } = await loadFs()
+          const p = await pickOpenFile()
           if (p) openPath(p)
-        })
+        })()
       } else if (k === 'w' && activeId) {
         e.preventDefault()
         void requestCloseTab(activeId)
@@ -110,6 +112,7 @@ function MainApp() {
         if (!e.repeat) reopenClosedTab()
       } else if (k === 'n') {
         e.preventDefault()
+        prefetchEditor('doc')
         openTab({ kind: 'doc', title: '未命名文档' })
       } else if (k === 'tab') {
         e.preventDefault()

@@ -3,8 +3,31 @@
 // 其余协议（javascript/data/file/vbscript 等）一律丢弃——PDF 是不可信输入。
 
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import { pdfPageTargetLabel } from './pdf-page-labels'
 
 const SAFE_SCHEMES = new Set(['http', 'https', 'mailto', 'tel'])
+
+export interface PdfLinkTargetLike {
+  url?: string
+  targetPage?: number
+}
+
+/** 链接列表的显示目标：安全外链原样显示，内部页跳转带 PageLabels，非法目标为空。 */
+export function pdfLinkTargetLabel(
+  link: PdfLinkTargetLike,
+  labels: readonly string[] | null | undefined,
+): string {
+  const url = sanitizePdfLinkUrl(link.url)
+  if (url) return url
+  if (
+    typeof link.targetPage === 'number' &&
+    Number.isFinite(link.targetPage) &&
+    link.targetPage >= 1
+  ) {
+    return pdfPageTargetLabel(labels, link.targetPage)
+  }
+  return ''
+}
 
 /** 外部链接协议白名单；不合法/相对路径/控制字符一律返回 undefined。 */
 export function sanitizePdfLinkUrl(raw: unknown): string | undefined {

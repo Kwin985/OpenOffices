@@ -108,7 +108,7 @@ const oldCount = (doc) => revisionRanges(doc, 'revIns').length + revisionRanges(
     /const pendingRevs = useMemo\(\(\) => \(revDoc \? revisionCountIn\(revDoc\) : 0\), \[revDoc\]\)/.test(src))
   check('旧的每次 render 直接 revisionCount(editor) 已移除',
     !/const pendingRevs = editor \? revisionCount\(editor\) : 0/.test(src))
-  check('导入 useMemo', /import \{ memo, useEffect, useMemo, useRef, useState/.test(src))
+  check('导入 useMemo', /import \{[^}]*\bmemo\b[^}]*\buseMemo\b/.test(src))
 }
 
 console.log(`通过 ${ok.length} 项` + (bad.length ? `，**失败 ${bad.length} 项**` : '，失败 0 项'))

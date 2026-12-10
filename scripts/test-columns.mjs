@@ -69,7 +69,8 @@ const outXml = await (await JSZip.loadAsync(outBytes)).file('word/document.xml')
 {
   const writer = read('../src/lib/docx.ts')
   const reader = read('../src/lib/docx-fidelity.ts')
-  const ui = read('../src/components/DocEditor.tsx')
+  const ui = read('../src/components/DocPagePanel.tsx')
+  const model = read('../src/lib/docx-light.ts')
   // `<w:color` 是 `<w:col` 的前缀，反向判据要收边，否则假红
   check('写手：用 Column 原生槽（不手搓 w:col 字符串）',
     /new Column\(\{ width: c\.w/.test(writer) && !/<w:col[\s/>]/.test(writer))
@@ -79,11 +80,11 @@ const outXml = await (await JSZip.loadAsync(outBytes)).file('word/document.xml')
   check('读手：逐栏表走 attr 单漏斗（不用 attrNum 双漏斗）',
     /Number\(attr\(c, 'w:w'\)\)/.test(reader) && !/attrNum\(c, 'w:w'\)/.test(reader))
   check('模型：PageSetup / DocxSection 各带 colsLayout',
-    (writer.match(/colsLayout\?: \{ equalWidth\?: boolean; widths\?: \{ w: number; space\?: number \}\[\] \}/g) ?? []).length >= 2)
-  check('pageSetupOf 不换算缇', /if \(s\.colsLayout\) page\.colsLayout = s\.colsLayout/.test(writer))
+    (model.match(/colsLayout\?: \{ equalWidth\?: boolean; widths\?: \{ w: number; space\?: number \}\[\] \}/g) ?? []).length >= 2)
+  check('pageSetupOf 不换算缇', /if \(s\.colsLayout\) page\.colsLayout = s\.colsLayout/.test(model))
   check('UI：不等宽开关与逐栏宽输入在位',
     /checked=\{!!eff\.colsLayout\?\.widths\?\.length\}/.test(ui)
-      && /栏宽\(缇\)/.test(ui) && /setPg\(\{ colsLayout:/.test(ui))
+      && /栏宽\(缇\)/.test(ui) && /onPatch\(\{ colsLayout:/.test(ui))
   check('诚实边界：面板 title 明写屏上等宽、只管往返',
     /屏上 CSS columns 只能等宽[\s\S]{0,80}docx 往返/.test(ui))
 }

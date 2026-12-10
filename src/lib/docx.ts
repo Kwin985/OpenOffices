@@ -58,6 +58,30 @@ import { decodeEnt } from './ooxml'
 import { latexToOmmlXml } from './ooxml-graphics'
 import { condLookBits } from './table-cond'
 import { letterSpacingToTwips } from './char-spacing'
+import {
+  BUILTIN_STYLE_IDS,
+  DEFAULT_COL_GAP,
+  DEFAULT_PAGE_BORDERS,
+  DEFAULT_PAGE_MARGIN,
+  MM_TWIPS,
+  PAGE_BORDER_STYLES,
+  PAGE_SIZES_MM,
+  PX_TWIP,
+  TABLE_COND_TYPES,
+  contentTwipsOf,
+  docPropsOf,
+  pageNumberParts,
+  resolvePage,
+  type DocComment,
+  type DocProps,
+  type DocxStyleInfo,
+  type PageBorders,
+  type PageMargin,
+  type PageNumberFormat,
+  type PageSetup,
+  type TableCondType,
+} from './docx-light'
+export * from './docx-light'
 
 export interface PMNode {
   type: string
@@ -120,241 +144,6 @@ function textValue(node: PMNode): string {
   return node.text ?? (node.attrs?.text as string) ?? ''
 }
 
-// 批注条目：text 为批注内容，正文用 comment mark(cid) 锚定；docx 往返写 word/comments.xml
-export interface DocComment {
-  id: number
-  author?: string
-  /** 作者姓名缩写（w:comment/@w:initials，v0.154）：与 author 同属批注身份链，UI 暂不显示 */
-  initials?: string
-  date?: string
-  text: string
-  resolved?: boolean
-}
-
-export interface DocCommentFilter {
-  openOnly?: boolean
-  author?: string
-  query?: string
-  anchorText?: ReadonlyMap<number, { text?: string }>
-}
-
-/**
- * 批注侧栏筛选（v0.195）：只看未解决 / 按作者 / 按内容或锚文本搜索。
- * 纯函数，空条件不筛；作者名按侧栏显示口径归一（没写 author 的显示「我」），
- * 筛选与显示不能两套房。query 同时匹配批注正文与首个锚文本，大小写不敏感，
- * 正则元字符按字面；anchorText 只提供锚文本，不改批注对象。
- */
-export function filterDocComments(
-  comments: DocComment[],
-  opts: DocCommentFilter = {},
-): DocComment[] {
-  const { openOnly, author, query, anchorText } = opts
-  const q = query?.trim().toLowerCase() ?? ''
-  if (!openOnly && !author && !q) return comments
-  return comments.filter((c) => {
-    if (openOnly && c.resolved) return false
-    if (author && (c.author || '我') !== author) return false
-    if (!q) return true
-    const anchor = anchorText?.get(c.id)?.text ?? ''
-    return `${c.text ?? ''}\n${anchor}`.toLowerCase().includes(q)
-  })
-}
-
-/** 当前有几项批注筛选生效：只看未解决、作者、查询各算一项；空白不算。 */
-export function docCommentFilterCount(filter: DocCommentFilter = {}): number {
-  let n = 0
-  if (filter.openOnly) n += 1
-  if (filter.author?.trim()) n += 1
-  if (filter.query?.trim()) n += 1
-  return n
-}
-
-/** 页面设置：mm 存储；size=custom 时用 w/h，margin 缺项回退默认 */
-export interface PageMargin {
-  top: number
-  right: number
-  bottom: number
-  left: number
-}
-
-/**
- * 页面边框（v0.190）：四边统一一套值，走 docx 包 `sections[].properties.borders`
- * 原生槽（包自己发 `<w:pgBorders>`，不手拼 XML）。屏上不画，只随 .odoc / docx 往返。
- */
-export interface PageBorders {
-  /** OOXML `w:val` 字面，只认 `PAGE_BORDER_STYLES` 里的档位 */
-  style: string
-  /** hex，不带 `#` */
-  color: string
-  /** `w:sz`，八分之一磅（2..96） */
-  size: number
-  /** `w:space`，磅（0..31） */
-  space?: number
-}
-export const PAGE_BORDER_STYLES = ['single', 'dotted', 'dashed', 'double'] as const
-export const DEFAULT_PAGE_BORDERS: PageBorders = { style: 'single', color: '000000', size: 4, space: 1 }
-
-/**
- * 页面边框 → 屏上纸面的 CSS `border` 值（v0.192）。
- *
- * v0.190 做的读写链只随 docx 往返、屏上不画；本轮把纸面也画出来（教训㉓：
- * 补外壳观感收益高于长尾）。`w:sz` 是八分之一磅，pt→px 按 96/72 折算即 sz/6，
- * 最小 1px；只认四档线型、脏色回落黑。打印时 `.doc-page` 的内联 border 优先级
- * 高于 `@media print` 里的 `border:none`，所以打印预览也带着框。
- */
-export function pageBorderCss(pb?: PageBorders): string | undefined {
-  if (!pb) return undefined
-  const line: Record<string, string> = { single: 'solid', dotted: 'dotted', dashed: 'dashed', double: 'double' }
-  const style = line[pb.style] ?? 'solid'
-  const color = /^[0-9A-Fa-f]{6}$/.test(pb.color) ? `#${pb.color}` : '#000000'
-  const px = Math.max(1, Math.round((Number.isFinite(pb.size) ? pb.size : 4) / 6))
-  return `${px}px ${style} ${color}`
-}
-
-export interface PageSetup {
-  size?: 'A4' | 'Letter' | 'custom'
-  /** 页面边框（v0.190）：四边统一；屏上不画，只往返 */
-  pageBorders?: PageBorders
-  w?: number
-  h?: number
-  margin?: Partial<PageMargin>
-  /** 装订线（v0.147，mm）：w:pgMar/@w:gutter。屏上不排页码边，只随页面设置往返 */
-  gutter?: number
-  /** 页眉/页脚距纸边（v0.147，mm）：w:pgMar/@w:header 与 @w:footer，缺省按上下边距取小 */
-  header?: number
-  footer?: number
-  /** 文档网格（v0.147）：w:docGrid 的档位与行间距（linePitch 缇）。屏上不兑现，只往返。
-   *  v0.152 补 charSpace（每字符网格宽度，缇）——与 linePitch 同住 w:docGrid 上的第三枚 */
-  docGrid?: { type?: string; linePitch?: number; charSpace?: number }
-  /** 纸张方向（v0.147）：w:pgSz/@w:orient。缺省按宽高比推（宽>高即横版） */
-  orient?: 'portrait' | 'landscape'
-  /** 分栏数（1=不分栏）；与 colGap（mm）一起贯穿视图/打印/docx/odt */
-  cols?: number
-  colGap?: number
-  /**
-   * 不等宽分栏（v0.182）：`w:cols/@w:equalWidth=0` 与逐枚 `w:col/@w:w|@w:space`。
-   * 缇原值，屏上 CSS columns 只能等宽、不兑现，只用于 docx 往返；包的
-   * `column.children: Column[]` 是原生槽，post-pack 不用动。
-   */
-  colsLayout?: { equalWidth?: boolean; widths?: { w: number; space?: number }[] }
-  /**
-   * 节起法与纸型档位号（v0.183）：`w:type/@w:val` 与 `w:pgSz/@w:code`。
-   * 两枚都是屏上零兑现的元信息，但写好写回能让 Word 记住「这一节是接着排、
-   * 用户选的是 A4 那一格」。包的两个原生槽直接吃这两个值，原样透传不换算。
-   */
-  sectionType?: string
-  paperCode?: string
-  /**
-   * 页码型别与起始值（v0.170）：`w:pgNumType/@w:fmt|@w:start`。屏上没有分页视图，
-   * 页码是域算的，但纸面上「这一节从 iii 开始、用罗马数字」是实打实的设置
-   */
-  pageNum?: { fmt?: string; start?: number }
-}
-
-/**
- * 节属性原文（v0.147）：body 末尾 `w:sectPr` 的 pgSz/pgMar/cols/docGrid，单位仍是缇
- * （与 OOXML 同，不做换算——换算是调用方那一头的事）。
- *
- * 这一族原本由 `docxToDocMeta` 用正则读（正则不进 attr 漏斗，保真账本上是盲区：
- * 读是读了，账上没有）。v0.147 起改由读手（docx-fidelity）走 attr 读、随 `DocxImport`
- * 出来，调用方折成 `PageSetup` 合并进 meta——同一份数只有一个读数出处
- */
-export interface DocxSection {
-  w?: number
-  h?: number
-  orient?: 'portrait' | 'landscape'
-  margin?: { top?: number; right?: number; bottom?: number; left?: number; header?: number; footer?: number; gutter?: number }
-  cols?: number
-  colGap?: number
-  /** v0.182：不等宽分栏逐栏表（缇原值），与 PageSetup.colsLayout 同形，只往返不屏现 */
-  colsLayout?: { equalWidth?: boolean; widths?: { w: number; space?: number }[] }
-  docGrid?: { type?: string; linePitch?: number; charSpace?: number }
-  /** v0.183：节起法 `w:type/@w:val` 与纸型档位号 `w:pgSz/@w:code`，原值直传只往返 */
-  sectionType?: string
-  paperCode?: string
-  /** 页码型别与起始值（v0.170）：`w:pgNumType` 的两枚属性，原样带回 `PageSetup.pageNum` */
-  pageNum?: { fmt?: string; start?: number }
-}
-
-/**
- * 节属性原文（缇）→ PageSetup（mm）。与 `docxToDocMeta` 里那条正则腿同口径（尺寸档
- * 判定、分栏缺省回落、一位小数），两腿读的是同一份数——那条腿留给不跑读手的导入路径
- */
-export function pageSetupOf(s: DocxSection): PageSetup {
-  // 缇 → 毫米留两位（v0.158）：一位小数是**不可逆**的——1800 缇 = 31.7499…（浮点上差一点
-  // 到不了 31.75），一位小数截成 31.7，回算只剩 1797；851 缇（15.0105）截成 15.0 回算 850。
-  // 两位小数把往返误差压到 0.3 缇以内，取整后都能回到原值。毫米是 UI 上那一栏的单位，
-  // 多一位只让显示多一位，语义不变
-  const rmm = (v?: number) => (v === undefined ? undefined : Math.round(v * 100) / 100)
-  const mm = (t?: number) => (t === undefined || !(t > 0) ? undefined : rmm(t / MM_TWIPS))
-  const page: PageSetup = {}
-  if (s.pageNum) page.pageNum = { ...s.pageNum }
-  // v0.183：两枚都是字面值（不是尺寸），不做 mm / 缇换算
-  if (s.sectionType) page.sectionType = s.sectionType
-  if (s.paperCode) page.paperCode = s.paperCode
-  const pw = mm(s.w)
-  const ph = mm(s.h)
-  if (pw && ph) {
-    const near = (a: number, b: number) => Math.abs(a - b) < 1
-    const size = near(pw, 210) && near(ph, 297) ? 'A4' : near(pw, 215.9) && near(ph, 279.4) ? 'Letter' : 'custom'
-    const margin: Partial<PageMargin> = {}
-    const tm = mm(s.margin?.top)
-    const rm = mm(s.margin?.right)
-    const bm = mm(s.margin?.bottom)
-    const lm = mm(s.margin?.left)
-    if (tm !== undefined) margin.top = tm
-    if (rm !== undefined) margin.right = rm
-    if (bm !== undefined) margin.bottom = bm
-    if (lm !== undefined) margin.left = lm
-    page.size = size
-    if (size === 'custom') {
-      page.w = rmm(pw)
-      page.h = rmm(ph)
-    }
-    if (Object.keys(margin).length) page.margin = margin
-  }
-  // 方向：Word 的 orient 与宽高比一般同向，两样都说话时以 orient 为准（它是显式声明）
-  if (s.orient) page.orient = s.orient
-  const g = mm(s.margin?.gutter)
-  if (g !== undefined) page.gutter = g
-  const hd = mm(s.margin?.header)
-  if (hd !== undefined) page.header = hd
-  const ft = mm(s.margin?.footer)
-  if (ft !== undefined) page.footer = ft
-  if (s.cols && s.cols > 1) {
-    page.cols = Math.min(4, s.cols)
-    const gap = mm(s.colGap)
-    if (gap && Math.abs(gap - DEFAULT_COL_GAP) > 0.6) page.colGap = gap
-  }
-  // v0.182：逐栏表是缇原值，不做 mm 换算（换算误差会写成源件没说过的话）
-  if (s.colsLayout) page.colsLayout = s.colsLayout
-  if (s.docGrid && Object.keys(s.docGrid).length) page.docGrid = s.docGrid
-  return page
-}
-
-/** 页码呈现格式：仅影响页脚里的页码域写法（默认 cn=第 N 页，与 v0.30~v0.32 文件兼容） */
-export type PageNumberFormat = 'plain' | 'cn' | 'dash' | 'ofTotal'
-
-export const PAGE_NUMBER_FORMATS: { id: PageNumberFormat; label: string }[] = [
-  { id: 'plain', label: '1' },
-  { id: 'cn', label: '第 1 页' },
-  { id: 'dash', label: '- 1 -' },
-  { id: 'ofTotal', label: '1 / 3（含总页数）' },
-]
-
-// 页码格式的"屏幕/打印"两种渲染：CSS counter 用于 @page margin box，域用于 docx/odt
-export function pageNumberParts(f: PageNumberFormat | undefined): { before: string; after: string; total: boolean } {
-  switch (f) {
-    case 'plain':
-      return { before: '', after: '', total: false }
-    case 'dash':
-      return { before: '- ', after: ' -', total: false }
-    case 'ofTotal':
-      return { before: '', after: '', total: true }
-    default:
-      return { before: '第 ', after: ' 页', total: false }
-  }
-}
 
 // 从页脚文本反推页码格式：页脚里还混着自定义文字，故只看紧邻页码数字的包裹符；判不出走 plain
 export function detectPageFormat(rawText: string, hasNumPages: boolean): PageNumberFormat {
@@ -365,11 +154,6 @@ export function detectPageFormat(rawText: string, hasNumPages: boolean): PageNum
   return 'plain'
 }
 
-export const PAGE_SIZES_MM = { A4: [210, 297], Letter: [215.9, 279.4] } as const
-export const DEFAULT_PAGE_MARGIN: PageMargin = { top: 20, right: 22, bottom: 20, left: 22 }
-export const DEFAULT_COL_GAP = 8
-export const MM_PX = 96 / 25.4
-const MM_TWIPS = 1440 / 25.4
 
 /**
  * 从一枚 sectPr 子元素串上取数值属性（v0.196 零动态正则）。
@@ -413,69 +197,6 @@ export function twipsAttrOf(xml: string | undefined, attr: string): number | und
   return undefined
 }
 
-export function resolvePage(p?: PageSetup): {
-  w: number
-  h: number
-  margin: PageMargin
-  cols: number
-  colGap: number
-  /** 装订线（mm，v0.147）；没写是 undefined——与「装订线 0」不同，后者不占版心 */
-  gutter?: number
-  /** 页眉/页脚距纸边（mm，v0.147）；没写时写侧按上下边距取小 */
-  header?: number
-  footer?: number
-  orient?: 'portrait' | 'landscape'
-  docGrid?: { type?: string; linePitch?: number; charSpace?: number }
-  /** v0.183：节起法与纸型档位号，原值透传给包的原生槽 */
-  sectionType?: string
-  paperCode?: string
-  pageNum?: { fmt?: string; start?: number }
-  colsLayout?: { equalWidth?: boolean; widths?: { w: number; space?: number }[] }
-  /** v0.190：页面边框，原值透传给包的 borders 原生槽 */
-  pageBorders?: PageBorders
-} {
-  const preset = p?.size === 'Letter' ? PAGE_SIZES_MM.Letter : PAGE_SIZES_MM.A4
-  const w = p?.size === 'custom' && p.w ? p.w : preset[0]
-  const h = p?.size === 'custom' && p.h ? p.h : preset[1]
-  const cols = Math.min(4, Math.max(1, Math.round(p?.cols ?? 1)))
-  return {
-    w,
-    h,
-    margin: { ...DEFAULT_PAGE_MARGIN, ...p?.margin },
-    cols,
-    colGap: p?.colGap ?? DEFAULT_COL_GAP,
-    ...(p?.gutter !== undefined ? { gutter: p.gutter } : {}),
-    ...(p?.header !== undefined ? { header: p.header } : {}),
-    ...(p?.footer !== undefined ? { footer: p.footer } : {}),
-    ...(p?.orient ? { orient: p.orient } : {}),
-    ...(p?.docGrid ? { docGrid: p.docGrid } : {}),
-    ...(p?.pageNum ? { pageNum: p.pageNum } : {}),
-    ...(p?.colsLayout ? { colsLayout: p.colsLayout } : {}),
-    ...(p?.sectionType ? { sectionType: p.sectionType } : {}),
-    ...(p?.paperCode ? { paperCode: p.paperCode } : {}),
-    ...(p?.pageBorders ? { pageBorders: p.pageBorders } : {}),
-  }
-}
-
-type ResolvedPage = ReturnType<typeof resolvePage>
-
-/**
- * 版心宽度（twips）：页宽减左右边距，多栏时再扣栏间距按栏数分。
- * 这是「一张表到底有多宽」的唯一一处算法——docx 写侧的等分与界面上的精确列宽都吃它，
- * 两边各算一份迟早会分叉（屏上 1:1、字节里另一套）。
- */
-export function contentTwipsOf(pg: ResolvedPage): number {
-  const tw = (mm: number) => Math.round(mm * MM_TWIPS)
-  return Math.max(
-    1,
-    Math.floor((tw(pg.w) - tw(pg.margin.left) - tw(pg.margin.right) - tw(pg.colGap) * (pg.cols - 1)) / pg.cols),
-  )
-}
-
-/** 版心宽度（px 整数，与写侧 gridTw 的 px↔twips 同一处换算） */
-export function contentPxOf(pg: ResolvedPage): number {
-  return Math.floor(contentTwipsOf(pg) / PX_TWIP)
-}
 
 /**
  * 表样式的条件层（v0.116）：`w:tblStylePr` 的 `@w:type`（ST_TblStyleOverrideType）。
@@ -483,60 +204,6 @@ export function contentPxOf(pg: ResolvedPage): number {
  * 实测它换哪一格写都不落（见 docx-fidelity 里 styleCondCells 那条注），收进来只是给用户
  * 一个按下没反应的旋钮。
  */
-export const TABLE_COND_TYPES = [
-  'firstRow',
-  'lastRow',
-  'firstColumn',
-  'lastColumn',
-  'band1Vert',
-  'band2Vert',
-  'band1Horz',
-  'band2Horz',
-  'nwCell',
-  'neCell',
-  'swCell',
-  'seCell',
-] as const
-export type TableCondType = (typeof TABLE_COND_TYPES)[number]
-
-/** 一块条件里本体支持的那几样：默认格底纹与格边距住 `w:tcPr`，粗体住 `w:rPr` */
-export interface TableCond {
-  background?: string
-  bold?: boolean
-  padTopPx?: number
-  padRightPx?: number
-  padBottomPx?: number
-  padLeftPx?: number
-  /** 条件格边框（`w:tcBorders`，住 `w:tcPr` 内）：每条边是 CSS 边框串，与表级 `bdTop` 同格式 */
-  borders?: Partial<Record<CellEdge, string>>
-  /** 条件行高（`w:trPr`/`w:trHeight`，仅行型条件 firstRow/lastRow/band*Horz 有效）：px；
-   *  Word 的 exact（超高裁内容）CSS 表达不了，按最小行高读入并标记 */
-  rowHeightPx?: number
-  rowHeightExact?: boolean
-}
-
-/** 条件格的中文名（Word「表样式」对话框那十二个勾位，band 就是"镶边"） */
-export const TABLE_COND_LABEL: Record<TableCondType, string> = {
-  firstRow: '首行',
-  lastRow: '末行',
-  firstColumn: '首列',
-  lastColumn: '末列',
-  band1Vert: '奇数列',
-  band2Vert: '偶数列',
-  band1Horz: '奇数行',
-  band2Horz: '偶数行',
-  nwCell: '左上角',
-  neCell: '右上角',
-  swCell: '左下角',
-  seCell: '右下角',
-}
-
-/** 认 `w:type` 那串：Word 写的是 `firstRow` 这种驼峰，大小写差一级也算同一型，返回规范（驼峰）那枚 */
-export function asTableCondType(v: string | undefined): TableCondType | undefined {
-  if (!v) return undefined
-  const low = v.trim().toLowerCase()
-  return TABLE_COND_TYPES.find((t) => t.toLowerCase() === low)
-}
 
 /**
  * 命名样式（v0.102）：导入时从 styles.xml 读出的段落样式清单。
@@ -545,107 +212,6 @@ export function asTableCondType(v: string | undefined): TableCondType | undefine
  * 快照只当「这份文档的样式长什么样」用——编辑器内不提供样式表编辑（改一处全文变），
  * 套用样式是把快照摊进段落直接格式 + 挂 pStyle 标签，导出时标签与样式表一起写回。
  */
-export interface DocxStyleInfo {
-  /** OOXML 的 w:styleId；导出按它写回 w:pStyle/w:rStyle，样式表定义也按它命名 */
-  id: string
-  name: string
-  basedOn?: string
-  /** 样式种类（v0.113）：'paragraph'（缺省，旧 meta 无此键）/ 'character' / 'table'（v0.114）/
-   * 'list'（b49：ODT 列表符面的专字那一层，只有 `run.font` 而没有任何段落排版——它不进任何写手，
-   * 只被 lib/doc-style-css.ts 的 list 枝读成一条 scoped 的 `::marker{font-family}` 规则） */
-  kind?: 'paragraph' | 'character' | 'table' | 'list'
-  /** 标题级别（1..9，outlineLvl+1），非标题没有 */
-  level?: number
-  /**
-   * 样式元数据三枚（v0.146）：uiPriority 是 Word 样式库里的排序档位（w:uiPriority/@w:val），
-   * link 指着配对的反向样式（段落↔字符，w:link/@w:val），customStyle 是「用户自建」标记
-   * （w:style/@w:customStyle，onOff——false 是显式关，与没写不同结果）。屏上不兑现，只往返
-   */
-  uiPriority?: number
-  link?: string
-  customStyle?: boolean
-  /**
-   * 样式身份两枚（v0.150）：`w:next/@w:val` 是「回车后接着用哪个样式」（Word 里
-   * 「样式→后续段落样式」那一项），`w:rsid/@w:val` 是这份样式定义最后被谁改过（
-   * 修订会话号）。两枚都不改屏上排版；rsid 是流水号、屏上零语义，但它在真件里的
-   * 字面量不小，且丢了会让 Word 的「合并文档」对不上账，所以照收照写
-   */
-  next?: string
-  rsid?: string
-  /**
-   * 样式的别名（v0.155）：`w:aliases/@w:val`，逗号分隔的「也叫什么」。Word 的中文名
-   * 常挂在这里（样式 id 是英文、面板上显示中文）。屏上不兑现、随补丁往返：丢了只剩英文名
-   */
-  aliases?: string
-  run: {
-    font?: string
-    /**
-     * 主题字体引用名（v0.161）：`w:asciiTheme` / `w:eastAsiaTheme` / `w:hAnsiTheme` /
-     * `w:cstheme` 四枚的原值。与 `font`（解析后的具名字体）**同时写回**——只写解析值
-     * 等于把「跟着主题走」改成「钉死某套字体」，换主题时文档不再跟着变。
-     */
-    fontTheme?: { ascii?: string; eastAsia?: string; hAnsi?: string; cs?: string }
-    sizePx?: number
-    bold?: boolean
-    italic?: boolean
-    underline?: boolean
-    strike?: boolean
-    color?: string
-  }
-  para: {
-    align?: string
-    marginLeftPx?: number
-    marginRightPx?: number
-    /**
-     * 本层样式 pPr 上**显式写过** `w:ind/@w:left="0"` / `w:right="0"`（v0.185）。
-     * Word 里显式 0 是「压掉上一层样式链继承来的缩进」，与「没写」语义不同；
-     * 屏上两者都是零缩进，所以 marginLeftPx/marginRightPx 一律不设。这一对布尔
-     * 只往返、不上屏，写手按 styleId 在 styles.xml 里把那枚显式 0 补回来。
-     */
-    indLeftZero?: boolean
-    indRightZero?: boolean
-    textIndentPx?: number
-    lineHeight?: number
-    lineRule?: 'auto' | 'exact' | 'atLeast'
-    spaceBeforePx?: number
-    spaceAfterPx?: number
-    /** 大纲级别 0..8：level 存在时恒为 level-1，单列出来是给没有标题名分级的自定义样式用 */
-    outlineLevel?: number
-  }
-  /**
-   * 表样式快照（v0.114，仅 kind='table'）：表级那一层说了什么。
-   * 边框沿用单元格那套规范串（`"0.67px solid #8899aa"`，`'none'` 是显式无边，缺省是没声明），
-   * 六条边分别是外框四边与内部横竖线（`w:tblBorders` 的六个槽）；格边距是 px；
-   * align 是整张表的水平位置（`w:jc`），background 是**默认格底纹**（样式自己的 `w:tcPr/w:shd`，
-   * 逐格 w:shd 仍优先——与任意层直接格式压样式同一条纪律）。
-   */
-  table?: {
-    bdTop?: string
-    bdRight?: string
-    bdBottom?: string
-    bdLeft?: string
-    bdInsideH?: string
-    bdInsideV?: string
-    padTopPx?: number
-    padRightPx?: number
-    padBottomPx?: number
-    padLeftPx?: number
-    align?: string
-    background?: string
-    /**
-     * 条件层（v0.116）：按部位再压一层——首行/末行/首列/末列/奇行偶行/四个角。
-     * 每块只管格底纹、格边距与粗体这三样（`w:tcPr/w:shd`、`w:tcPr/w:tcMar`、`w:rPr/w:b`）；
-     * 落到哪一格按位置算（见 doc-style-css 的 condRules）。空对象等于没开票：不写它那枚 `w:tblStylePr`。
-     */
-    cond?: Partial<Record<TableCondType, TableCond>>
-    /**
-     * 条件层闸门原文（v0.147）：表样式 `w:tblPr/w:tblLook` 的三枚——`val` 是 Word 存的
-     * 那份四位闸门原值（十六进制串），`noHBand`/`noVBand` 是隔行/隔列带不套的 onOff。
-     * 有它就照抄，没有才由 cond 反推（condLookBits）——反推出来的与原文不一定同
-     */
-    look?: { val?: string; noHBand?: boolean; noVBand?: boolean }
-  }
-}
 
 /**
  * 潜在样式的一条（v0.146）：w:latentStyles/w:lsdException。onOff 三枚（semiHidden/
@@ -789,19 +355,6 @@ export interface DocxNumbering {
  * 此前 `new Document` 把 creator/title 硬编码成 OpenOffices，导入别人的文档
  * 另存一次就把原作者与标题冲掉了——这是坏件，不只是功能缺失。
  */
-export interface DocProps {
-  title?: string
-  subject?: string
-  creator?: string
-  keywords?: string
-  description?: string
-}
-
-/** 源件没写 core.xml、或手造新文档时的回落值（与历史行为逐字一致） */
-export const DEFAULT_DOC_PROPS: DocProps = {
-  creator: 'OpenOffices',
-  title: 'OpenOffices 文档',
-}
 
 const CORE_FIELDS: Record<keyof DocProps, string> = {
   title: 'dc:title',
@@ -845,9 +398,6 @@ export function parseCoreProps(xml: string): DocProps {
 }
 
 /** 写手取用：源件说过的话优先，没说的用缺省；用户后来改过的也在 meta 里，别冲掉 */
-export function docPropsOf(meta: DocMeta | undefined): DocProps {
-  return { ...DEFAULT_DOC_PROPS, ...(meta?.docProps ?? {}) }
-}
 
 /**
  * 整片字面包裹壳（v0.190 泛化）：读手把「壳 + 一枚结果 run」展平成结果文字时，
@@ -1200,16 +750,32 @@ export function rPrFeaturesOf(docXml: string): RPrFeature[] {
 
 // 页眉页脚设置 + 批注列表 + 页面设置：随 .odoc meta 存储，导出写入 OOXML
 export interface DocMeta {
+  /**
+   * 页眉/页脚文字。v0.355 起串里的 `\n` 表示多段：写手拆成多个段落（docx `<w:p>` / ODT `<text:p>`），
+   * 读手按段拼回。单段旧档不受影响；首尾空白仍由写手 trim。
+   */
   headerText?: string
   footerText?: string
   /**
    * 首页另版档（b39）：ODT 的 `style:header-first` / `style:footer-first`（以及 LibreOffice 写成 `loext:` 的那一族同名的）。
-   * 只上纸的第 1 页（DocEditor 的 `@page:first` margin box），屏上是连续流、没有「首页」这一位；
-   * docx 读写与 odt 写手都还不吃这一层，所以它是读侧单向的账。
+   * 只上纸的第 1 页（DocEditor 的 `@page:first` margin box），屏上是连续流、没有「首页」这一位。
+   * v0.352 起 docx 写手发 `w:titlePg` + first 引用、读手也读回这一层；空串表示面板已开但还没填。
    */
   headerTextFirst?: string
   footerTextFirst?: string
+  /**
+   * 页码槽（v0.353）：页眉与页脚各一枚开关，共用 `pageNumberFormat`。
+   * v0.354 起两侧可各带一枚覆盖格式；旧档只写 `pageNumberFormat` 时两枚都吃这枚兜底。
+   * 读侧遇到两侧格式都写明的外部件时两枚都保留，不再让页脚覆盖页眉。
+   */
+  headerPageNumber?: boolean
   footerPageNumber?: boolean
+  headerPageNumberFormat?: PageNumberFormat
+  footerPageNumberFormat?: PageNumberFormat
+  /**
+   * v0.353 的共用页码格式；v0.354 起作为页眉/页脚未单写格式时的兜底。
+   */
+  pageNumberFormat?: PageNumberFormat
   /**
    * 主控文档的子文档路径清单（v0.237）：随 .odoc meta 整体 JSON 往返。
    * 展开是纯文本段落级合并，不写回子文档、不处理 docx 子文档的格式。
@@ -1220,7 +786,6 @@ export interface DocMeta {
    * 这里从 raw XML 正则读、写手 post-pack 回写。与 headerText 共存（同在 header1.xml，不同元素）。
    */
   watermark?: string
-  pageNumberFormat?: PageNumberFormat
   comments?: DocComment[]
   /**
    * 修订壳 `w:id` 原值（v0.187）：按 `<w:ins>/<w:del>` 在源包里的出现序。
@@ -1487,54 +1052,133 @@ export async function docxToDocMeta(
   const relFor = (rid: string) =>
     relsText.match(new RegExp(`Id="${rid}"[^>]*Target="([^"]+)"`))?.[1] ??
     relsText.match(new RegExp(`Target="([^"]+)"[^>]*Id="${rid}"`))?.[1]
-  const refOf = (tag: string) => {
-    // Word 可能同时写 even/default/first 三个引用，取 default（无 type 属性时取首个）
-    const rid =
-      docXml.match(new RegExp(`<w:${tag}Reference[^>]*w:type="default"[^>]*r:id="(rId\\d+)"`))?.[1] ??
-      docXml.match(new RegExp(`<w:${tag}Reference[^>]*r:id="(rId\\d+)"`))?.[1]
+  // 引用按 w:type 找：default 缺 type 时取首个；first 只认 first。
+  // v0.352：首页另版要读 headerReference/footerReference 的 first 那一枚，
+  // 旧实现把它们和 default 一起塞进「首个 reference」，重开时会读错页眉。
+  const refOf = (tag: string, type: 'default' | 'first' = 'default') => {
+    const refs = [...docXml.matchAll(new RegExp(`<w:${tag}Reference\\b[^>]*>`, 'g'))].map((m) => m[0])
+    const ref =
+      type === 'first'
+        ? refs.find((x) => /\bw:type="first"/.test(x))
+        : refs.find((x) => /\bw:type="default"/.test(x)) ??
+          refs.find((x) => !/\bw:type="/.test(x))
+    const rid = ref?.match(/\br:id="([^"]+)"/)?.[1]
     if (!rid) return undefined
     const target = relFor(rid)
     if (!target) return undefined
     return zip.file(target.startsWith('/') ? target.slice(1) : `word/${target.replace(/^\.\//, '')}`)
   }
-  const readPart = async (tag: string): Promise<{ text?: string; raw: string; xml: string; hasPage: boolean; hasNumPages: boolean }> => {
-    const f = refOf(tag)
-    if (!f) return { raw: '', xml: '', hasPage: false, hasNumPages: false }
+  const readPart = async (
+    tag: string,
+    type: 'default' | 'first' = 'default'
+  ): Promise<{
+    text?: string
+    raw: string
+    formatRaw: string
+    xml: string
+    hasPage: boolean
+    hasNumPages: boolean
+  }> => {
+    const f = refOf(tag, type)
+    if (!f) return { raw: '', formatRaw: '', xml: '', hasPage: false, hasNumPages: false }
     const xml = await f.async('string')
-    // 段落里文本按 w:t 顺序拼接（Word 会保留节点内空格，不要额外插空格）
-    const text = (xml.match(/<w:t[^>]*>([^<]*)<\/w:t>/g) ?? [])
-      .map((m) => m.replace(/<[^>]+>/g, ''))
-      .join('')
-      .trim()
+    // 段落里文本按 w:t 顺序拼接（Word 会保留节点内空格，不要额外插空格）；
+    // v0.355：w:br 是段内换行，w:tab 是制表，单独还原，否则多行页眉回读会粘成一行。
+    const tOf = (s: string) => {
+      let out = ''
+      const re = /<w:t[^>]*>([^<]*)<\/w:t>|<w:(br|tab)\b[^>]*\/?>/g
+      for (const m of s.matchAll(re)) {
+        if (m[1] !== undefined) out += m[1]
+        else if (m[2] === 'br') out += '\n'
+        else out += '\t'
+      }
+      return out
+    }
+    // 多段页眉：每枚 w:p 是一段，段间用 \n；单段外部件仍是原来的字面。
+    const paras = xml.match(/<w:p\b[\s\S]*?<\/w:p>/g)
+    const rawText = (paras?.length ? paras.map((p) => tOf(p).trim()).join('\n') : tOf(xml)).trim()
+    // v0.356：页码域的缓存值不再靠「纯数字」猜，按域区间整段跳过：
+    // 复杂域跳过 separate…end，fldSimple 整枚跳过；作者自己的 2024 因此不会被误剥。
+    const authorXml = xml
+      .replace(/<w:fldSimple\b[\s\S]*?<\/w:fldSimple>/g, '')
+      .replace(
+        /<w:fldChar\b[^>]*w:fldCharType="separate"[^>]*\/>[\s\S]*?<w:fldChar\b[^>]*w:fldCharType="end"[^>]*\/>/g,
+        ''
+      )
+    const authorParas = authorXml.match(/<w:p\b[\s\S]*?<\/w:p>/g)
+    const text = (authorParas?.length ? authorParas.map((p) => tOf(p).trim()).join('\n') : tOf(authorXml)).trim()
+    // 自家写手发的 PAGE 域没有缓存结果（Word 会现算），单看 w:t 反推不出前后缀；
+    // 给格式判据补一份「域前文字 + 占位数字 + 域后文字」的串，stub 件也能读回 dash/cn。
+    const instr = [...xml.matchAll(/<w:instrText[^>]*>([^<]*)<\/w:instrText>/g)].find(
+      (m) => m[1].trim() === 'PAGE'
+    )
+    const formatRaw = instr?.index === undefined
+      ? ''
+      : `${tOf(xml.slice(0, instr.index))}1${tOf(xml.slice(instr.index + instr[0].length))}`
     // 页码域形态多样：fldSimple instr / fldChar+instrText / instrText 含 PAGE
     const hasPage = /PAGE(\s|\*|"|'|<)/.test(xml)
     const hasNumPages = /NUMPAGES|SECTIONPAGES/.test(xml)
-    return { text: text || undefined, raw: text, xml, hasPage, hasNumPages }
+    return { text: text || undefined, raw: rawText, formatRaw, xml, hasPage, hasNumPages }
   }
-  const [head, foot] = await Promise.all([readPart('header'), readPart('footer')])
-  // 页码域的缓存值（数字/第/页/共）混在 w:t 里，带页码域时把这些剔掉
+  const [head, foot, headFirst, footFirst] = await Promise.all([
+    readPart('header'),
+    readPart('footer'),
+    readPart('header', 'first'),
+    readPart('footer', 'first'),
+  ])
+  // 页码域的缓存值已在 readPart 里按域区间跳过；这里只剥作者字面里剩下的页码包裹符，
+  // 不再按「纯数字」猜缓存（v0.356：作者自己的「COMPANY 2024」要留住 2024）。
   const stripPageTokens = (t: string) =>
     t
-      .split(/\s+/)
-      .filter((x) => x && x !== '第' && x !== '页' && x !== '共' && x !== '·' && x !== '-' && x !== '/' && !/^\d+$/.test(x))
-      .join(' ')
+      .split('\n')
+      .map((line) =>
+        line
+          .split(/\s+/)
+          .filter((x) => x && x !== '第' && x !== '页' && x !== '共' && x !== '·' && x !== '-' && x !== '/')
+          .join(' ')
+      )
+      .join('\n')
   const out: DocMeta = {}
-  if (head.text) out.headerText = head.text
+  if (head.text) {
+    const rest = head.hasPage ? stripPageTokens(head.text) : head.text
+    if (rest) out.headerText = rest
+  }
   const wm = watermarkFromHeaderXml(head.xml)
   if (wm) out.watermark = wm
+  // v0.353：页眉也认 PAGE 域；页码格式先由页眉落一档，页脚若也有则覆盖它。
+  if (head.hasPage) {
+    out.headerPageNumber = true
+    out.headerPageNumberFormat = detectPageFormat(head.formatRaw || head.raw, head.hasNumPages)
+    out.pageNumberFormat = out.headerPageNumberFormat
+  }
   if (foot.text) {
     const rest = foot.hasPage ? stripPageTokens(foot.text) : foot.text
     if (rest) out.footerText = rest
   }
   if (foot.hasPage) {
     out.footerPageNumber = true
-    out.pageNumberFormat = detectPageFormat(foot.raw, foot.hasNumPages)
+    out.footerPageNumberFormat = detectPageFormat(foot.formatRaw || foot.raw, foot.hasNumPages)
+    out.pageNumberFormat = out.footerPageNumberFormat
+  }
+  // v0.352：首页另版档与基档分开读，不能拿 default 的 text 冒充 first。
+  // 首页页脚带页码域时只剥掉页码缓存，保留作者字面；页码开关仍由基档那一枚说话。
+  // `w:titlePg` 不在场时 first 引用是死引用（Word 不显示），不把它读进模型。
+  const titlePg = /<w:titlePg\b/.test(docXml)
+  if (titlePg && headFirst.text) {
+    const rest = headFirst.hasPage ? stripPageTokens(headFirst.text) : headFirst.text
+    if (rest) out.headerTextFirst = rest
+  }
+  if (titlePg && footFirst.text) {
+    const rest = footFirst.hasPage ? stripPageTokens(footFirst.text) : footFirst.text
+    if (rest) out.footerTextFirst = rest
   }
   // 页面设置：body 末尾 sectPr 的 pgSz/pgMar（twips → mm）
   const pgSz = docXml.match(/<w:pgSz[^>]*>/)?.[0]
   const pgMar = docXml.match(/<w:pgMar[^>]*>/)?.[0]
   const colsEl = docXml.match(/<w:cols[^>]*>/)?.[0]
   const pgNumEl = docXml.match(/<w:pgNumType[^>]*>/)?.[0]
+  const orientRaw = pgSz?.match(/\bw:orient="(portrait|landscape)"/)?.[1]
+  const orient = orientRaw === 'portrait' || orientRaw === 'landscape' ? orientRaw : undefined
   const tw = opts?.legacyMetaRegex ? legacyTwipsAttrOf : twipsAttrOf
   const pw = tw(pgSz, 'w')
   const ph = tw(pgSz, 'h')
@@ -1547,7 +1191,9 @@ export async function docxToDocMeta(
   const page: PageSetup = {}
   if (pw && ph) {
     const near = (a: number, b: number) => Math.abs(a - b) < 1
-    const size = near(pw, 210) && near(ph, 297) ? 'A4' : near(pw, 215.9) && near(ph, 279.4) ? 'Letter' : 'custom'
+    const isA4 = (near(pw, 210) && near(ph, 297)) || (orient === 'landscape' && near(pw, 297) && near(ph, 210))
+    const isLetter = (near(pw, 215.9) && near(ph, 279.4)) || (orient === 'landscape' && near(pw, 279.4) && near(ph, 215.9))
+    const size = isA4 ? 'A4' : isLetter ? 'Letter' : 'custom'
     const margin: Partial<PageMargin> = {}
     const tm = rmm(mt)
     const rm = rmm(mr)
@@ -1580,6 +1226,9 @@ export async function docxToDocMeta(
     const gap = tw(colsEl, 'space')
     if (gap && Math.abs(gap - DEFAULT_COL_GAP) > 0.6) page.colGap = rmm(gap)
   }
+  // 方向：与 `pageSetupOf` 同一枚 `w:pgSz/@w:orient`。这条正则腿给不走保真读手
+  // 的回退导入也用得上，否则横版 docx 在 mammoth 腿上会被当成竖版。
+  if (orient) page.orient = orient
   // v0.190：页面边框走写手侧正则读（不进保真账、读手零改动），放进 page 一起持久化
   const pageBorders = pageBordersOf(docXml)
   if (pageBorders) page.pageBorders = pageBorders
@@ -2175,7 +1824,6 @@ function alignOf(node: PMNode): (typeof AlignmentType)[keyof typeof AlignmentTyp
   }
 }
 
-const PX_TWIP = 15
 
 function num(v: unknown): number {
   const n = typeof v === 'number' ? v : Number.parseInt(String(v ?? ''), 10)
@@ -2220,7 +1868,6 @@ const STYLE_ALIGN: Record<string, (typeof AlignmentType)[keyof typeof AlignmentT
  * （标题层级等）与原文档一致，够用。注意 Normal 不在库内置清单里，它的定义照写。
  * 原文档里对这些内置样式的定制（比如改过 Heading1 的字号）会丢，如实挂账。
  */
-export const BUILTIN_STYLE_IDS = /^(Heading[1-6]|Title|Strong|ListParagraph|FootnoteText|EndnoteText|Hyperlink)$/i
 
 /**
  * 样式快照 → 样式表定义（v0.102）。run/paragraph 写的是沿 basedOn 链摊平后的全量值
@@ -3908,6 +3555,8 @@ export async function prosemirrorToDocxBytes(
       }
       /** v0.183：节起法 w:type（nextPage/continuous/evenPage…），包的原生槽 */
       type?: (typeof SectionType)[keyof typeof SectionType]
+      /** v0.352：首页另版（w:titlePg），first 引用由 headers/footers 承担 */
+      titlePage?: boolean
       column?: {
         count: number
         space: number
@@ -3918,8 +3567,8 @@ export async function prosemirrorToDocxBytes(
         children?: Column[]
       }
     }
-    headers?: { default: Header }
-    footers?: { default: Footer }
+    headers?: { default?: Header; first?: Header }
+    footers?: { default?: Footer; first?: Footer }
   } = { children: blocksOf(json.content ?? [], 0, dt, contentTw, lists) }
   {
     // docx 库按"竖版宽高 + orientation"理解 size（landscape 时自行交换写盘），故传排序后的尺寸
@@ -4009,54 +3658,76 @@ export async function prosemirrorToDocxBytes(
         : {}),
     }
   }
-  if (meta?.headerText?.trim() || meta?.watermark?.trim()) {
-    // 水印（v0.233）也要求 header 部件存在——VML 由 post-pack 注入，这里先发一个空段落壳。
-    // 有 headerText 时照旧发文字，两者在 header1.xml 里共存（不同 run）。
-    section.headers = {
-      default: new Header({
-        children: [
-          new Paragraph({
-            ...(meta.headerText?.trim()
-              ? {
-                  children: [new TextRun({ text: meta.headerText.trim(), size: 18, color: '6B7280' })],
-                  alignment: AlignmentType.RIGHT,
-                  border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: 'D1D5DB', space: 2 } },
-                }
-              : { children: [] }),
-          }),
-        ],
-      }),
-    }
-  }
+  const headText = meta?.headerText?.trim()
+  const headFirstText = meta?.headerTextFirst?.trim()
   const footText = meta?.footerText?.trim()
-  if (footText || meta?.footerPageNumber) {
-    const pn = pageNumberParts(meta?.pageNumberFormat)
-    // 页码域片段：'第 '/PAGE/' 页' 之类；含总页数时再补 NUMPAGES
-    const pageChildren: (string | (typeof PageNumber)[keyof typeof PageNumber])[] =
-      meta?.footerPageNumber
-        ? [pn.before, PageNumber.CURRENT, pn.after, ...(pn.total ? [' / ', PageNumber.TOTAL_PAGES] : [])]
-        : []
-    section.footers = {
-      default: new Footer({
+  const footFirstText = meta?.footerTextFirst?.trim()
+  const differentFirst = !!(headFirstText || footFirstText)
+  const headPn = pageNumberParts(meta?.headerPageNumberFormat ?? meta?.pageNumberFormat)
+  const footPn = pageNumberParts(meta?.footerPageNumberFormat ?? meta?.pageNumberFormat)
+  const pageChildren = (
+    on: boolean | undefined,
+    pn: { before: string; after: string; total: boolean }
+  ): (string | (typeof PageNumber)[keyof typeof PageNumber])[] =>
+    on ? [pn.before, PageNumber.CURRENT, pn.after, ...(pn.total ? [' / ', PageNumber.TOTAL_PAGES] : [])] : []
+  // v0.355：页眉/页脚串里的 \n 拆成多个 w:p；页码只跟最后一段，横线也只画最后一段，
+  // 这样「第一行公司名 / 第二行部门」不会在每行下面都长一条页眉线。
+  const hfParagraphs = (
+    text: string | undefined,
+    withPageNumber: boolean,
+    pn: { before: string; after: string; total: boolean },
+    alignment: (typeof AlignmentType)[keyof typeof AlignmentType],
+    side: 'top' | 'bottom',
+    forceEmpty = false
+  ): Paragraph[] => {
+    if (!text && !withPageNumber && !forceEmpty) return []
+    const lines = text ? text.split(/\r?\n/) : ['']
+    return lines.map((line, i) => {
+      const last = i === lines.length - 1
+      const pages = last && withPageNumber ? pageChildren(true, pn) : []
+      const children = line && pages.length ? [`${line} · `, ...pages] : pages.length ? pages : line
+      // 页眉横线在整档下方（最后一段），页脚顶线在整档上方（第一段）
+      const borderHere = side === 'top' ? i === 0 : last
+      return new Paragraph({
         children: [
-          new Paragraph({
-            children: [
-              new TextRun({
-                ...(footText && meta?.footerPageNumber
-                  ? { children: [`${footText} · `, ...pageChildren] }
-                  : meta?.footerPageNumber
-                    ? { children: pageChildren }
-                    : { text: footText }),
-                size: 18,
-                color: '6B7280',
-              }),
-            ],
-            alignment: AlignmentType.CENTER,
-            border: { top: { style: BorderStyle.SINGLE, size: 4, color: 'D1D5DB', space: 2 } },
+          new TextRun({
+            ...(Array.isArray(children) ? { children } : { text: children }),
+            size: 18,
+            color: '6B7280',
           }),
         ],
-      }),
-    }
+        alignment,
+        ...(borderHere
+          ? {
+              border:
+                side === 'top'
+                  ? { top: { style: BorderStyle.SINGLE, size: 4, color: 'D1D5DB', space: 2 } }
+                  : { bottom: { style: BorderStyle.SINGLE, size: 4, color: 'D1D5DB', space: 2 } },
+            }
+          : {}),
+      })
+    })
+  }
+  const headerPart = (text: string | undefined, withPageNumber = false, forceEmpty = false): Header | undefined => {
+    const children = hfParagraphs(text, withPageNumber, headPn, AlignmentType.RIGHT, 'bottom', forceEmpty)
+    return children.length ? new Header({ children }) : undefined
+  }
+  const footerPart = (text: string | undefined, forceEmpty = false): Footer | undefined => {
+    const children = hfParagraphs(text, !!meta?.footerPageNumber, footPn, AlignmentType.CENTER, 'top', forceEmpty)
+    return children.length ? new Footer({ children }) : undefined
+  }
+  const defaultHeader = headerPart(headText, !!meta?.headerPageNumber, !!meta?.watermark?.trim())
+  if (defaultHeader) section.headers = { default: defaultHeader }
+  const defaultFooter = footerPart(footText, !!meta?.footerPageNumber)
+  if (defaultFooter) section.footers = { default: defaultFooter }
+  if (differentFirst) {
+    section.properties = { ...section.properties, titlePage: true }
+    // first 空着时用基档兜底：Word 的 titlePg 不会自动回退 default，
+    // 而屏幕/打印的 `@page:first` 缺哪一格就回退基档；先让两头同语义。
+    const firstHeader = headerPart(headFirstText || headText, !!meta?.headerPageNumber, !!meta?.watermark?.trim())
+    if (firstHeader) section.headers = { ...(section.headers ?? {}), first: firstHeader }
+    const firstFooter = footerPart(footFirstText || footText, !!meta?.footerPageNumber)
+    if (firstFooter) section.footers = { ...(section.footers ?? {}), first: firstFooter }
   }
   // 只导出正文中仍有锚点的批注；孤儿条目（原文被删）保留在 .odoc，不写进 docx
   const anchored = (meta?.comments ?? []).filter((c) => dt.used.has(c.id))
@@ -4725,31 +4396,37 @@ export async function patchWatermark(
 ): Promise<Uint8Array> {
   if (!text?.trim()) return bytes
   const zip = sess ? sess.zip : await loadZipOf(bytes)
-  let headerName = ''
-  for (const name of Object.keys(zip.files)) {
-    if (/^word\/header\d+\.xml$/.test(name) && (!headerName || name < headerName)) headerName = name
+  const wanted = text.trim()
+  const headerNames = Object.keys(zip.files)
+    .filter((name) => /^word\/header\d+\.xml$/.test(name))
+    .sort()
+  let changed = false
+  // v0.352：首页另版会多出 header2.xml；水印必须逐枚 header 都写，
+  // 只写字典序最小那一枚会让首页（first header）缺水印。
+  for (const headerName of headerNames) {
+    let xml = await partText(zip, headerName, sess)
+    if (!xml) continue
+    const existing = watermarkFromHeaderXml(xml)
+    if (existing === wanted) continue
+    if (existing) xml = xml.replace(/<w:r><w:rPr><w:noProof\/>[\s\S]*?<\/v:shape><\/w:pict><\/w:r>/, '')
+    // 两态：有 headerText 时包发 <w:p>…文字…</w:p>；只水印时发空段落 <w:p/>（自闭合）。
+    // 自闭合要整枚换成有内容的段落，不能只在其后插 run——Word 不认悬在段落外的 run。
+    const closeAt = xml.indexOf('</w:p>')
+    const selfCloseAt = xml.indexOf('<w:p/>')
+    if (closeAt < 0 && selfCloseAt < 0) continue
+    if (!xml.includes('xmlns:v=')) {
+      xml = xml.replace(/<w:hdr\b/, '<w:hdr xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w10="urn:schemas-microsoft-com:office:word"')
+    }
+    const run = watermarkVmlRun(wanted)
+    if (closeAt >= 0) {
+      xml = xml.slice(0, closeAt) + run + xml.slice(closeAt)
+    } else {
+      xml = xml.slice(0, selfCloseAt) + `<w:p>${run}</w:p>` + xml.slice(selfCloseAt + '<w:p/>'.length)
+    }
+    setPart(zip, headerName, xml, sess)
+    changed = true
   }
-  let xml = await partText(zip, headerName, sess)
-  if (!xml) return bytes
-  const existing = watermarkFromHeaderXml(xml)
-  if (existing === text.trim()) return bytes
-  if (existing) xml = xml.replace(/<w:r><w:rPr><w:noProof\/>[\s\S]*?<\/v:shape><\/w:pict><\/w:r>/, '')
-  // 两态：有 headerText 时包发 <w:p>…文字…</w:p>；只水印时发空段落 <w:p/>（自闭合）。
-  // 自闭合要整枚换成有内容的段落，不能只在其后插 run——Word 不认悬在段落外的 run。
-  const closeAt = xml.indexOf('</w:p>')
-  const selfCloseAt = xml.indexOf('<w:p/>')
-  if (closeAt < 0 && selfCloseAt < 0) return bytes
-  if (!xml.includes('xmlns:v=')) {
-    xml = xml.replace(/<w:hdr\b/, '<w:hdr xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w10="urn:schemas-microsoft-com:office:word"')
-  }
-  const run = watermarkVmlRun(text.trim())
-  if (closeAt >= 0) {
-    xml = xml.slice(0, closeAt) + run + xml.slice(closeAt)
-  } else {
-    xml = xml.slice(0, selfCloseAt) + `<w:p>${run}</w:p>` + xml.slice(selfCloseAt + '<w:p/>'.length)
-  }
-  setPart(zip, headerName, xml, sess)
-  return finishPatch(bytes, zip, sess)
+  return changed ? finishPatch(bytes, zip, sess) : bytes
 }
 
 export async function patchVmlShapes(

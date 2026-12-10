@@ -1,5 +1,4 @@
 import { Node, mergeAttributes, type Editor } from '@tiptap/core'
-import katex from 'katex'
 
 /**
  * 脚注 / 尾注：一个带正文的行内原子节点。
@@ -200,11 +199,65 @@ export const Formula = Node.create({
  * 屏上渲染：把容器内所有公式 span[data-oo-formula] 画成 KaTeX。
  * 用 innerHTML 写进 span（不是 React 树）——TipTap 管着这棵 DOM，React 不接管它的内部。
  * 幂等：已渲染过的（带 data-katex-done）跳过；LaTeX 变了才重画。
+ *
+ * KaTeX 约 250KB：没有公式的文档不该为它付启动成本。首次遇到公式才动态加载；
+ * 加载期间先把 root 记下来，就绪后补画（MutationObserver 也会再触发一次，幂等）。
  */
+type KatexRuntime = typeof import('katex').default
+let katex: KatexRuntime | null = null
+let katexLoading: Promise<void> | null = null
+let katexStyle: Promise<unknown> | null = null
+let katexFailed = false
+const waitingRoots = new Set<HTMLElement>()
+
+function loadKatexStyle(): Promise<unknown> {
+  return (katexStyle ??= import('katex/dist/katex.min.css').catch((e) => {
+    katexStyle = null
+    throw e
+  }))
+}
+
+function fillLiteral(root: HTMLElement): void {
+  for (const el of Array.from(root.querySelectorAll('span[data-oo-formula]'))) {
+    const latex = el.getAttribute('data-oo-formula') ?? ''
+    if (latex && !el.textContent) el.textContent = latex
+  }
+}
+
+function ensureKatex(): void {
+  if (katex || katexLoading || katexFailed) return
+  katexLoading = Promise.all([import('katex'), loadKatexStyle().catch(() => undefined)])
+    .then(([m]) => {
+      katex = m.default
+      katexLoading = null
+      const roots = [...waitingRoots]
+      waitingRoots.clear()
+      for (const root of roots) renderFormulas(root)
+    })
+    .catch(() => {
+      // 加载失败也不能把公式吞掉：保留 LaTeX 原文作为字面
+      katexLoading = null
+      katexFailed = true
+      for (const root of waitingRoots) fillLiteral(root)
+      waitingRoots.clear()
+    })
+}
+
 export function renderFormulas(root: HTMLElement | null): number {
   if (!root) return 0
+  const els = Array.from(root.querySelectorAll('span[data-oo-formula]'))
+  if (!els.length) return 0
+  if (!katex) {
+    if (katexFailed) {
+      fillLiteral(root)
+      return 0
+    }
+    waitingRoots.add(root)
+    ensureKatex()
+    return 0
+  }
   let n = 0
-  for (const el of Array.from(root.querySelectorAll('span[data-oo-formula]'))) {
+  for (const el of els) {
     const latex = el.getAttribute('data-oo-formula') ?? ''
     if (!latex) continue
     if (el.getAttribute('data-katex-done') === latex) continue

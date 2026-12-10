@@ -24,8 +24,8 @@ check('缩略图行依赖侧栏状态/页数/尺寸/跳页，不含 curPage',
 check('页列表行数组收进 useMemo', /const pageRows = useMemo\(/.test(ui))
 check('页列表只在页面栏打开时建行',
   /if \(!sideOpen \|\| sideTab !== 'pages'\) return \[\]/.test(ui))
-check('页列表行依赖侧栏状态/选中集/跳页/切换，不含 curPage',
-  /\[sideOpen, sideTab, numPages, sizes, est, pageSel, gotoPage, togglePage\]/.test(ui))
+check('页列表行依赖侧栏状态/选中集/页标签/跳页/切换，不含 curPage',
+  /\[sideOpen, sideTab, numPages, sizes, est, pageSel, pageLabels, gotoPage, togglePage\]/.test(ui))
 check('缩略图建行时读 curPageRef 带出当前页',
   /className=\{`pdf-thumb\$\{n === curPageRef\.current \? ' active' : ''\}`\}/.test(ui))
 check('页列表建行时读 curPageRef 与 pageSel',

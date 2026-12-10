@@ -68,7 +68,7 @@ const items = [
 
 {
   const src = fs.readFileSync(new URL('../src/components/PdfViewer.tsx', import.meta.url), 'utf8')
-  const css = fs.readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/components/PdfViewer.css', import.meta.url), 'utf8')
   check('接线：搜索命中带原文 from', src.includes('from: t.full.slice(pos, pos + q.length)'))
   check('接线：替换走规划 + 定位两个纯函数', src.includes('replacementPlan(') && src.includes('locateReplace('))
   check('接线：替换落到既有改字队列', src.includes('setTextEdits((prev) => [...prev, ...edits])'))

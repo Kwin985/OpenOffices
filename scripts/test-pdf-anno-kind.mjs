@@ -128,7 +128,7 @@ const ids = (list) => list.map((a) => a.id)
 
 // ---- 8. 样式 -----------------------------------------------------------
 {
-  const css = read('../src/index.css')
+  const css = read('../src/components/PdfViewer.css')
   check('类型下拉不伸缩', /\.pdf-annos-tools \.tb-select \{[^}]*flex: 0 0 auto/.test(css))
   check('类型下拉有最大宽度', /\.pdf-annos-tools \.tb-select \{[^}]*max-width: 112px/.test(css))
   check('类型下拉字号 12', /\.pdf-annos-tools \.tb-select \{[^}]*font-size: 12px/.test(css))

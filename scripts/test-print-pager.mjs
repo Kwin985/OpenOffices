@@ -59,7 +59,7 @@ eq('previewUi 打开时仍切只读', previewUi(true).editable, false)
 {
   const ui = read('../src/components/DocEditor.tsx')
   const lib = read('../src/lib/print-preview.ts')
-  const css = read('../src/index.css')
+  const css = read('../src/index.css') + read('../src/components/DocEditor.css') + read('../src/components/Workspace.css')
   const bar = read('../src/lib/status-bar.ts')
   check('组件：翻页目标由纯函数算', /const top = pageScrollTop\(p, effPx\.h, zoom, effPx\.top\)/.test(ui))
   check('组件：页码经 clampPage 夹在总页数内', /clampPage\(previewPage \+ delta, totalPreviewPages\)/.test(ui))

@@ -7,7 +7,8 @@ import type { Tab } from '../store'
 import { useApp } from '../store'
 import './PptEditor.css'
 import './PrintOverlay.css'
-import { readBytes, readText, writeBytes, writeText, pickSaveFile, baseName } from '../lib/fs'
+import { readBytes, readText, writeBytes, writeText, pickSaveFile } from '../lib/fs'
+import { baseName } from '../lib/path'
 import {
   emptyDeck,
   bodyLines,
@@ -56,15 +57,13 @@ import {
 } from '../lib/ppt'
 
 import { chartToCsv, dropSlideChart, parseChartCsv, useSlideChartPng } from '../lib/slide-chart'
-import { deckToPptxBytes } from '../lib/pptx-export'
-import { pptxBytesToDeck } from '../lib/pptx-import'
 import { exportPdfWithOverlay } from '../lib/pdfprint'
 import { registerSaver, runExclusive } from '../lib/registry'
 import { failDialog, failStatus, statusText, statusTip } from '../lib/fail-msg'
 import { saveDoneTimer } from '../lib/save-status'
 import { autoDelayMs, autoFailStatus, autoOkTip, createAutoSaveLedger, onFocusBack, staleFailureClaim } from '../lib/auto-save'
 import type { FailureClaim } from '../lib/auto-save'
-import { pptTemplate } from '../lib/templates'
+import { pptTemplate } from '../lib/ppt-templates'
 import { ZOOM_STEPS, clampZoom, fitZoom, nearestZoomStep, stageZoomStyle, zoomByWheel, zoomPct, zoomStep, type FitMode } from '../lib/view-zoom'
 import { PPT_FIND_CAP, pptFind, pptMatchLabel, pptReplaceAll, pptReplaceAt } from '../lib/ppt-find'
 import { pptContextItems, pptSlideContextItems, clampMenuPos, type CtxItem } from '../lib/context-menu'
@@ -85,6 +84,17 @@ import { createFrameGate, type FrameGate } from '../lib/frame-gate'
 import { patchShapeAt, patchSlideAt, updateShapeAt } from '../lib/slide-patch'
 import { appendGotoDigit, gotoFromDigits, presentKeyAction, presentStartIndex, type PresentStartMode } from '../lib/present-keys'
 import StaticSlide from './StaticSlide'
+
+// 空白演示的 schema 与画布不需要 .pptx 读写实现；打开/导出时再加载，
+// 这样新建 Impress 不再先解析 pptx-import 的整棵 OOXML 视图。
+let pptxImportModule: Promise<typeof import('../lib/pptx-import')> | null = null
+let pptxExportModule: Promise<typeof import('../lib/pptx-export')> | null = null
+function loadPptxImport(): Promise<typeof import('../lib/pptx-import')> {
+  return (pptxImportModule ??= import('../lib/pptx-import'))
+}
+function loadPptxExport(): Promise<typeof import('../lib/pptx-export')> {
+  return (pptxExportModule ??= import('../lib/pptx-export'))
+}
 
 interface Props {
   tab: Tab
@@ -366,7 +376,7 @@ function PptEditor({ tab }: Props) {
         if (/\.opd$/i.test(tab.path!)) {
           nextDeck = parseDeck(await readText(tab.path!))
         } else {
-          nextDeck = await pptxBytesToDeck(await readBytes(tab.path!))
+          nextDeck = await (await loadPptxImport()).pptxBytesToDeck(await readBytes(tab.path!))
         }
         // v0.261：打开一份新件 ⇒ 上一件的历史不能跨件撤销
         histResetRef.current = true
@@ -914,7 +924,7 @@ function PptEditor({ tab }: Props) {
     try {
       const path = await pickSaveFile(`${deck.title || '演示'}.pptx`, ['pptx'])
       if (!path) return
-      await writeBytes(path, await deckToPptxBytes(deck))
+      await writeBytes(path, await (await loadPptxExport()).deckToPptxBytes(deck))
       markRecent(path, 'ppt')
       // 导出是另拷一份出去，不替标签记「已保存」的账（不清 ●），但收尾那句吃同一个时钟：
       // base 由按下的那个动作给（v0.71 开的那个口子）。这一句的停留因此从自持的 2000 变成模块的 1500

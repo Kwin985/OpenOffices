@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { message } from '@tauri-apps/plugin-dialog'
 import type { IWorkbookData } from '@univerjs/presets'
 import type { FUniver } from '@univerjs/presets'
@@ -7,23 +7,23 @@ import { useApp } from '../store'
 import './PrintOverlay.css'
 import { createSheetApp } from '../lib/univer'
 import { payloadToWorkbook, workbookToPayload } from '../lib/univer-io'
-import { loadSheetMacros, newSheetMacro, saveSheetMacros, type Macro, type MacroRun } from '../lib/macro'
-import { looksLikeVba, runVbaBook, transpileVba, VBA_BOOK_SAMPLE } from '../lib/vba'
+import type { Macro, MacroRun } from '../lib/macro'
+import { looksLikeVba } from '../lib/macro-light'
+import { loadMacroLib, peekMacroLib } from '../lib/macro-load'
 import { sheetApiOf } from '../lib/sheet-macro'
 import { aggregateNotes, applySheetRules } from '../lib/sheet-rules'
 import { failDialog, failStatus, failText, statusText, statusTip } from '../lib/fail-msg'
 import type { SheetRules } from '../lib/sheet-rules'
 import { restampCellSide } from '../lib/sheet-cell-side'
 import type { CellSide } from '../lib/sheet-cell-side'
-import { baseName, pickSaveFile, readXlsx, writeCsv, writeOds, writeXlsx } from '../lib/fs'
+import { pickSaveFile, readXlsx, writeCsv, writeOds, writeXlsx } from '../lib/fs'
+import { baseName } from '../lib/path'
 import { takeWorkbook } from '../lib/open-prefetch'
 import type {
   ChartPayload,
   ChartRangeRef,
   ChartSeriesPayload,
   DefaultFont,
-  PrintHfPayload,
-  PrintMarginsPayload,
   SheetFormat,
   SheetPrintPayload,
   WorkbookPayload,
@@ -33,36 +33,16 @@ import { renderChartPng, seriesFromGrid, editChartPayload, withMainValueAxis } f
 import { buildPivot, PIVOT_AGGS, type PivotAgg, type PivotResult } from '../lib/pivot'
 import { registerSaver } from '../lib/registry'
 import { saveBusyTimer, saveDoneTimer } from '../lib/save-status'
-import { exportPdfWithOverlay, measurePrintLayout } from '../lib/pdfprint'
 import { sheetsToPrintHtml } from '../lib/sheet-print'
-import { applyVerticalPads, measureSheetPrint } from '../lib/sheet-print-measure'
 import { evalSheetCondFormats } from '../lib/sheet-cf-print'
-import { columnLetter, planSheetFit } from '../lib/sheet-print-setup'
-import type { SheetFit } from '../lib/sheet-print-setup'
-import {
-  EMPTY_HF,
-  HF_CODES,
-  PAPER_OPTIONS,
-  addBreak,
-  draftOf,
-  draftPaperNotes,
-  hfSlotsToText,
-  hfTextToSlots,
-  inchToMm,
-  mmToInch,
-  paperMm,
-  rectToSqref,
-  removeBreak,
-  spanToSqref,
-  sqrefToRect,
-  sqrefToSpan,
-  validateDraft,
-} from '../lib/sheet-print-ui'
-import type { HfSlots } from '../lib/sheet-print-ui'
 import { sheetTemplate } from '../lib/templates'
 
 type FWorkbook = NonNullable<ReturnType<FUniver['getActiveWorkbook']>>
 type FWorksheet = NonNullable<ReturnType<FWorkbook['getSheetByName']>>
+
+// 页面设置面板只在点「页面设置」时用：纸面草稿、页眉页脚编辑和分页符列表
+// 不随表格首开进入 SheetEditor chunk。
+const SheetPrintPanel = lazy(() => import('./SheetPrintPanel'))
 
 interface Props {
   tab: Tab
@@ -71,6 +51,14 @@ interface Props {
 interface ChartItem {
   sheetName: string
   payload: ChartPayload
+}
+
+interface PrintSetup {
+  sheet: string
+  initial: SheetPrintPayload | null
+  maxRows: number
+  maxCols: number
+  selection: { r1: number; c1: number; r2: number; c2: number } | null
 }
 
 const RENAME_CMD = 'sheet.command.set-worksheet-name'
@@ -217,21 +205,7 @@ function payloadFromSelection(
   }
 }
 
-// —— 页面设置面板用的形状 ——
-type HfSec = 'header' | 'footer'
-type HfVariant = 'odd' | 'even' | 'first'
-type HfSlot = keyof typeof EMPTY_HF
-
-const MARGIN_FIELDS: Array<[keyof PrintMarginsPayload, string]> = [
-  ['top', '上'],
-  ['bottom', '下'],
-  ['left', '左'],
-  ['right', '右'],
-  ['header', '页眉区'],
-  ['footer', '页脚区'],
-]
-
-/** 按表名存东西的那几份侧通道（只声明用到的三个方法，Map<string, 各自的值> 都能递进来） */
+// 按表名存东西的那几份侧通道（只声明用到的三个方法，Map<string, 各自的值> 都能递进来）
 type NameKeyed = {
   get(key: string): unknown
   set(key: string, value: unknown): unknown
@@ -248,10 +222,6 @@ function migrateSheetName(maps: NameKeyed[], from: string, to: string) {
     m.delete(from)
     m.set(to, v)
   }
-}
-
-function numVal(raw: string): number | null {
-  return raw === '' ? null : Number(raw)
 }
 
 function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivElement>(null)
@@ -312,22 +282,15 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
   const [pivotAgg, setPivotAgg] = useState<PivotAgg>('sum')
   const [pivotResult, setPivotResult] = useState<PivotResult | null>(null)
   const pivotGridRef = useRef<(string | number | boolean | null)[][] | null>(null)
-  // 页面设置面板：草稿活在 React 态里，「确定」才写侧通道——取消就是什么都没发生
-  const [printOpen, setPrintOpen] = useState(false)
-  const [draft, setDraft] = useState<SheetPrintPayload>(() => draftOf(null))
-  const [draftSheet, setDraftSheet] = useState('')
-  const [hadSetup, setHadSetup] = useState(false)
-  const [areaText, setAreaText] = useState('')
-  const [titleRowsText, setTitleRowsText] = useState('')
-  const [titleColsText, setTitleColsText] = useState('')
-  const [breakRow, setBreakRow] = useState('')
-  const [breakCol, setBreakCol] = useState('')
-  const [hfVariant, setHfVariant] = useState<HfVariant>('odd')
-  const [hfFocus, setHfFocus] = useState<HfSlot>('center')
+  // 页面设置面板：只在点「页面设置」时挂载；初始草稿由面板自己从侧通道那份建，
+  // 「确定」才把面板算好的草稿交回来写侧通道——取消就是什么都没发生。
+  const [printSetup, setPrintSetup] = useState<PrintSetup | null>(null)
   // 宏：表格侧只有 VBA 子集（没有 JS 引擎）。内置的两条每次都在（删不掉），
-  // 自己写的那几条存 localStorage（与文档侧分开的键）
-  const [macros, setMacros] = useState<Macro[]>(() => loadSheetMacros())
+  // 自己写的那几条存 localStorage（与文档侧分开的键）。VBA 引擎按需加载：
+  // 空白表格与首页空闲预热都不该先付 lexer/parser/runtime 的钱。
+  const [macros, setMacros] = useState<Macro[]>([])
   const [macroOpen, setMacroOpen] = useState(false)
+  const macroLoaded = useRef(false)
   const [macroSel, setMacroSel] = useState('')
   const [macroCode, setMacroCode] = useState('')
   const [macroOut, setMacroOut] = useState<MacroRun | null>(null)
@@ -353,30 +316,54 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
     </button>
   )
   const macroCurrent = macros.find((m) => m.id === macroSel) ?? null
-  const macroOpenOne = (id: string) => {
-    const m = macros.find((x) => x.id === id)
-    if (!m) return
-    setMacroSel(id)
+  const toggleMacroPanel = () => {
+    if (macroOpen) {
+      setMacroOpen(false)
+      return
+    }
+    if (macroLoaded.current) {
+      setMacroOpen(true)
+      return
+    }
+    void (async () => {
+      try {
+        const lib = await loadMacroLib()
+        setMacros(lib.macro.loadSheetMacros())
+        macroLoaded.current = true
+        setMacroOpen(true)
+      } catch (e) {
+        setStatus(`宏模块加载失败：${e instanceof Error ? e.message : String(e)}`)
+      }
+    })()
+  }
+  const macroSelect = (m: Macro) => {
+    setMacroSel(m.id)
     setMacroCode(m.code)
     setMacroOut(null)
   }
+  const macroOpenOne = (id: string) => {
+    const m = macros.find((x) => x.id === id)
+    if (m) macroSelect(m)
+  }
   const macroAdd = () => {
-    const m = newSheetMacro()
+    const lib = peekMacroLib()
+    if (!lib) return
+    const m = lib.macro.newSheetMacro()
     if (macroCurrent) m.code = macroCurrent.code
     const next = [...macros, m]
     setMacros(next)
-    saveSheetMacros(next)
-    macroOpenOne(m.id)
+    lib.macro.saveSheetMacros(next)
+    macroSelect(m)
   }
   const macroSave = () => {
     const next = macros.map((m) => (m.id === macroSel ? { ...m, code: macroCode } : m))
     setMacros(next)
-    saveSheetMacros(next)
+    peekMacroLib()?.macro.saveSheetMacros(next)
   }
   const macroDrop = (id: string) => {
     const next = macros.filter((m) => m.id !== id)
     setMacros(next)
-    saveSheetMacros(next)
+    peekMacroLib()?.macro.saveSheetMacros(next)
     if (macroSel === id) {
       setMacroSel('')
       setMacroCode('')
@@ -384,28 +371,31 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
   }
   const macroRun = () => {
     const api = apiRef.current
-    if (!api || !macroCurrent) return
+    const lib = peekMacroLib()
+    if (!api || !macroCurrent || !lib) return
     if (!looksLikeVba(macroCode)) {
       setStatus('表格里的宏只认 VBA（Sub … End Sub）；这段看着不像 VBA')
       return
     }
     const book = sheetApiOf(api)
-    const res = runVbaBook(macroCode, book, setStatus, tab.path)
+    const res = lib.vba.runVbaBook(macroCode, book, setStatus, tab.path)
     setMacroOut(res)
     // 宏改了簿子就得标脏：不然这一趟的改动会在切标签时悄悄没了
     if (res.changed) markDirty(tab.id, true)
     if (!res.ok) setStatus(`VBA 出错：${res.error ?? '未知原因'}`)
   }
   const macroIsVba = looksLikeVba(macroCode)
-  const vbaPreview = macroIsVba && vbaShow ? transpileVba(macroCode) : null
+  const vbaPreview = macroIsVba && vbaShow ? peekMacroLib()?.vba.transpileVba(macroCode) ?? null : null
   /** 一条能跑的 VBA 样例：存成一条真宏，既能直接跑也能照着改 */
   const macroSampleVba = () => {
-    const m = newSheetMacro('VBA 示例')
-    m.code = VBA_BOOK_SAMPLE
+    const lib = peekMacroLib()
+    if (!lib) return
+    const m = lib.macro.newSheetMacro('VBA 示例')
+    m.code = lib.vba.VBA_BOOK_SAMPLE
     const next = [...macros, m]
     setMacros(next)
-    saveSheetMacros(next)
-    macroOpenOne(m.id)
+    lib.macro.saveSheetMacros(next)
+    macroSelect(m)
     setMacroOut(null)
     setVbaShow(true)
   }
@@ -800,11 +790,21 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
   const activeWs = (): FWorksheet | null =>
     apiRef.current?.getActiveWorkbook()?.getActiveSheet() ?? null
 
-  const patchDraft = (p: Partial<SheetPrintPayload>) => setDraft((d) => ({ ...d, ...p }))
+  const printRange = (): PrintSetup['selection'] => {
+    const ws = activeWs()
+    const range = ws?.getSelection()?.getActiveRange()
+    if (!ws || !range) return null
+    return {
+      r1: range.getRow(),
+      c1: range.getColumn(),
+      r2: range.getLastRow(),
+      c2: range.getLastColumn(),
+    }
+  }
 
   const openPrintPanel = () => {
-    if (printOpen) {
-      setPrintOpen(false)
+    if (printSetup) {
+      setPrintSetup(null)
       return
     }
     const ws = activeWs()
@@ -813,140 +813,32 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
       return
     }
     const name = ws.getSheetName()
-    const p = printRef.current.get(name)
-    setDraft(draftOf(p))
-    setDraftSheet(name)
-    setHadSetup(!!p)
-    setAreaText(rectToSqref(p?.printArea ?? null))
-    setTitleRowsText(spanToSqref('rows', p?.titleRows ?? null))
-    setTitleColsText(spanToSqref('cols', p?.titleCols ?? null))
-    setHfVariant('odd')
-    setHfFocus('center')
-    setPrintOpen(true)
-  }
-
-  const areaChanged = (raw: string) => {
-    setAreaText(raw)
-    patchDraft({ printArea: raw.trim() ? sqrefToRect(raw) : null })
-  }
-
-  const titleRowsChanged = (raw: string) => {
-    setTitleRowsText(raw)
-    patchDraft({ titleRows: raw.trim() ? sqrefToSpan(raw, 'rows') : null })
-  }
-
-  const titleColsChanged = (raw: string) => {
-    setTitleColsText(raw)
-    patchDraft({ titleCols: raw.trim() ? sqrefToSpan(raw, 'cols') : null })
-  }
-
-  /** 用当前选区填一处：打印区域吃整个选区，重复标题行/列只吃选区的首行/首列 */
-  const useSelection = (what: 'area' | 'titleRows' | 'titleCols') => {
-    const ws = activeWs()
-    const range = ws?.getSelection()?.getActiveRange()
-    if (!ws || !range) {
-      flash('先在表里选一块区域')
-      return
-    }
-    const r1 = range.getRow()
-    const c1 = range.getColumn()
-    const r2 = range.getLastRow()
-    const c2 = range.getLastColumn()
-    if (what === 'area') {
-      const text = rectToSqref({ startRow: r1, startColumn: c1, endRow: r2, endColumn: c2 })
-      setAreaText(text)
-      patchDraft({ printArea: sqrefToRect(text) })
-    } else if (what === 'titleRows') {
-      const text = spanToSqref('rows', [r1, r1])
-      setTitleRowsText(text)
-      patchDraft({ titleRows: [r1, r1] })
-    } else {
-      const text = spanToSqref('cols', [c1, c1])
-      setTitleColsText(text)
-      patchDraft({ titleCols: [c1, c1] })
-    }
-  }
-
-  const addBreakAt = (kind: 'rows' | 'cols') => {
-    const ws = activeWs()
-    if (!ws) return
-    const raw = kind === 'rows' ? breakRow : breakCol
-    const at = Number(raw) - 1
-    if (raw.trim() === '' || !Number.isInteger(at)) {
-      flash(kind === 'rows' ? '行号要填整数' : '列号要填整数（B 就是 2）')
-      return
-    }
-    const max = kind === 'rows' ? ws.getMaxRows() : ws.getMaxColumns()
-    const cur = kind === 'rows' ? draft.rowBreaks : draft.colBreaks
-    const res = addBreak(cur, at, max)
-    if (res.note) {
-      flash(res.note)
-      return
-    }
-    patchDraft(kind === 'rows' ? { rowBreaks: res.list } : { colBreaks: res.list })
-    if (kind === 'rows') setBreakRow('')
-    else setBreakCol('')
-  }
-
-  const patchHf = (sec: HfSec, slot: HfSlot, text: string) =>
-    setDraft((d) => {
-      const box: PrintHfPayload = { ...(d[sec] ?? {}) }
-      const slots = hfTextToSlots(box[hfVariant])
-      slots[slot] = text
-      box[hfVariant] = hfSlotsToText(slots)
-      return { ...d, [sec]: box }
+    const p = printRef.current.get(name) ?? null
+    setPrintSetup({
+      sheet: name,
+      initial: p,
+      maxRows: ws.getMaxRows(),
+      maxCols: ws.getMaxColumns(),
+      selection: printRange(),
     })
-
-  // 插入要在新状态上算，不能拿渲染期那份 draft 闭包：连着按两枚格式码（同一批更新里）
-  // 若各自从旧 draft 起算，后一枚会把前一枚顶掉——冒烟阶段一次插两码就是测这个
-  const insertHfCode = (sec: HfSec, code: string) =>
-    setDraft((d) => {
-      const box: PrintHfPayload = { ...(d[sec] ?? {}) }
-      const slots = hfTextToSlots(box[hfVariant])
-      slots[hfFocus] = slots[hfFocus] + code
-      box[hfVariant] = hfSlotsToText(slots)
-      return { ...d, [sec]: box }
-    })
-
-  /** 边距两头各说各的话：界面是毫米，文件是英寸，来回只走这两枚函数 */
-  const mmVal = (inch: number | null | undefined) =>
-    inch == null || !Number.isFinite(inch) ? '' : String(inchToMm(inch))
-
-  const patchMargin = (key: keyof PrintMarginsPayload, raw: string) => {
-    const v = numVal(raw)
-    patchDraft({ margins: { ...(draft.margins ?? {}), [key]: v == null ? null : mmToInch(v) } })
   }
 
-  const printErrors = (ctx: { maxRows: number; maxCols: number }) => {
-    const errs: string[] = []
-    if (areaText.trim() && !draft.printArea) errs.push('打印区域要写成 A1:E18 这样（$ 可省），留空＝不设打印区域')
-    if (titleRowsText.trim() && !draft.titleRows) errs.push('重复标题行要写成 1:2 这样（整行的区间，不是格子）')
-    if (titleColsText.trim() && !draft.titleCols) errs.push('重复标题列要写成 A:B 这样（整列的区间）')
-    return [...errs, ...validateDraft(draft, ctx)]
-  }
-
-  const confirmPrint = () => {
-    const ws = apiRef.current?.getActiveWorkbook()?.getSheetByName(draftSheet)
-    if (!ws) {
-      flash(`「${draftSheet}」这张表已经不在了，页面设置没有地方可写`)
-      return
-    }
-    const errs = printErrors({ maxRows: ws.getMaxRows(), maxCols: ws.getMaxColumns() })
-    if (errs.length) {
-      flash(errs[0])
-      return
-    }
-    printRef.current.set(draftSheet, draft)
+  const confirmPrint = (p: SheetPrintPayload) => {
+    if (!printSetup) return
+    const name = printSetup.sheet
+    printRef.current.set(name, p)
     markDirty(tab.id, true)
-    setPrintOpen(false)
-    flash(`页面设置已设到「${draftSheet}」，保存后随 xlsx 一起出去`)
+    setPrintSetup(null)
+    flash(`页面设置已设到「${name}」，保存后随 xlsx 一起出去`)
   }
 
   const clearPrint = () => {
-    printRef.current.delete(draftSheet)
+    if (!printSetup) return
+    const name = printSetup.sheet
+    printRef.current.delete(name)
     markDirty(tab.id, true)
-    setPrintOpen(false)
-    flash(`已清除「${draftSheet}」的页面设置（存盘后文件里不再声明纸面）`)
+    setPrintSetup(null)
+    flash(`已清除「${name}」的页面设置（存盘后文件里不再声明纸面）`)
   }
 
   // ---- 定义名称管理器 ------------------------------------------------------
@@ -1136,95 +1028,25 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
   saveRef.current = save
   useEffect(() => registerSaver(tab.id, (asNew) => saveRef.current(asNew)), [tab.id])
 
-  // Univer 是 canvas 渲染：PDF 走保存同源的工作簿载荷自绘 HTML 网格再打印
+  // Univer 是 canvas 渲染：PDF 走保存同源的工作簿载荷自绘 HTML 网格再打印。
+  // 纸面流水线（图表位图、分页 HTML、实测行高、压页高档）只在导出时用，动态取，
+  // 首开表格不再替这条动作路径付 sheet-print / sheet-print-setup / sheet-cf-print 的账。
   const exportPdfTo = async (path: string) => {
     const wb = apiRef.current?.getActiveWorkbook()
     if (!wb) throw new Error('表格尚未就绪')
     const payload = payloadWithCharts(wb, wb.save() as IWorkbookData)
-    // 图表住在浮动图片里，画布上的东西 PrintToPdf 抓不到：按 VChart 现渲染的位图贴回网格
-    const chartImages: (string | undefined)[][] = []
-    for (const s of payload.sheets) {
-      const list: (string | undefined)[] = []
-      for (const c of s.charts ?? []) {
-        try {
-          list.push(await renderChartPng(c))
-        } catch {
-          list.push(undefined)
-        }
-      }
-      chartImages.push(list)
-    }
-    const printCtx = {
+    const { exportSheetPdf } = await import('../lib/sheet-export')
+    const notes = await exportSheetPdf(path, payload, {
       dateText: new Date().toLocaleDateString(),
       fileName: tab.path ? baseName(tab.path) : undefined,
-    }
-    let res = sheetsToPrintHtml(payload, chartImages, printCtx)
-    let box = document.createElement('div')
-    box.innerHTML = res.html
-    // 「缩放到 N 页高」与「上下居中」要按**实测的行高**说话，而实测只能在挂起来之后拿到，
-    // 于是来回几趟：按计划缩放建一次 → 量 → 压出页高档重建 → 量稳了才把居中留白写回同一份 DOM。
-    // 每一趟都**重新量**才落笔（留白只认最终缩放那一份实测），所以压完还得再量一趟；
-    // 不需要这一层的表（没勾这两样）一趟就过，导出仍旧一次建、一次量都没有
-    let fitNotes: string[] = []
-    if (res.plans.some((p) => p.fitToHeightPages || p.vCentered)) {
-      const zooms: (number | null)[] = res.plans.map(() => null)
-      // 页高档那句要说在**压它的那一趟**：压完再量的那一趟只会说"这档已经够了"，账就丢了。
-      // 每张表占一格、后面的趟覆盖前面的（同一张只会缩到更低一档，留最后一档才是实话）；
-      // 居中的账反过来，只在最终缩放定下之后量出来的那一份才算数
-      const squeezeNotes: (string[] | null)[] = res.plans.map(() => null)
-      let centerNotes: string[] = []
-      let settled = false
-      for (let pass = 0; pass < 5 && !settled; pass++) {
-        const measures = await measurePrintLayout(box, measureSheetPrint)
-        const fits: (SheetFit | null)[] = measures.map((m, i) => {
-          const plan = res.plans[i]
-          if (!m || !plan) return null
-          return planSheetFit(m, plan, {
-            capacityHeightPx: res.job.capacityHeightPx,
-            measuredZoom: zooms[i] ?? plan.zoom,
-          })
-        })
-        fits.forEach((f, i) => {
-          const tall = (f?.notes ?? []).filter((n) => n.includes('页高'))
-          if (tall.length) squeezeNotes[i] = tall
-        })
-        centerNotes = fits.flatMap((f) => (f?.notes ?? []).filter((n) => !n.includes('页高')))
-        if (!fits.some((f) => f?.zoom != null)) {
-          applyVerticalPads(box, fits)
-          settled = true
-          break
-        }
-        fits.forEach((f, i) => {
-          if (f?.zoom != null) zooms[i] = f.zoom
-        })
-        res = sheetsToPrintHtml(payload, chartImages, printCtx, { zooms })
-        box = document.createElement('div')
-        box.innerHTML = res.html
-      }
-      if (!settled) {
-        squeezeNotes.push(['压了五趟还没把行数压进目标页数，纸上按最后一趟的缩放排、不按上下居中排'])
-      }
-      fitNotes = [...squeezeNotes.flatMap((n) => n ?? []), ...centerNotes]
-    }
-    const notes = [...res.notes, ...fitNotes]
-    const job = res.job
-    try {
-      await exportPdfWithOverlay(path, box, {
-        // 纸面、四边距、页眉页脚都由打印计划说话（文件里声明过就照它，没声明沿用表格历史的 A4 横向）
-        pageSizeInches: job.pageSizeInches,
-        marginsSides: job.margins,
-        pageStyle: job.pageStyle,
-      })
-      markRecent(path, 'pdf')
-      setStatus(
-        notes.length
-          ? `已导出 PDF（${notes[0]}${notes.length > 1 ? `，另有 ${notes.length - 1} 条说明` : ''}）`
-          : '已导出 PDF',
-      )
-      setTimeout(() => setStatus(''), notes.length ? 5000 : 1500)
-    } finally {
-      box.innerHTML = ''
-    }
+    })
+    markRecent(path, 'pdf')
+    setStatus(
+      notes.length
+        ? `已导出 PDF（${notes[0]}${notes.length > 1 ? `，另有 ${notes.length - 1} 条说明` : ''}）`
+        : '已导出 PDF',
+    )
+    setTimeout(() => setStatus(''), notes.length ? 5000 : 1500)
   }
   const exportPdfToRef = useRef(exportPdfTo)
   exportPdfToRef.current = exportPdfTo
@@ -1360,71 +1182,6 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
     }
   }
 
-  // 面板开着才算账：表可能已经不在（改名/删表），那时按"无从校验"说，而不是"哪都不对"
-  const panelWs = printOpen
-    ? (apiRef.current?.getActiveWorkbook()?.getSheetByName(draftSheet) ?? null)
-    : null
-  const draftErrs = printOpen
-    ? printErrors({
-        maxRows: panelWs?.getMaxRows() ?? Number.MAX_SAFE_INTEGER,
-        maxCols: panelWs?.getMaxColumns() ?? Number.MAX_SAFE_INTEGER,
-      })
-    : []
-  const paperNow = paperMm(draft.paperSize)
-  const paperNotes = printOpen ? draftPaperNotes(draft) : []
-  const hfSlots: Record<HfSec, HfSlots> = {
-    header: hfTextToSlots(draft.header?.[hfVariant]),
-    footer: hfTextToSlots(draft.footer?.[hfVariant]),
-  }
-
-  const hfRow = (sec: HfSec, label: string) => (
-    <div className="print-hf-row">
-      <span className="print-hf-label">{label}</span>
-      {(['left', 'center', 'right'] as HfSlot[]).map((slot) => (
-        <input
-          key={slot}
-          className={`print-hf print-hf-${slot}`}
-          placeholder={slot === 'left' ? '左' : slot === 'center' ? '中' : '右'}
-          value={hfSlots[sec][slot]}
-          onFocus={() => setHfFocus(slot)}
-          onChange={(e) => patchHf(sec, slot, e.target.value)}
-        />
-      ))}
-      <span className="print-hf-codes">
-        {HF_CODES.map((c) => (
-          <button
-            key={c.code}
-            className="tool-btn"
-            title={`往当前框里插入 ${c.code}（${c.label}）`}
-            onClick={() => insertHfCode(sec, c.code)}
-          >
-            {c.label}
-          </button>
-        ))}
-      </span>
-    </div>
-  )
-
-  const breakChips = (list: number[] | undefined, kind: 'rows' | 'cols') =>
-    (list ?? []).map((i) => (
-      <span key={`${kind}${i}`} className="print-chip">
-        {kind === 'rows' ? `第 ${i + 1} 行开始新页` : `${columnLetter(i)} 列开始新页`}
-        <button
-          className="print-chip-x"
-          title="删掉这个分页符"
-          onClick={() =>
-            patchDraft(
-              kind === 'rows'
-                ? { rowBreaks: removeBreak(list, i) }
-                : { colBreaks: removeBreak(list, i) },
-            )
-          }
-        >
-          ×
-        </button>
-      </span>
-    ))
-
   return (
     <div className="editor-pane">
       <div className="editor-toolbar">
@@ -1444,7 +1201,7 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
         </button>
         <button
           className="tool-btn"
-          onClick={() => setMacroOpen((v) => !v)}
+          onClick={() => void toggleMacroPanel()}
           title="VBA 宏：把这一张表里的 X 全换成 Y、给超过平均的格子标红、给首行上底色……"
         >
           宏
@@ -1624,284 +1381,21 @@ function SheetEditor({ tab }: Props) {  const containerRef = useRef<HTMLDivEleme
             )}
           </div>
         )}
-        {printOpen && (
-          <div className="print-pop">
-            <div className="print-pop-title">
-              页面设置 · {draftSheet}
-              <span className="print-pop-sub">
-                {hadSetup ? '文件里带着纸面设置' : '这张表还没声明纸面设置，下面是我们打印用的默认纸'}
-              </span>
-            </div>
-            <div className="print-pop-grid">
-              <fieldset className="print-sec">
-                <legend>纸张</legend>
-                <label>
-                  方向
-                  <select
-                    value={draft.orientation ?? 'portrait'}
-                    onChange={(e) => patchDraft({ orientation: e.target.value })}
-                  >
-                    <option value="portrait">竖版</option>
-                    <option value="landscape">横版</option>
-                  </select>
-                </label>
-                <label>
-                  纸张
-                  <select
-                    value={String(draft.paperSize ?? 9)}
-                    onChange={(e) => patchDraft({ paperSize: Number(e.target.value) })}
-                  >
-                    {PAPER_OPTIONS.map((o) => (
-                      <option key={o.code} value={String(o.code)}>{o.label}</option>
-                    ))}
-                  </select>
-                </label>
-                <div className="print-pop-hint">
-                  {paperNow
-                    ? `竖版 ${paperNow[0]} × ${paperNow[1]} mm · 纸号 ${draft.paperSize}`
-                    : `纸号 ${draft.paperSize} 我们量不出尺寸，纸上按默认纸排`}
-                </div>
-              </fieldset>
-              <fieldset className="print-sec">
-                <legend>缩放</legend>
-                <label className="print-inline">
-                  <input
-                    type="radio"
-                    name="print-scale-mode"
-                    checked={!draft.fitToPage}
-                    onChange={() => patchDraft({ fitToPage: false })}
-                  />
-                  调整为
-                  <input
-                    className="print-num"
-                    type="number"
-                    min={10}
-                    max={400}
-                    disabled={!!draft.fitToPage}
-                    value={draft.scale ?? ''}
-                    onChange={(e) => patchDraft({ scale: numVal(e.target.value) })}
-                  />
-                  %
-                </label>
-                <label className="print-inline">
-                  <input
-                    type="radio"
-                    name="print-scale-mode"
-                    checked={!!draft.fitToPage}
-                    onChange={() => patchDraft({ fitToPage: true })}
-                  />
-                  缩放到
-                  <input
-                    className="print-num"
-                    type="number"
-                    min={0}
-                    max={99}
-                    disabled={!draft.fitToPage}
-                    value={draft.fitToWidth ?? ''}
-                    onChange={(e) => patchDraft({ fitToWidth: numVal(e.target.value) })}
-                  />
-                  页宽 ×
-                  <input
-                    className="print-num"
-                    type="number"
-                    min={0}
-                    max={99}
-                    disabled={!draft.fitToPage}
-                    value={draft.fitToHeight ?? ''}
-                    onChange={(e) => patchDraft({ fitToHeight: numVal(e.target.value) })}
-                  />
-                  页高
-                </label>
-                <label>
-                  页面顺序
-                  <select
-                    value={draft.pageOrder ?? 'downThenOver'}
-                    onChange={(e) => patchDraft({ pageOrder: e.target.value })}
-                  >
-                    <option value="downThenOver">先向下再向右</option>
-                    <option value="overThenDown">先向右再向下</option>
-                  </select>
-                </label>
-              </fieldset>
-              <fieldset className="print-sec">
-                <legend>边距（毫米）</legend>
-                <div className="print-margin-grid">
-                  {MARGIN_FIELDS.map(([key, label]) => (
-                    <label key={key} className="print-margin">
-                      {label}
-                      <input
-                        type="number"
-                        step="0.1"
-                        value={mmVal(draft.margins?.[key])}
-                        onChange={(e) => patchMargin(key, e.target.value)}
-                      />
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-              <fieldset className="print-sec">
-                <legend>这张纸上还要什么</legend>
-                <div className="print-checks">
-                  <label>
-                    <input type="checkbox" checked={!!draft.gridLines} onChange={(e) => patchDraft({ gridLines: e.target.checked })} />
-                    打印网格线
-                  </label>
-                  <label>
-                    <input type="checkbox" checked={!!draft.headings} onChange={(e) => patchDraft({ headings: e.target.checked })} />
-                    打印行列标题
-                  </label>
-                  <label>
-                    <input type="checkbox" checked={!!draft.hCentered} onChange={(e) => patchDraft({ hCentered: e.target.checked })} />
-                    水平居中
-                  </label>
-                  <label>
-                    <input type="checkbox" checked={!!draft.vCentered} onChange={(e) => patchDraft({ vCentered: e.target.checked })} />
-                    垂直居中
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={!!draft.oddEven}
-                      onChange={(e) => {
-                        patchDraft({ oddEven: e.target.checked })
-                        // 取消勾选后偶数页那版就没地方看了，把视线拉回奇数页，别让下拉停在一档灰上
-                        if (!e.target.checked) setHfVariant('odd')
-                      }}
-                    />
-                    奇偶页另版
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={!!draft.firstDiffers}
-                      onChange={(e) => {
-                        patchDraft({ firstDiffers: e.target.checked })
-                        if (!e.target.checked) setHfVariant('odd')
-                      }}
-                    />
-                    首页另版
-                  </label>
-                </div>
-                <label className="print-inline">
-                  起始页码
-                  <input
-                    className="print-num"
-                    type="number"
-                    min={1}
-                    value={draft.firstPageNumber ?? ''}
-                    onChange={(e) => patchDraft({ firstPageNumber: numVal(e.target.value) })}
-                  />
-                  <span className="print-pop-hint">留空＝自动</span>
-                </label>
-              </fieldset>
-              <fieldset className="print-sec">
-                <legend>打印区域与重复标题</legend>
-                <label className="print-inline">
-                  打印区域
-                  <input value={areaText} placeholder="$A$1:$E$18（留空＝整张表）" onChange={(e) => areaChanged(e.target.value)} />
-                  <button className="tool-btn" onClick={() => useSelection('area')}>用当前选区</button>
-                </label>
-                <label className="print-inline">
-                  重复标题行
-                  <input className="print-short" value={titleRowsText} placeholder="1:2" onChange={(e) => titleRowsChanged(e.target.value)} />
-                  <button className="tool-btn" onClick={() => useSelection('titleRows')}>用选区首行</button>
-                </label>
-                <label className="print-inline">
-                  重复标题列
-                  <input className="print-short" value={titleColsText} placeholder="A:B" onChange={(e) => titleColsChanged(e.target.value)} />
-                  <button className="tool-btn" onClick={() => useSelection('titleCols')}>用选区首列</button>
-                </label>
-              </fieldset>
-              <fieldset className="print-sec">
-                <legend>手动分页符</legend>
-                <div className="print-chips">
-                  {breakChips(draft.rowBreaks, 'rows')}
-                  {breakChips(draft.colBreaks, 'cols')}
-                  {!(draft.rowBreaks?.length || draft.colBreaks?.length) && (
-                    <span className="print-pop-hint">还没有：这一张纸由分页自己定</span>
-                  )}
-                </div>
-                <label className="print-inline">
-                  在第 N 行上方
-                  <input className="print-num" type="number" min={2} value={breakRow} onChange={(e) => setBreakRow(e.target.value)} />
-                  <button className="tool-btn" onClick={() => addBreakAt('rows')}>分页</button>
-                </label>
-                <label className="print-inline">
-                  在第 N 列左侧
-                  <input className="print-num" type="number" min={2} value={breakCol} onChange={(e) => setBreakCol(e.target.value)} />
-                  <button className="tool-btn" onClick={() => addBreakAt('cols')}>分页</button>
-                </label>
-                <div className="print-pop-hint">N 是「这一行/列自己开始新的一页」，与 Excel 写在文件里的 brk@id 同一个说法</div>
-              </fieldset>
-            </div>
-            <fieldset className="print-sec print-sec-wide">
-              <legend>页眉页脚</legend>
-              <label className="print-inline">
-                看哪一版
-                <select value={hfVariant} onChange={(e) => setHfVariant(e.target.value as HfVariant)}>
-                  <option value="odd">奇数页</option>
-                  <option value="even" disabled={!draft.oddEven}>偶数页</option>
-                  <option value="first" disabled={!draft.firstDiffers}>首页</option>
-                </select>
-                <span className="print-pop-hint">先在框里点一下定位，再按格式码按钮往里插</span>
-              </label>
-              {hfRow('header', '页眉')}
-              {hfRow('footer', '页脚')}
-              <div className="print-checks">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={draft.scaleWithDoc !== false}
-                    onChange={(e) => patchDraft({ scaleWithDoc: e.target.checked ? null : false })}
-                  />
-                  页眉页脚随文档缩放
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={draft.alignWithMargins !== false}
-                    onChange={(e) => patchDraft({ alignWithMargins: e.target.checked ? null : false })}
-                  />
-                  与页边距对齐
-                </label>
-              </div>
-              <div className="print-pop-hint">
-                两枚都是 Excel 的默认勾：勾着＝不往文件里写。缩放那一档我们照 Excel 把页眉字号一起乘；
-                取消「与页边距对齐」后我们铺到纸张边缘，Excel 铺到的是打印机的可打印区（窄一圈）
-              </div>
-            </fieldset>
-            {draftErrs.length > 0 && (
-              <ul className="print-pop-errs">
-                {draftErrs.map((e) => (
-                  <li key={e}>{e}</li>
-                ))}
-              </ul>
-            )}
-            {paperNotes.length > 0 && (
-              <div className="print-pop-notes">
-                <div className="print-pop-notes-title">这几条会写进文件（别人在 Excel 里打印生效），我们的 PDF 上照下面说的兑现：</div>
-                <ul>
-                  {paperNotes.map((n) => (
-                    <li key={n}>{n}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            <div className="chart-pop-actions">
-              <button
-                className="tool-btn tool-btn-primary"
-                disabled={draftErrs.length > 0 || !panelWs}
-                onClick={confirmPrint}
-              >
-                确定
-              </button>
-              {hadSetup && (
-                <button className="tool-btn" onClick={clearPrint}>清除这张表的设置</button>
-              )}
-              <button className="tool-btn" onClick={() => setPrintOpen(false)}>取消</button>
-            </div>
-            {!panelWs && <div className="print-pop-errs">「{draftSheet}」这张表已经不在了，先关掉这个面板</div>}
-          </div>
+        {printSetup && (
+          <Suspense fallback={null}>
+            <SheetPrintPanel
+              sheetName={printSetup.sheet}
+              initial={printSetup.initial}
+              maxRows={printSetup.maxRows}
+              maxCols={printSetup.maxCols}
+              selection={printSetup.selection}
+              sheetAlive={!!apiRef.current?.getActiveWorkbook()?.getSheetByName(printSetup.sheet)}
+              onConfirm={confirmPrint}
+              onClear={clearPrint}
+              onClose={() => setPrintSetup(null)}
+              onHint={flash}
+            />
+          </Suspense>
         )}
         {namesOpen &&
           (() => {

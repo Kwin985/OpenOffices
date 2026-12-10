@@ -1,14 +1,15 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import './PdfViewer.css'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import * as pdfjsLib from 'pdfjs-dist'
-import { TextLayer } from 'pdfjs-dist'
+import { OPS, TextLayer } from 'pdfjs-dist'
 import { recognizeCanvas, ocrToPageText, disposeOcrWorker, hasTextLayer, OCR_LANGS, type OcrLang } from '../lib/pdf-ocr'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { Tab } from '../store'
 import { useApp } from '../store'
-import { readBytes, writeBytes, pickDirectory, pickPdfFiles, pickSaveFile, pickStampImage, baseName } from '../lib/fs'
+import { readBytes, writeBytes, pickDirectory, pickPdfFiles, pickSaveFile, pickStampImage } from '../lib/fs'
+import { baseName } from '../lib/path'
 import { preparePdfSource } from '../lib/pdf-range'
 import { takePdf } from '../lib/open-prefetch'
 import { registerSaver } from '../lib/registry'
@@ -59,6 +60,7 @@ import {
   applyPdfInfo,
   normalizePdfInfo,
   pdfDateLabel,
+  pdfDocumentLanguage,
   pdfInfoAccessibility,
   pdfInfoDirtyFields,
   pdfInfoFromInfo,
@@ -66,18 +68,11 @@ import {
   type PdfInfoEditableKey,
   type PdfMarkInfo,
 } from '../lib/pdf-info'
-import { resolvePdfDestPage, sanitizePdfLinkUrl } from '../lib/pdf-links'
-import {
-  collapseAllPdfStruct,
-  normalizePdfStructTree,
-  pdfStructLeafCountLabel,
-  pdfStructParentKeys,
-  pdfStructRoleLabel,
-  pdfStructSummary,
-  togglePdfStructCollapsed,
-  visiblePdfStructRows,
-  type PdfStructNode,
-} from '../lib/pdf-struct'
+import { pdfStandardClaimsFromXmp } from '../lib/pdf-standards'
+import { pdfPageScan, pdfPageTextChars, type PdfPageScan } from '../lib/pdf-page-scan'
+import { pdfPageFromInput, pdfPageLabelBadge, pdfPageTargetLabel } from '../lib/pdf-page-labels'
+import { pdfFontUsage, type PdfFontFaceInfo, type PdfFontUse } from '../lib/pdf-fonts'
+import { pdfLinkTargetLabel, resolvePdfDestPage, sanitizePdfLinkUrl } from '../lib/pdf-links'
 import { layoutTextBlocks, type PdfLayoutBlock } from '../lib/pdf-layout'
 import { annoNudgeDelta, nudgeAnno } from '../lib/pdf-anno-move'
 import { duplicateAnno } from '../lib/pdf-anno-clone'
@@ -107,6 +102,10 @@ import {
 } from '../lib/pdf-forms'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
+
+// 属性页的「当前页结构」只读面板：结构树归一化、统计与整段 JSX 都在这一块，
+// 只有用户点开属性页时才取，PDF 首开不再背 pdf-struct / pdf-layout-kinds。
+const PdfStructPanel = lazy(() => import('./PdfStructPanel'))
 
 interface Props {
   tab: Tab
@@ -316,12 +315,22 @@ function PdfViewer({ tab }: Props) {
   const zoomOut = () => setScale((s) => pdfScaleBy(s, false))
   const [sizes, setSizes] = useState<Record<number, { w: number; h: number }>>({})
   const [curPage, setCurPage] = useState(1)
+  // v0.319：/PageLabels 的只读标签（印刷页码）；null 表示未声明或还没读到。
+  const [pageLabels, setPageLabels] = useState<string[] | null>(null)
+  // v0.325：页码框的草稿。输入标签（iv / A-1）时不能像数字框那样每键就跳，
+  // 回车或失焦才提交；curPage 变化（滚动、按钮、大纲）时回填物理页号。
+  const [pageInput, setPageInput] = useState('1')
   // OCR（v0.232）：按页识别扫描件，结果进 pageTexts 让搜索可及；文本留在面板供复制
   const [ocrOpen, setOcrOpen] = useState(false)
   const [ocrLang, setOcrLang] = useState<OcrLang>('chi_sim')
   const [ocrBusy, setOcrBusy] = useState(false)
   const [ocrText, setOcrText] = useState('')
   const [ocrInfo, setOcrInfo] = useState('')
+  // v0.318：打开 OCR 面板时检测当前页是文本页、疑似扫描页还是空白/纯矢量页。
+  const [ocrScan, setOcrScan] = useState<PdfPageScan | null>(null)
+  const [ocrScanLoading, setOcrScanLoading] = useState(false)
+  const [ocrScanError, setOcrScanError] = useState('')
+  const ocrScanSeq = useRef(0)
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
   // v0.176：替换文字。只在按下「替换 / 全部替换」时读，不触发重搜
@@ -349,20 +358,34 @@ function PdfViewer({ tab }: Props) {
   const [pdfInfo, setPdfInfo] = useState<PdfDocInfo>(EMPTY_PDF_INFO)
   const [pdfDraft, setPdfDraft] = useState<PdfDocInfo>(EMPTY_PDF_INFO)
   const [pdfMarkInfo, setPdfMarkInfo] = useState<PdfMarkInfo | null>(null)
+  const [pdfXmp, setPdfXmp] = useState<Record<string, unknown> | null>(null)
+  const [pdfXmpRaw, setPdfXmpRaw] = useState<string | null>(null)
+  const [pdfLang, setPdfLang] = useState<string | null>(null)
+  const [pdfLangError, setPdfLangError] = useState(false)
+  // v0.323：当前页字体使用；只统计文字层，不判断字体文件是否嵌入。
+  const [fontUses, setFontUses] = useState<PdfFontUse[] | null>(null)
+  const [fontLoading, setFontLoading] = useState(false)
+  const [fontError, setFontError] = useState('')
+  const fontSeq = useRef(0)
   const [infoLoading, setInfoLoading] = useState(false)
   const [infoSaving, setInfoSaving] = useState(false)
   const [infoError, setInfoError] = useState('')
   const infoDocRef = useRef<PDFDocumentProxy | null>(null)
+  const docLangRef = useRef<{ doc: PDFDocumentProxy; lang: string } | null>(null)
   const infoLoadSeq = useRef(0)
   const infoDraftForSaveRef = useRef<PdfDocInfo | null>(null)
   const infoDirty = useMemo(() => pdfInfoDirtyFields(pdfInfo, pdfDraft), [pdfInfo, pdfDraft])
   const infoAccess = useMemo(() => pdfInfoAccessibility(pdfInfo, pdfMarkInfo), [pdfInfo, pdfMarkInfo])
+  const infoStd = useMemo(
+    () => pdfStandardClaimsFromXmp(pdfXmp, pdfXmpRaw),
+    [pdfXmp, pdfXmpRaw],
+  )
   // v0.310：当前页的 tagged PDF 结构树。只读，跟随属性页与当前页加载；
   // 结构树里的 content/object/annotation 叶不建节点，只累计到父节点。
-  const [structTree, setStructTree] = useState<PdfStructNode | null>(null)
+  // v0.348：这里只留 pdf.js 的原始返回值，归一化与统计在按需的 PdfStructPanel 里做。
+  const [structRaw, setStructRaw] = useState<unknown>(null)
   const [structLoading, setStructLoading] = useState(false)
   const [structError, setStructError] = useState('')
-  const [structCollapsed, setStructCollapsed] = useState<Set<string>>(() => new Set())
   const [structReload, setStructReload] = useState(0)
   const structSeq = useRef(0)
   // v0.311：结构树读不到时，按 pdf.js 文字项位置做版面块回退。不是 OCR，也不是结构树。
@@ -371,15 +394,6 @@ function PdfViewer({ tab }: Props) {
   const [layoutTotal, setLayoutTotal] = useState(0)
   const [layoutLoading, setLayoutLoading] = useState(false)
   const [layoutError, setLayoutError] = useState('')
-  const structSummary = useMemo(() => pdfStructSummary(structTree), [structTree])
-  const structParents = useMemo(() => pdfStructParentKeys(structTree), [structTree])
-  const structView = useMemo(
-    () => visiblePdfStructRows(structTree, structCollapsed),
-    [structTree, structCollapsed],
-  )
-  const structAllCollapsed =
-    structParents.length > 0 &&
-    (structCollapsed.has('0') || structParents.every((k) => structCollapsed.has(k)))
   // Ctrl+S 与页面操作走的是另一个 effect/回调，读不到当时的 pdfDraft；用 ref 让
   // “属性改了但还没按属性页的写回”也能随下一次普通保存一起落盘。
   infoDraftForSaveRef.current = infoDirty.length ? normalizePdfInfo(pdfDraft) : null
@@ -419,6 +433,11 @@ function PdfViewer({ tab }: Props) {
   const [annos, setAnnos] = useState<PdfAnno[]>([])
   // v0.309：/Link 注解不混进 annos（它不可编辑、不写回），单独一层点击热区。
   const [links, setLinks] = useState<PdfLink[]>([])
+  // v0.326：属性页链接清单悬停/聚焦时，页面对应热区同步显形。
+  const [hotLink, setHotLink] = useState<string | null>(null)
+  useEffect(() => {
+    setHotLink(null)
+  }, [curPage, doc])
   // v0.299/301：标注侧栏的正文搜索与类型筛选。只影响列表显示，页面覆盖层仍吃完整 annos。
   const [annoQuery, setAnnoQuery] = useState('')
   const [annoKind, setAnnoKind] = useState<PdfAnnoFilterKind>('all')
@@ -526,6 +545,9 @@ function PdfViewer({ tab }: Props) {
   // 不换数组的 render 不会重建；拖标注每帧只重建这一份 Map，不再每页扫全表。
   const annosByPage = useMemo(() => groupByPage(annos), [annos])
   const linksByPage = useMemo(() => groupByPage(links), [links])
+  const infoLinks = useMemo(() => linksByPage.get(curPage) ?? NO_LINKS, [linksByPage, curPage])
+  // 标注整片读完之前，links 只是空片；不能把“还没读”说成“没有链接”。
+  const linksPending = doc !== null && annosRead !== doc
   const annoFiltering = annoQuery.trim().length > 0 || annoKind !== 'all'
   const shownAnnos = useMemo(
     () => filterPdfAnnos(annos, annoQuery, annoKind),
@@ -560,6 +582,58 @@ function PdfViewer({ tab }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const thumbsRef = useRef<HTMLDivElement>(null)
   const pagesRef = useRef<HTMLDivElement>(null)
+  // v0.324 虚拟化：滚动位置用 rAF 节流 state，只重算可见区间，不每帧全量重渲染。
+  const [scrollTop, setScrollTop] = useState(0)
+
+  // 视口外预渲染的页数：滚动方向提前就绪，避免白闪。
+  const VIRTUAL_BUFFER = 5
+  // 每页累积偏移（px）：28px top padding + Σ(页高 + 16px gap）。
+  // 用 sizes + scale 纯数学计算，不依赖 DOM getBoundingClientRect。
+  // 注意：此处用 DEFAULT_PAGE_SIZE 而非 est（est 在下方定义，有 TDZ）。
+  const pageOffsets = useMemo(() => {
+    const total = doc?.numPages ?? 0
+    if (total <= 0) return { tops: [] as number[], bottoms: [] as number[], height: 28 }
+    const tops: number[] = new Array(total)
+    const bottoms: number[] = new Array(total)
+    let y = 28 // .pdf-scroll padding-top
+    for (let i = 0; i < total; i++) {
+      const sz = sizes[i + 1] ?? DEFAULT_PAGE_SIZE
+      const h = Math.floor(sz.h * scale)
+      tops[i] = y
+      bottoms[i] = y + h
+      y += h + 16 // gap
+    }
+    return { tops, bottoms, height: y - 16 + 60 } // + padding-bottom
+  }, [doc?.numPages, sizes, scale])
+  // 视口内页区间（0-based 闭区间）：二分首尾，只渲染这段 + 缓冲。
+  const visibleRange = useMemo(() => {
+    const { tops, bottoms } = pageOffsets
+    const n = tops.length
+    if (n === 0) return null
+    const viewTop = scrollTop
+    // 首次渲染 scrollRef.current 为 null 时用窗口高度兜住，否则首屏无页。
+    const vh = scrollRef.current?.clientHeight ?? window.innerHeight
+    const viewBottom = scrollTop + Math.max(vh, 800)
+    // 首枚 bottom 越过视口顶的页
+    let lo = 0, hi = n - 1, first = n
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (bottoms[mid] > viewTop) { first = mid; hi = mid - 1 }
+      else lo = mid + 1
+    }
+    if (first >= n) return null
+    // 末枚 top 仍在视口底内的页
+    lo = first; hi = n - 1; let last = -1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (tops[mid] < viewBottom) { last = mid; lo = mid + 1 }
+      else hi = mid - 1
+    }
+    if (last < first) return null
+    const bf = Math.max(0, first - VIRTUAL_BUFFER)
+    const bl = Math.min(n - 1, last + VIRTUAL_BUFFER)
+    return { first: bf, last: bl }
+  }, [pageOffsets, scrollTop])
   const searchInputRef = useRef<HTMLInputElement>(null)
   const docRef = useRef<PDFDocumentProxy | null>(null)
   docRef.current = doc
@@ -691,14 +765,22 @@ function PdfViewer({ tab }: Props) {
     setPdfInfo(EMPTY_PDF_INFO)
     setPdfDraft(EMPTY_PDF_INFO)
     setPdfMarkInfo(null)
+    setPdfXmp(null)
+    setPdfXmpRaw(null)
+    setPdfLang(null)
+    setPdfLangError(false)
+    docLangRef.current = null
+    fontSeq.current += 1
+    setFontUses(null)
+    setFontLoading(false)
+    setFontError('')
     setInfoError('')
     setInfoLoading(false)
     // 结构树是上一份 doc 的页对象产物，换文件必须作废；页面号重置由下面的加载 effect 负责。
     structSeq.current += 1
-    setStructTree(null)
+    setStructRaw(null)
     setStructError('')
     setStructLoading(false)
-    setStructCollapsed(new Set())
     setLayoutBlocks([])
     setLayoutTruncated(false)
     setLayoutTotal(0)
@@ -706,10 +788,46 @@ function PdfViewer({ tab }: Props) {
     setLayoutError('')
   }, [doc])
 
+  // v0.319：PageLabels 只在文档换载时取一次；读不到/没声明就静默退回物理页号。
+  useEffect(() => {
+    let dead = false
+    setPageLabels(null)
+    if (!doc) return () => { dead = true }
+    void doc
+      .getPageLabels()
+      .then((labels) => {
+        if (!dead) setPageLabels(Array.isArray(labels) ? labels : null)
+      })
+      .catch(() => {
+        // 页标签是增强信息，失败不能影响正文/导航。
+        if (!dead) setPageLabels(null)
+      })
+    return () => {
+      dead = true
+    }
+  }, [doc])
+
+  // v0.325：当前页变化时把页码框回填成物理页号；标签本身由旁边胶囊显示。
+  useEffect(() => {
+    setPageInput(String(curPage))
+  }, [curPage])
+
+  // v0.316：文档 /Lang 从第一页 TextContent.lang 读；只在属性页按需取一次，按 doc 缓存。
+  const loadDocLang = async (d: PDFDocumentProxy): Promise<string> => {
+    if (docLangRef.current?.doc === d) return docLangRef.current.lang
+    const p = await d.getPage(1)
+    const tc = await p.getTextContent()
+    const lang = pdfDocumentLanguage(tc)
+    docLangRef.current = { doc: d, lang }
+    return lang
+  }
+
   const loadPdfInfo = async (d: PDFDocumentProxy) => {
     const seq = ++infoLoadSeq.current
     setInfoLoading(true)
     setInfoError('')
+    setPdfLang(null)
+    setPdfLangError(false)
     try {
       const [meta, mark] = await Promise.all([
         d.getMetadata(),
@@ -717,13 +835,39 @@ function PdfViewer({ tab }: Props) {
       ])
       if (seq !== infoLoadSeq.current) return
       const next = pdfInfoFromInfo(meta.info as Record<string, unknown>)
+      let xmp: Record<string, unknown> | null = null
+      let xmpRaw: string | null = null
+      try {
+        xmp = (meta.metadata?.getAll?.() as Record<string, unknown> | undefined) ?? null
+        const raw = meta.metadata?.getRaw?.()
+        xmpRaw = typeof raw === 'string' ? raw : null
+      } catch {
+        // XMP 解析失败不影响信息字典与 /MarkInfo 的展示。
+        xmp = null
+        xmpRaw = null
+      }
       setPdfInfo(next)
       setPdfDraft(next)
       setPdfMarkInfo(mark)
+      setPdfXmp(xmp)
+      setPdfXmpRaw(xmpRaw)
       infoDocRef.current = d
+      void loadDocLang(d)
+        .then((lang) => {
+          if (seq !== infoLoadSeq.current) return
+          setPdfLang(lang)
+          setPdfLangError(false)
+        })
+        .catch(() => {
+          if (seq !== infoLoadSeq.current) return
+          setPdfLang('')
+          setPdfLangError(true)
+        })
     } catch (e) {
       if (seq !== infoLoadSeq.current) return
       infoDocRef.current = null
+      setPdfLang('')
+      setPdfLangError(true)
       setInfoError(failStatus(e, '读取文档属性失败'))
     } finally {
       if (seq === infoLoadSeq.current) setInfoLoading(false)
@@ -748,8 +892,7 @@ function PdfViewer({ tab }: Props) {
     const seq = ++structSeq.current
     setStructLoading(true)
     setStructError('')
-    setStructTree(null)
-    setStructCollapsed(new Set())
+    setStructRaw(null)
     setLayoutBlocks([])
     setLayoutTruncated(false)
     setLayoutTotal(0)
@@ -760,8 +903,11 @@ function PdfViewer({ tab }: Props) {
       if (seq !== structSeq.current) return
       const raw = await p.getStructTree()
       if (seq !== structSeq.current) return
-      const tree = normalizePdfStructTree(raw)
-      setStructTree(tree)
+      // 归一化只在属性页加载这一趟做一次，用来决定要不要走版面回退；
+      // 帮手模块动态取，PDF 首开不背 pdf-struct。面板自己也会归一化同一份 raw。
+      const tree = raw ? (await import('../lib/pdf-struct')).normalizePdfStructTree(raw) : null
+      if (seq !== structSeq.current) return
+      setStructRaw(raw)
       if (!tree) {
         // 未标记页：按文字项几何近似抽块。这里不是 OCR，也不生成结构树。
         setStructLoading(false)
@@ -796,6 +942,68 @@ function PdfViewer({ tab }: Props) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc, curPage, sideTab, structReload])
+
+  useEffect(() => {
+    if (!doc || sideTab !== 'info') return
+    let dead = false
+    const seq = ++fontSeq.current
+    setFontLoading(true)
+    setFontError('')
+    setFontUses(null)
+    void (async () => {
+      try {
+        const p = await doc.getPage(curPage)
+        if (dead || seq !== fontSeq.current) return
+        const tc = await p.getTextContent()
+        if (dead || seq !== fontSeq.current) return
+        const names = new Set<string>()
+        for (const item of tc.items) {
+          const fontName = (item as { fontName?: unknown }).fontName
+          if (typeof fontName === 'string' && fontName.trim()) names.add(fontName.trim())
+        }
+        if (names.size) {
+          // 字体对象要等 operator list 走一遍才在 commonObjs 里 resolved；
+          // 失败也不影响文字层里的通用族回退。
+          try {
+            await p.getOperatorList()
+          } catch {
+            // 字体对象缺失时 pdfFontUsage 会退回 styles / fontName。
+          }
+        }
+        if (dead || seq !== fontSeq.current) return
+        const faces: Record<string, PdfFontFaceInfo> = {}
+        for (const name of names) {
+          try {
+            const raw = p.commonObjs.get(name) as Record<string, unknown> | null
+            if (!raw) continue
+            faces[name] = {
+              name: typeof raw.name === 'string' ? raw.name : undefined,
+              loadedName: typeof raw.loadedName === 'string' ? raw.loadedName : undefined,
+              fallbackName:
+                typeof raw.fallbackName === 'string' ? raw.fallbackName : undefined,
+              bold: raw.bold === true,
+              italic: raw.italic === true,
+              isType3Font: raw.isType3Font === true,
+            }
+          } catch {
+            // 单个字体对象没准备好就只显示 fontName / styles 的通用族。
+          }
+        }
+        if (dead || seq !== fontSeq.current) return
+        setFontUses(pdfFontUsage(tc.items, tc.styles, faces))
+      } catch (e) {
+        if (!dead && seq === fontSeq.current) setFontError(failStatus(e, '读取页面字体失败'))
+      } finally {
+        if (!dead && seq === fontSeq.current) setFontLoading(false)
+      }
+    })()
+    return () => {
+      dead = true
+      // 离开属性页/换页时作废旧请求；字体清单不能跨页落盘。
+      fontSeq.current += 1
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, curPage, sideTab])
 
   const refreshPdfStruct = () => {
     if (!doc || sideTab !== 'info') return
@@ -1353,7 +1561,7 @@ function PdfViewer({ tab }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scale, doc])
 
-  // 当前页展示：顶边进入视口的最后一页
+  // 当前页展示：顶边进入视口的最后一页 + 虚拟化滚动位置
   useEffect(() => {
     const el = scrollRef.current
     if (!el || !doc) return
@@ -1361,9 +1569,12 @@ function PdfViewer({ tab }: Props) {
     const onScroll = () => {
       cancelAnimationFrame(raf)
       raf = requestAnimationFrame(() => {
+        // v0.324：虚拟化——滚动位置驱动可见区间重算，rAF 节流。
+        setScrollTop(el.scrollTop)
         // v0.275：容器里只有页占位，children 顺序就是页序；页顶单调，
         // 二分定位当前页，不再从第 1 页逐页 getBoundingClientRect。
-        const pages = el.children
+        // 虚拟化后 children 含占位 div，用 data-page 过滤真实页壳。
+        const pages = el.querySelectorAll<HTMLElement>('[data-page]')
         const cur = pageAtViewportTop(
           pages.length,
           (i) => pages[i].getBoundingClientRect().top,
@@ -1373,6 +1584,7 @@ function PdfViewer({ tab }: Props) {
       })
     }
     el.addEventListener('scroll', onScroll, { passive: true })
+    setScrollTop(el.scrollTop)
     return () => {
       cancelAnimationFrame(raf)
       el.removeEventListener('scroll', onScroll)
@@ -1397,6 +1609,55 @@ function PdfViewer({ tab }: Props) {
     if (cache) pageTexts.current.set(n, t)
     return t
   }
+
+  // v0.318：只读当前页文字层与图片绘制 operator，判断是否需要 OCR。
+  // 不跑 OCR、不读像素；打开 OCR 面板或换页时才做这一趟。
+  const scanCurrentPage = async (d: PDFDocumentProxy, n: number) => {
+    const seq = ++ocrScanSeq.current
+    setOcrScanLoading(true)
+    setOcrScan(null)
+    setOcrScanError('')
+    try {
+      const p = await d.getPage(n)
+      const [tc, ops] = await Promise.all([p.getTextContent(), p.getOperatorList()])
+      if (seq !== ocrScanSeq.current) return
+      let imageOps = 0
+      for (const fn of ops.fnArray) {
+        if (
+          fn === OPS.paintImageXObject ||
+          fn === OPS.paintInlineImageXObject ||
+          fn === OPS.paintImageMaskXObject ||
+          fn === OPS.paintImageMaskXObjectGroup ||
+          fn === OPS.paintInlineImageXObjectGroup ||
+          fn === OPS.paintImageXObjectRepeat ||
+          fn === OPS.paintImageMaskXObjectRepeat
+        ) {
+          imageOps++
+        }
+      }
+      setOcrScan(pdfPageScan(pdfPageTextChars(tc.items), imageOps))
+    } catch (e) {
+      if (seq === ocrScanSeq.current) setOcrScanError(failStatus(e, '检测本页文字层失败'))
+    } finally {
+      if (seq === ocrScanSeq.current) setOcrScanLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!ocrOpen || !doc) {
+      ocrScanSeq.current += 1
+      setOcrScan(null)
+      setOcrScanLoading(false)
+      setOcrScanError('')
+      return
+    }
+    void scanCurrentPage(doc, curPage)
+    return () => {
+      // 关面板/换页/换文档时作废在途检测，旧页结果不能落到新页上。
+      ocrScanSeq.current += 1
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ocrOpen, doc, curPage])
   // OCR 当前页：从页面 DOM 拿已渲染的 canvas（当前页一定在 DOM 里，比 LRU 位图缓存可靠），
   // 识别后写进 pageTexts —— 与 pdfjs 文字层同构，搜索因此立刻能搜到扫描件。
   const ocrCurrentPage = async () => {
@@ -3216,6 +3477,25 @@ function PdfViewer({ tab }: Props) {
     el?.scrollIntoView({ block: 'start' })
   }, [])
 
+  // v0.325：页码框提交。先认 PageLabels（iv / A-1），再认物理页号与 p.4；
+  // 认不出就恢复当前页并说明，不把无效输入静默吞掉。
+  const commitPageInput = useCallback(() => {
+    const d = docRef.current
+    if (!d) {
+      setPageInput(String(curPage))
+      return
+    }
+    const page = pdfPageFromInput(pageLabels, pageInput, d.numPages)
+    if (page === null) {
+      setStatus('页码或页标签无效')
+      setPageInput(String(curPage))
+      return
+    }
+    const target = clampPdfPage(page, d.numPages)
+    setPageInput(String(target))
+    gotoPage(target)
+  }, [curPage, gotoPage, pageInput, pageLabels])
+
   // v0.309：链接热区。URL 已在读侧过白名单，这里不再二次解释；内部目标直接跳页。
   const openPdfLink = async (l: PdfLink) => {
     if (l.url) {
@@ -3314,6 +3594,7 @@ function PdfViewer({ tab }: Props) {
     if (!sideOpen || sideTab !== 'pages') return []
     return Array.from({ length: numPages }, (_, i) => i + 1).map((n) => {
       const sz = sizes[n] ?? est
+      const label = pdfPageLabelBadge(pageLabels, n)
       return (
         <div
           key={n}
@@ -3332,14 +3613,20 @@ function PdfViewer({ tab }: Props) {
           >
             第 {n} 页
           </button>
+          {label && (
+            <span className="pdf-page-label" title={`PDF 页标签：${label}`}>
+              {label}
+            </span>
+          )}
           <span className="pdf-page-dim">
             {Math.round(sz.w)}×{Math.round(sz.h)}
           </span>
         </div>
       )
     })
-  }, [sideOpen, sideTab, numPages, sizes, est, pageSel, gotoPage, togglePage])
+  }, [sideOpen, sideTab, numPages, sizes, est, pageSel, pageLabels, gotoPage, togglePage])
   const nav = pageNav(curPage, numPages)
+  const curPageLabel = pdfPageLabelBadge(pageLabels, curPage)
   // 闸门此刻关着（这一份 doc 还没整片读完）⇒ 写回会被拒，而侧栏要给用户一枚能办事的把手而不是让他猜。
   // 吃的是**状态** annosRead 而不是那枚渲染期镜像：这里要的是「界面此刻承不承认已读全」
   const annosPending = doc !== null && annosRead !== doc
@@ -3437,17 +3724,31 @@ function PdfViewer({ tab }: Props) {
         <span className="pdf-pageinfo">
           <input
             className="tb-input pdf-page-input"
-            type="number"
-            min={1}
-            max={numPages || 1}
-            value={curPage}
-            onChange={(e) => {
-              const n = Number(e.target.value)
-              // 越界交给 gotoPage 里的 clampPdfPage 夹回 [1, N]，不再静默不跳
-              if (doc && Number.isFinite(n)) gotoPage(n)
+            type="text"
+            inputMode="text"
+            spellCheck={false}
+            aria-label="页码或页标签"
+            title="输入物理页码或 PDF 页标签（如 4、iv、A-1 / p.4），回车或失焦跳转"
+            placeholder={pageLabels?.length ? '页码/标签' : '页码'}
+            value={pageInput}
+            onFocus={(e) => e.currentTarget.select()}
+            onChange={(e) => setPageInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                commitPageInput()
+              } else if (e.key === 'Escape') {
+                setPageInput(String(curPage))
+              }
             }}
+            onBlur={commitPageInput}
           />
           / {numPages || '-'}
+          {curPageLabel && (
+            <span className="pdf-page-label" title={`PDF 页标签：${curPageLabel}`}>
+              {curPageLabel}
+            </span>
+          )}
         </span>
         {btn('▶', () => gotoPage(nav.next), !nav.canNext, '下一页')}
         {btn('⏭', () => gotoPage(nav.last), !doc || !nav.canNext, `末页（第 ${nav.last} 页）`)}
@@ -3558,6 +3859,22 @@ function PdfViewer({ tab }: Props) {
                 {ocrBusy ? '识别中…' : '识别本页'}
               </button>
               <button className="tb-btn" onClick={() => { setOcrOpen(false); void disposeOcrWorker() }}>关闭</button>
+            </span>
+            <span
+              className={`pdf-ocr-scan${ocrScan?.kind === 'scanned' ? ' warn' : ''}`}
+              title="只按 pdf.js 文字项与页面图片绘制 operator 判断；不读像素、不做 OCR"
+            >
+              {ocrScanLoading
+                ? '正在检测本页文字层与图片绘制…'
+                : ocrScanError
+                  ? ocrScanError
+                  : ocrScan
+                    ? ocrScan.kind === 'text'
+                      ? `PDF 文字层：约 ${ocrScan.textChars} 字 · 图片绘制 ${ocrScan.imageOps} 次；已有文字层，OCR 按需使用`
+                      : ocrScan.kind === 'scanned'
+                        ? `PDF 文字层：无 · 图片绘制 ${ocrScan.imageOps} 次；疑似扫描页，建议用「识别本页」`
+                        : 'PDF 文字层：无 · 未检测到图片绘制；可能空白页或纯矢量页'
+                    : '打开面板后会检测本页文字层'}
             </span>
             <span className="pdf-ocr-info">{ocrInfo || '识别在当前页的位图上进行；语言包与引擎全部在本机，无网络请求。'}</span>
             {ocrText && <textarea className="pdf-ocr-text" readOnly value={ocrText} placeholder="识别出的文字（可复制）" />}
@@ -3772,140 +4089,126 @@ function PdfViewer({ tab }: Props) {
                       <div className="pdf-info-a11y-head">可访问性基线</div>
                       <div className={infoAccess.hasTitle ? 'ok' : 'warn'}>标题：{infoAccess.hasTitle ? '已填' : '为空'}</div>
                       <div className={infoAccess.marked ? 'ok' : 'warn'}>结构标记：{infoAccess.marked ? '已标记' : '未标记'}</div>
-                      {infoAccess.suspects && <div className="warn">标记内容含 Suspects</div>}
-                      <p>只读信息字典与 /MarkInfo；PDF/UA 还需要结构树、语言与替代文本，这里不冒充合规认证。</p>
-                    </div>
-                    <div className="pdf-struct">
-                      <div className="pdf-struct-head">
-                        <span>当前页结构</span>
-                        <span className="pdf-struct-head-acts">
-                          {structParents.length > 0 && (
-                            <button
-                              className="link-btn"
-                              onClick={() =>
-                                setStructCollapsed(
-                                  structAllCollapsed ? new Set() : collapseAllPdfStruct(structTree),
-                                )
-                              }
-                            >
-                              {structAllCollapsed ? '全展开' : '全折叠'}
-                            </button>
-                          )}
-                          <button className="link-btn" onClick={refreshPdfStruct} disabled={structLoading}>
-                            刷新
-                          </button>
-                        </span>
+                      <div
+                        className={pdfLangError ? 'warn' : pdfLang ? 'ok' : 'warn'}
+                        title="/Lang 取自第一页 getTextContent().lang；只读，不验证 BCP-47"
+                      >
+                        文档语言（/Lang）：{pdfLangError ? '读取失败' : pdfLang === null ? '读取中…' : pdfLang || '未声明'}
                       </div>
-                      {structLoading ? (
-                        <div className="pdf-outline-empty">正在读取第 {curPage} 页结构…</div>
-                      ) : structError ? (
-                        <div className="pdf-outline-empty">{structError}</div>
-                      ) : !structTree ? (
-                        <>
-                          <div className="pdf-struct-empty">
-                            第 {curPage} 页没有结构树。可能是未标记 PDF，或这一页没有 /StructParents；
-                            这里只报读不到，不推断内容不可访问。
-                          </div>
-                          {layoutLoading ? (
-                            <div className="pdf-struct-empty">正在按版面抽块…</div>
-                          ) : layoutError ? (
-                            <div className="pdf-struct-empty">{layoutError}</div>
-                          ) : layoutBlocks.length ? (
-                            <>
-                              <div className="pdf-struct-sum">
-                                按版面抽到 {layoutBlocks.length} 块（近似顺序，不是结构树/OCR）
-                              </div>
-                              <div className="pdf-layout-list">
-                                {layoutBlocks.map((b, i) => (
-                                  <div className="pdf-layout-block" key={b.id}>
-                                    <span className="pdf-layout-index">{i + 1}</span>
-                                    <span className="pdf-layout-text" title={b.text}>
-                                      {b.text}
-                                    </span>
-                                    <span className="pdf-layout-meta">{b.itemCount} 项</span>
-                                  </div>
-                                ))}
-                              </div>
-                              {layoutTruncated && (
-                                <div className="pdf-struct-more">
-                                  {layoutTotal > layoutBlocks.length
-                                    ? `只显示前 ${layoutBlocks.length} / ${layoutTotal} 块；`
-                                    : '过长的块内文字已截断。'}
-                                </div>
-                              )}
-                              <p className="pdf-struct-hint">
-                                按 pdf.js 文字项位置近似分块；扫描件无文字层时不做 OCR，阅读顺序也不保证。
-                              </p>
-                            </>
-                          ) : (
-                            <div className="pdf-struct-empty">
-                              这一页没有可抽取的文字层（可能是扫描件；不做 OCR）。
-                            </div>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          <div className="pdf-struct-sum">
-                            第 {curPage} 页 · {structSummary.total} 个节点 · 深度 {structSummary.maxDepth}
-                            {structSummary.altCount ? ` · Alt ${structSummary.altCount}` : ''}
-                            {structSummary.langCount ? ` · Lang ${structSummary.langCount}` : ''}
-                          </div>
-                          <div className="pdf-struct-tree">
-                            {structView.rows.map((row) => {
-                              const leaf = pdfStructLeafCountLabel(row.node)
-                              return (
-                                <div
-                                  className="pdf-struct-row"
-                                  key={row.key}
-                                  style={{ paddingLeft: 6 + row.depth * 10 }}
-                                >
-                                  {row.hasChildren ? (
-                                    <button
-                                      type="button"
-                                      className="pdf-struct-fold"
-                                      aria-expanded={!structCollapsed.has(row.key)}
-                                      title={structCollapsed.has(row.key) ? '展开结构节点' : '折叠结构节点'}
-                                      onClick={() =>
-                                        setStructCollapsed((cur) =>
-                                          togglePdfStructCollapsed(cur, row.key),
-                                        )
-                                      }
-                                    >
-                                      {structCollapsed.has(row.key) ? '▸' : '▾'}
-                                    </button>
-                                  ) : (
-                                    <span className="pdf-struct-fold-spacer" aria-hidden="true" />
-                                  )}
-                                  <span className="pdf-struct-role" title={row.node.role}>
-                                    {pdfStructRoleLabel(row.node.role)}
-                                  </span>
-                                  {row.node.lang && (
-                                    <span className="pdf-struct-lang" title="语言">
-                                      {row.node.lang}
-                                    </span>
-                                  )}
-                                  {row.node.alt && (
-                                    <span className="pdf-struct-alt" title={row.node.alt}>
-                                      Alt: {row.node.alt}
-                                    </span>
-                                  )}
-                                  {leaf && <span className="pdf-struct-counts">{leaf}</span>}
-                                </div>
-                              )
-                            })}
-                          </div>
-                          {structView.truncated && (
-                            <div className="pdf-struct-more">
-                              只显示前 {structView.rows.length} 行；完整结构树请用专门的 PDF/UA 工具查看。
-                            </div>
-                          )}
-                          <p className="pdf-struct-hint">
-                            只读当前页 /StructTreeRoot 基线；不生成标记、不写结构树，完整 PDF/UA
-                            校验与语言覆盖仍不在承诺内。
-                          </p>
-                        </>
-                      )}
+                      {infoAccess.suspects && <div className="warn">标记内容含 Suspects</div>}
+                      <p>只读信息字典、/MarkInfo 与第一页 /Lang；PDF/UA 还需要完整结构树、替代文本与一致性校验，这里不冒充合规认证。</p>
+                      <div className="pdf-info-std">
+                        <div className="pdf-info-std-head">标准声明（XMP）</div>
+                        <div className={infoStd.pdfa ? 'ok' : ''}>PDF/A：{infoStd.pdfa || '未声明'}</div>
+                        <div className={infoStd.pdfua ? 'ok' : ''}>PDF/UA：{infoStd.pdfua || '未声明'}</div>
+                        <p>只读 XMP 声明；不验证结构树、语言、替代文本、字体嵌入或一致性。</p>
+                      </div>
                     </div>
+                    <div className="pdf-info-fonts">
+                      <div className="pdf-info-fonts-head">当前页字体</div>
+                      {fontLoading ? (
+                        <div className="pdf-outline-empty">正在读取当前页字体…</div>
+                      ) : fontError ? (
+                        <div className="pdf-outline-empty">{fontError}</div>
+                      ) : fontUses === null ? (
+                        <div className="pdf-outline-empty">正在读取当前页字体…</div>
+                      ) : fontUses.length ? (
+                        <div className="pdf-font-list">
+                          {fontUses.map((f) => (
+                            <div className="pdf-font-row" key={f.fontName}>
+                              <div className="pdf-font-line">
+                                <span className="pdf-font-name" title={f.fontName}>
+                                  {f.label}
+                                </span>
+                                {f.subset && (
+                                  <span
+                                    className="pdf-font-badge"
+                                    title="字体名带六位大写子集前缀；不表示已检查字体文件"
+                                  >
+                                    子集
+                                  </span>
+                                )}
+                                {f.type3 && (
+                                  <span className="pdf-font-badge" title="Type3 字体；字形可能由页面内容绘制">
+                                    Type3
+                                  </span>
+                                )}
+                                {f.bold && <span className="pdf-font-badge">粗</span>}
+                                {f.italic && <span className="pdf-font-badge">斜</span>}
+                              </div>
+                              <div className="pdf-font-meta">
+                                {f.family ? `${f.family} · ` : ''}
+                                {f.chars} 字 / {f.runs} 段
+                                {f.maxSize
+                                  ? ` · 高 ${f.minSize === f.maxSize ? f.minSize : `${f.minSize}–${f.maxSize}`}`
+                                  : ''}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="pdf-outline-empty">这一页没有可抽取的文字层。</div>
+                      )}
+                      <p className="pdf-font-hint">
+                        按当前页文字层与 pdf.js 字体对象统计；字体名、粗斜体与 Type3
+                        标记只读，不判断字体文件是否嵌入，也不做子集校验。扫描件不做 OCR。
+                      </p>
+                    </div>
+                    <div className="pdf-info-links">
+                      <div className="pdf-info-links-head">
+                        本页链接{infoLinks.length ? ` ${infoLinks.length}` : ''}
+                      </div>
+                      {infoLinks.length ? (
+                        <div className="pdf-info-link-list">
+                          {infoLinks.map((l) => {
+                            const target = pdfLinkTargetLabel(l, pageLabels)
+                            return (
+                              <button
+                                key={l.id}
+                                type="button"
+                                className={`pdf-info-link${hotLink === l.id ? ' hot' : ''}`}
+                                title={l.url ? `打开链接：${target}` : `跳到 ${target}`}
+                                aria-label={`${l.url ? '外部链接' : '页内链接'}：${target}`}
+                                onMouseEnter={() => setHotLink(l.id)}
+                                onMouseLeave={() => setHotLink((cur) => (cur === l.id ? null : cur))}
+                                onFocus={() => setHotLink(l.id)}
+                                onBlur={() => setHotLink((cur) => (cur === l.id ? null : cur))}
+                                onClick={() => void openPdfLink(l)}
+                              >
+                                <span className={`pdf-link-kind${l.url ? ' ext' : ''}`}>
+                                  {l.url ? '外部' : '页内'}
+                                </span>
+                                <span className="pdf-link-text">{target}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : linksPending ? (
+                        <div className="pdf-outline-empty">
+                          {annosScanning ? '链接读取中…' : '链接尚未读全'}
+                        </div>
+                      ) : (
+                        <div className="pdf-outline-empty">本页没有链接</div>
+                      )}
+                      <p className="pdf-info-link-hint">
+                        悬停或聚焦清单行会点亮页面热区；只读当前页 /Link 热区，
+                        外链已过 http/https/mailto/tel 白名单，页内目标复用 PageLabels。
+                      </p>
+                    </div>
+                    <Suspense fallback={null}>
+                      <PdfStructPanel
+                        page={curPage}
+                        raw={structRaw}
+                        loading={structLoading}
+                        error={structError}
+                        onRefresh={refreshPdfStruct}
+                        layoutBlocks={layoutBlocks}
+                        layoutLoading={layoutLoading}
+                        layoutError={layoutError}
+                        layoutTruncated={layoutTruncated}
+                        layoutTotal={layoutTotal}
+                      />
+                    </Suspense>
                     <div className="pdf-info-actions">
                       <button
                         className="tb-btn"
@@ -4069,20 +4372,27 @@ function PdfViewer({ tab }: Props) {
                 {outlineFiltering ? (
                   shownOutline.length ? (
                     <div className="pdf-outline">
-                      {shownOutline.map((o, i) => (
-                        <button
-                          key={i}
-                          className={`pdf-outline-item${o.page === curPage ? ' active' : ''}`}
-                          style={{ paddingLeft: 8 + o.depth * 14 + 18 }}
-                          disabled={o.page === null}
-                          title={o.page === null ? '无跳转目标' : `第 ${o.page} 页`}
-                          onClick={() => {
-                            if (o.page !== null) gotoPage(o.page)
-                          }}
-                        >
-                          {o.title}
-                        </button>
-                      ))}
+                      {shownOutline.map((o, i) => {
+                        const target = pdfPageTargetLabel(pageLabels, o.page)
+                        const label = o.page === null ? '' : pdfPageLabelBadge(pageLabels, o.page)
+                        return (
+                          <button
+                            key={i}
+                            className={`pdf-outline-item${o.page === curPage ? ' active' : ''}`}
+                            style={{ paddingLeft: 8 + o.depth * 14 + 18 }}
+                            disabled={o.page === null}
+                            title={o.page === null ? '无跳转目标' : `第 ${o.page} 页${label ? ` · 标签 ${label}` : ''}`}
+                            onClick={() => {
+                              if (o.page !== null) gotoPage(o.page)
+                            }}
+                          >
+                            <span className="pdf-outline-title">{o.title}</span>
+                            {o.page !== null && target && (
+                              <span className="pdf-outline-target">{target}</span>
+                            )}
+                          </button>
+                        )
+                      })}
                     </div>
                   ) : (
                     <div className="pdf-outline-empty">没有匹配「{outlineQuery.trim()}」的大纲</div>
@@ -4091,6 +4401,8 @@ function PdfViewer({ tab }: Props) {
                   <div className="pdf-outline">
                     {visibleOutline.map((row) => {
                       const o = row.entry
+                      const target = pdfPageTargetLabel(pageLabels, o.page)
+                      const label = o.page === null ? '' : pdfPageLabelBadge(pageLabels, o.page)
                       return (
                         <div
                           key={row.index}
@@ -4119,12 +4431,15 @@ function PdfViewer({ tab }: Props) {
                             className={`pdf-outline-item${o.page === curPage ? ' active' : ''}`}
                             style={{ paddingLeft: 0 }}
                             disabled={o.page === null}
-                            title={o.page === null ? '无跳转目标' : `第 ${o.page} 页`}
+                            title={o.page === null ? '无跳转目标' : `第 ${o.page} 页${label ? ` · 标签 ${label}` : ''}`}
                             onClick={() => {
                               if (o.page !== null) gotoPage(o.page)
                             }}
                           >
-                            {o.title}
+                            <span className="pdf-outline-title">{o.title}</span>
+                            {o.page !== null && target && (
+                              <span className="pdf-outline-target">{target}</span>
+                            )}
                           </button>
                         </div>
                       )
@@ -4164,25 +4479,41 @@ function PdfViewer({ tab }: Props) {
             if (!t.closest('[data-anno]') && !t.closest('.pdf-anno-edit')) setSelAnno(null)
           }}
         >
-          {doc &&
-            Array.from({ length: numPages }, (_, i) => i + 1).map((n) => {
-            const sz = sizes[n] ?? est
-            const pageAnnos = annosByPage.get(n) ?? NO_ANNOS
-            const pageForms = formsByPage.get(n) ?? NO_FORMS
-            const pageEdits = editsByPage.get(n) ?? NO_EDITS
-            const pageLinks = linksByPage.get(n) ?? NO_LINKS
-            // 没有叠加内容的页把 children 保持为 null，memo 页壳才能整棵跳过
-            const hasOverlay = pageHasOverlay(
-              n,
-              pageAnnos.length,
-              pageForms.length,
-              pageEdits.length,
-              teDraft?.page,
-              draft?.page,
-              selA?.page,
-              tool,
-            ) || pageLinks.length > 0
-              return (
+          {doc && visibleRange && (() => {
+            const { first, last } = visibleRange
+            const nodes: React.ReactNode[] = []
+            // 上方占位 div：保持滚动总高度正确，不建 canvas/textlayer
+            for (let i = 0; i < first; i++) {
+              const pn = i + 1
+              const psz = sizes[pn] ?? est
+              nodes.push(
+                <div
+                  key={`ph-${pn}`}
+                  data-page={pn}
+                  className="pdf-page pdf-page-ph"
+                  style={{ height: Math.floor(psz.h * scale) }}
+                />,
+              )
+            }
+            // 可见页：渲染 PdfPageShell + 覆盖层
+            for (let i = first; i <= last; i++) {
+              const n = i + 1
+              const sz = sizes[n] ?? est
+              const pageAnnos = annosByPage.get(n) ?? NO_ANNOS
+              const pageForms = formsByPage.get(n) ?? NO_FORMS
+              const pageEdits = editsByPage.get(n) ?? NO_EDITS
+              const pageLinks = linksByPage.get(n) ?? NO_LINKS
+              const hasOverlay = pageHasOverlay(
+                n,
+                pageAnnos.length,
+                pageForms.length,
+                pageEdits.length,
+                teDraft?.page,
+                draft?.page,
+                selA?.page,
+                tool,
+              ) || pageLinks.length > 0
+              nodes.push(
                 <PdfPageShell
                   key={n}
                   n={n}
@@ -4198,7 +4529,7 @@ function PdfViewer({ tab }: Props) {
                       <button
                         key={`${l.id}-${i}`}
                         type="button"
-                        className="pdf-link"
+                        className={`pdf-link${hotLink === l.id ? ' hot' : ''}`}
                         style={{
                           left: r.x * scale,
                           top: r.y * scale,
@@ -4597,7 +4928,22 @@ function PdfViewer({ tab }: Props) {
                   )}
                 </PdfPageShell>
               )
-            })}
+            }
+            // 下方占位 div
+            for (let i = last + 1; i < numPages; i++) {
+              const pn = i + 1
+              const psz = sizes[pn] ?? est
+              nodes.push(
+                <div
+                  key={`ph-${pn}`}
+                  data-page={pn}
+                  className="pdf-page pdf-page-ph"
+                  style={{ height: Math.floor(psz.h * scale) }}
+                />,
+              )
+            }
+            return nodes
+          })()}
         </div>
       </div>
       {ctxMenu && (() => {

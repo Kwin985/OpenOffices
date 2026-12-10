@@ -107,7 +107,7 @@ const ids = (list) => list.map((c) => c.id)
 
 // ---- 7. 样式 -----------------------------------------------------------
 {
-  const css = read('../src/index.css')
+  const css = read('../src/components/DocEditor.css') + read('../src/components/Workspace.css')
   check('搜索行样式', /\.doc-comments-search \{/.test(css))
   check('输入占满余宽', /\.doc-comments-search \.tb-input \{[^}]*flex: 1/.test(css))
   check('清空按钮样式', /\.doc-comments-search-clear \{/.test(css))

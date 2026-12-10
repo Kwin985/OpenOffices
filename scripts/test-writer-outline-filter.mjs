@@ -55,7 +55,7 @@ const sample = [
 // ───────────────────── 4. DocEditor 接线 ─────────────────────
 {
   const ui = fs.readFileSync(new URL('../src/components/DocEditor.tsx', import.meta.url), 'utf8')
-  const css = fs.readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/components/DocEditor.css', import.meta.url), 'utf8') + fs.readFileSync(new URL('../src/components/Workspace.css', import.meta.url), 'utf8')
 
   check('接线：导入 filterOutline', /filterOutline/.test(ui))
   check('接线：outlineQuery 状态', /const \[outlineQuery, setOutlineQuery\] = useState\(''\)/.test(ui))

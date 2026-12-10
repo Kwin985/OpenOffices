@@ -21,8 +21,9 @@
  *
  * 文档/演示不在这一路：它们的字节读得很快，慢的是随后的解析。
  */
-import { readXlsx, type WorkbookPayload } from './fs'
-import { preparePdfSource, type PdfSource } from './pdf-range'
+import type { WorkbookPayload } from './fs'
+import { loadFs } from './fs-load'
+import type { PdfSource } from './pdf-range'
 
 /** Windows 的路径写法不止一种（argv 与文件对话框给的分隔符不同），按「正斜杠 + 忽略大小写」归一 */
 function keyOf(path: string): string {
@@ -64,7 +65,7 @@ function drop<T>(slot: Map<string, Promise<T>>, path: string | undefined): void 
 
 /** 外壳开表格标签时调用：那一刻已经知道路径，就那一刻发 */
 export function prefetchWorkbook(path: string): void {
-  put(workbooks, path, () => readXlsx(path))
+  put(workbooks, path, () => loadFs().then((m) => m.readXlsx(path)))
 }
 
 /** 编辑器挂载时调用 */
@@ -78,7 +79,9 @@ export function dropWorkbook(path: string | undefined): void {
 
 /** 外壳开 PDF 标签时调用：预取的是「首屏该怎么读」那次决定，不是整叠字节（见 pdf-range） */
 export function prefetchPdf(path: string): void {
-  put(pdfs, path, () => preparePdfSource(path))
+  // pdf-range 顶层拿 pdfjs-dist 的 PDFDataRangeTransport；静态 import 会把整个
+  // pdfjs-vendor 拖进入口预载，而这里只会在真的打开 PDF 标签时才需要它。
+  put(pdfs, path, () => import('./pdf-range').then((m) => m.preparePdfSource(path)))
 }
 
 export function takePdf(path: string): Promise<PdfSource> | null {

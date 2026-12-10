@@ -93,7 +93,7 @@ const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8')
 {
   const bar = read('../src/lib/status-bar.ts')
   const ui = read('../src/components/DocEditor.tsx')
-  const css = read('../src/index.css')
+  const css = read('../src/components/DocEditor.css') + read('../src/components/Workspace.css')
   check('状态栏新增 openCounts 动作', /'openCounts'/.test(bar))
   check('counts 条目可点', /id: 'counts'[\s\S]{0,160}action: 'openCounts'/.test(bar))
   check('counts 提示写快捷键', /Ctrl\+Shift\+G/.test(bar))

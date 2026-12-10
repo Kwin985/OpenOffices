@@ -71,7 +71,7 @@ const item = (s, id) => pdfPageContextItems(s).find((it) => it.id === id)
 // ───────────────────── 4. PdfViewer 接线 ─────────────────────
 {
   const ui = fs.readFileSync(new URL('../src/components/PdfViewer.tsx', import.meta.url), 'utf8')
-  const css = fs.readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/components/Workspace.css', import.meta.url), 'utf8')
 
   check('接线：导入页菜单条目', /pdfPageContextItems/.test(ui))
   check('接线：thumbMenu 带页号', /const \[thumbMenu, setThumbMenu\] = useState<\{ x: number; y: number; page: number \} \| null>\(null\)/.test(ui))

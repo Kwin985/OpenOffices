@@ -6,5 +6,5 @@ export async function getVersion(): Promise<string> {
 }
 
 export async function getName(): Promise<string> {
-  return 'ArtsOffice'
+  return 'ArtOffice'
 }

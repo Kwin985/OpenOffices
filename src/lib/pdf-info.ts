@@ -2,8 +2,8 @@
 //
 // 借鉴 Weavon embedded PDF engine 的做法：把信息字典（Title/Author/Subject/
 // Keywords…）与 /MarkInfo 当成 PDF 的一等状态，而不是只在“另存为”里顺手写。
-// 这里只做可读取、可编辑、可写回的那一层；PDF/UA 的结构树、语言与替代文本
-// 不在本模块的承诺里，界面必须把这条边界说清楚。
+// 这里只做可读取、可编辑、可写回的那一层；文档 /Lang 的只读标签由
+// PdfViewer 从第一页 TextContent.lang 取，PDF/UA 的完整校验仍不在承诺里。
 
 export interface PdfDocInfo {
   title: string
@@ -91,6 +91,11 @@ export function pdfInfoAccessibility(info: PdfDocInfo, mark: PdfMarkInfo | null 
     marked: mark?.Marked === true,
     suspects: mark?.Suspects === true,
   }
+}
+
+/** pdf.js TextContent 的文档 /Lang → 只读标签；只 trim，不验证 BCP-47。 */
+export function pdfDocumentLanguage(tc: { lang?: unknown } | null | undefined): string {
+  return typeof tc?.lang === 'string' ? tc.lang.trim() : ''
 }
 
 /** PDF 日期 D:YYYYMMDDHHmmSS… → 可读前缀；认不出就原样返回。 */

@@ -112,7 +112,7 @@ const tree = [
 }
 
 {
-  const css = read('../src/index.css')
+  const css = read('../src/components/PdfViewer.css')
   check('有全折叠按钮样式', /\.pdf-outline-fold-all \{/.test(css))
   check('全折叠按钮使用主题边框', /\.pdf-outline-fold-all \{[^}]*var\(--border\)/.test(css))
   check('全折叠按钮有 hover 态', /\.pdf-outline-fold-all:hover \{/.test(css))

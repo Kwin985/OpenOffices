@@ -74,7 +74,7 @@ const G = { contentWidthPx: 166 * MM_PX, mmPx: MM_PX, maxIndentPx: 320 }
 // ───────────────────── 4. 接线纪律 ─────────────────────
 {
   const src = read('../src/components/DocEditor.tsx')
-  const css = read('../src/index.css')
+  const css = read('../src/components/DocEditor.css') + read('../src/components/Workspace.css')
   const lib = read('../src/lib/ruler.ts')
   check('接线：纯函数从 lib 导入', /from '\.\.\/lib\/ruler'/.test(src))
   check('接线：标尺只在打开时渲染（关着不遍历）',

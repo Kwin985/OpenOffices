@@ -102,9 +102,11 @@ async function main() {
 
   // ── ⑥ 源码级：原生槽、零新增查问、UI 接线 ─────────────────────────
   const w = read('../src/lib/docx.ts')
+  const model = read('../src/lib/docx-light.ts')
   const r = read('../src/lib/docx-fidelity.ts')
   const ui = read('../src/components/DocEditor.tsx')
-  const css = read('../src/index.css')
+  const panel = read('../src/components/DocPagePanel.tsx')
+  const css = read('../src/components/DocPagePanel.css')
   check('读侧是独立纯函数且走 docxToDocMeta', /export function pageBordersOf\(docXml: string\)/.test(w)
     && /const pageBorders = pageBordersOf\(docXml\)/.test(w) && /page\.pageBorders = pageBorders/.test(w))
   check('读侧不用动态正则（按属性名字符串定位）', w.includes('const needle = `w:${k}="`'))
@@ -113,9 +115,9 @@ async function main() {
     /borders: \{\s*pageBorderTop: pageBorderOption/.test(w) && !/setPart\([^\n]*pgBorders/.test(w))
   check('键名用 pageBorderTop 一族（不是 OOXML 的 top）', /pageBorderRight: pageBorderOption/.test(w)
     && /borders\?: IPageBordersOptions/.test(w))
-  check('PageSetup 有 pageBorders 字段', /pageBorders\?: PageBorders/.test(w))
-  check('面板有开关与四档选择', /checked=\{!!pg\.pageBorders\}/.test(ui) && /PAGE_BORDER_STYLES\.map/.test(ui))
-  check('面板可改颜色与线宽', /type="color"/.test(ui) && /pageBorders: \{ \.\.\.pg\.pageBorders!, size:/.test(ui))
+  check('PageSetup 有 pageBorders 字段', /pageBorders\?: PageBorders/.test(model))
+  check('面板有开关与四档选择', /checked=\{!!page\.pageBorders\}/.test(panel) && /borderStyles\.map/.test(panel))
+  check('面板可改颜色与线宽', /type="color"/.test(panel) && /pageBorders: \{ \.\.\.page\.pageBorders!, size:/.test(panel))
   check('CSS 有边框小节', /\.doc-pg-borders/.test(css))
   // v0.192：屏上纸面与打印预览也画出来（v0.190 「屏上不画」的口径修正）
   eq('没设边框时不画', pageBorderCss(undefined), undefined)
@@ -126,9 +128,9 @@ async function main() {
   eq('脏色回落黑', pageBorderCss({ style: 'single', color: 'red', size: 4 }), '1px solid #000000')
   eq('不认识的线型回落 solid', pageBorderCss({ style: 'thick', color: '112233', size: 6 }), '1px solid #112233')
   eq('脏线宽不炸', pageBorderCss({ style: 'single', color: '112233', size: Number.NaN }), '1px solid #112233')
-  check('纸面 JSX 接 pageBorderCss', /const pageBorder = pageBorderCss\(pg\.pageBorders\)/.test(ui)
+  check('纸面 JSX 接 pageBorderCss', /const pageBorder = pageBorderCss\(meta\.page\?\.pageBorders\)/.test(ui)
     && /\.\.\.\(pageBorder \? \{ border: pageBorder \} : \{\}\)/.test(ui))
-  check('面板文案改成同步显示', /屏上纸面与打印预览同步显示/.test(ui))
+  check('面板文案改成同步显示', /屏上纸面与打印预览同步显示/.test(panel))
 }
 
 await main()

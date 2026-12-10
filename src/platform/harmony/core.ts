@@ -1,11 +1,11 @@
 /** 鸿蒙构建下的 `@tauri-apps/api/core` 替身。 */
 import { base64ToBytes, bytesToArrayBuffer, callNative, nativeReady } from './bridge'
-import { exportPdfFromOverlay } from './export-pdf'
 
 export type InvokeArgs = Record<string, unknown>
 
 export async function invoke<T>(cmd: string, args: InvokeArgs = {}): Promise<T> {
   if (cmd === 'export_pdf') {
+    const { exportPdfFromOverlay } = await import('./export-pdf')
     await exportPdfFromOverlay(String(args.filePath ?? ''), {
       margins: args.margins as [number, number, number, number] | undefined,
       page: (args.page as [number, number] | null | undefined) ?? null,
