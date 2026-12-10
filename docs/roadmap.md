@@ -25,7 +25,7 @@
 读侧解轴内 `<c:title>`/`<c:scaling>`（min/max/logBase）/`major|minorUnit`/`dispUnits`/`numFmt`/`delete`/
 `orientation`，写侧逐 setter 落 `x_axis`/`y_axis`/`y2_axis`，渲染映射 VChart 的 title/min/max/log/tickStep/unit/
 inverse/visible，整根没说话的轴不进载荷（朴素图表载荷与之前逐字同形））
-- [x] 文档：页眉页脚（含 PAGE 页码域）与目录（原生 TOC 域）docx 往返，Word 实机回归
+- [x] 文档：页眉页脚（含 PAGE 页码域）与目录（原生 TOC 域）docx 往返，Word 实机回归；v0.352 补首页另版（面板 + docx `w:titlePg`/first 引用 + ODT `style:header-first`/`style:footer-first` + 打印 `@page:first`）
 - [x] 文档：批注（锚点标记 + 侧栏面板 + docx comments 往返）
 - [x] 文档：ODT 批注往返（office:annotation 读 + 写，docx 那两条老规矩照抄）
 - [x] PDF 查看（pdf.js）与文档导出（WebView2 PrintToPdf）
@@ -41,7 +41,7 @@ inverse/visible，整根没说话的轴不进载荷（朴素图表载荷与之�
 - [x] PDF 查看：缩略图 + 大纲（书签）侧栏（双页签虚拟渲染 + getOutline 解析跳页）
 - [x] PDF 标注与高亮：选文字加高亮/便签，Ctrl+S 经 pdf-lib 写回原 PDF（读侧导入+往返保真）
 - [x] PDF 标注编辑增强：标注工具点选/拖移/改色/删除（含第三方注解）+ Acrobat 风胶囊弹层
-- [x] 文档：页面设置（纸张/边距，视图+打印+docx/odt 全链路）+ 分页参考线 + 页数指示
+- [x] 文档：页面设置（纸张/方向/边距，视图+打印+docx/odt 全链路）+ 分页参考线 + 页数指示（v0.350 补方向 UI 与 A4/Letter 横版 resolve；v0.351 补 ODT `style:print-orientation` 往返）
 - [x] 文档：表格上下文工具条（行列/合并/表头，gridSpan/vMerge 导出）+ 图片粘贴成图与宽度/居中条
 - [x] 文档：查找/替换面板（命中高亮+大小写+单个/全部替换）+ 字体族/字号（docx/odt 往返）
 - [x] 文档：自动保存（.odoc 定时静默落盘）+ 会话内版本历史（快照环形栈一键恢复）
@@ -856,22 +856,22 @@ inverse/visible，整根没说话的轴不进载荷（朴素图表载荷与之�
       三处守着；补门面腿得先把这两臂的件做成 Word 认得的形状，而 `tdf96113` 那一档已经量明——门面对 `as-char` 锚的位图框 `shapes=0 inlineshapes=0`，不是所有臂都补得上
 - [x] **`-first`/`-left` 那四档的 164 字没有槽**（b35 `c2`：两档（header/footer）独家字=606 而另四档字=164，两档件=15 而「只住另四档」的件=0 ⇒ 接它不会救回任何一件，只是把那 164 字从「整档不落」精确成「有名容器不落」；`c1` A 档榜里 `header-first 段枚=1:77字`、`footer-first 段枚=1:53字`、`footer-left 段枚=3:2 + 段枚=1:32`、`header-left 段枚=1:0`）：`DocMeta`
       只有四枚串槽而首面/左面这两档在规格里是「这张纸的另一面」而不是「另一张纸」⇒ 要先裁的是页面模型（承下面那枚「多枚 master-page 只取文档序第一枚」），不是给读手多接两枝；夹具 `Q_first_left_no_slot` 臂与 `e5 m7` 守着「不吃」这一档的账；**b39 就地改口：`-first` 那一半（header-first 77 字 + footer-first 53 字=130 字、真件 7 枚）已闭**（DocMeta 现在有第五、第六枚串槽而出口那一层多挂一枝 `@page:first`），`-left` 那一半（4 枚 34 字）另开一枚留在下面
-- [ ] **页码槽只认 footer 那一头**（b35 `c3`：页码域住 header=4 枚、住 footer=10 枚，而读手只对 footer 置 `footerPageNumber`；`c10` 档名册 `header/page-number:4` 与 `header/page-count:2` 全在而 `页码槽开张的件=0`）：那 4 枚域现在整棵被 `HF_FIELD`
-      跳过而没有任何一头接住 ⇒ 后果是「页眉里那句『第 N 页』一个字也不落」，规格上页眉页脚都能住页码域；立项要先裁「页码槽该是四枚（头/脚 × 数字/格式）还是两枚」，那是 DocMeta 的账不是读手的账
-- [ ] **档里的多行现在压成一枚空格串**（b35 架构决定②：`hfText` 一枚块出一行而段界落成空格，因为这两枚串唯一的出口是 DocEditor 的 `@page` margin-box `content:`，走 `JSON.stringify`——换行与制表在那儿都成字面字母）：`c3` 量出多段档枚=11、接缝枚=39、meta 里粘连对=8，本轮把粘连修成空格缝而
-      「真·多行」要 `DocMeta` 开槽（每档一串 → 每档一串行）并把 `content:` 那一层改造（`white-space: pre-line` 或逐行多枚 margin-box）⇒ 那是界面那一层的账，读手这一枝已经把它能给的都给了
-- [ ] **写侧不发 `text:s`/`text:tab`，也不发多段档**（b35 `h1` W3/W4/W5 + `i2` ③：自家写出的件 `text:s枚=0 text:tab枚=0`，头/脚各只有一枚 `text:p` 装整串）：编辑器那一层的头/脚串里压根没有「显式空格」与「制表」这两种东西可发（ProseMirror 的文本节点会把连续空格留着而没有
-      `text:s` 的语义），而「一枚块容器一行」在自家件上只有一行 ⇒ 这一档往返不测「多行能不能发回去」，缺的是把手而不是通道（同 `svg:desc` 那一档的形状）
-- [ ] **token 尺反向吃掉作者孤立的数字**（b35 架构决定④自己的代价：夹具 `N_alone_year_is_debris` 臂与 `h1` W9 同源——档正文里那句「COMPANY 2024」的 2024 被 `stripPageTokens` 当页码残骸剥掉）：真语料里 `c3` 量出「meta 串里含孤立数字的件=4」而这几枚是剥残骸的正主，两头都有账而不能同时周全 ⇒
-      接法要先有判据（只剥与页码格式包裹符同形的那些 token，还是看域在场才剥），而「域在场」这一条本轮已经用在跳过那一头而不是剥那一头
+- [x] **页码槽只认 footer 那一头**（b35 `c3`：页码域住 header=4 枚、住 footer=10 枚，而读手只对 footer 置 `footerPageNumber`；`c10` 档名册 `header/page-number:4` 与 `header/page-count:2` 全在而 `页码槽开张的件=0`）：那 4 枚域现在整棵被 `HF_FIELD`
+      跳过而没有任何一头接住 ⇒ 后果是「页眉里那句『第 N 页』一个字也不落」，规格上页眉页脚都能住页码域；立项要先裁「页码槽该是四枚（头/脚 × 数字/格式）还是两枚」，那是 DocMeta 的账不是读手的账；**v0.353 已闭：`DocMeta` 增 `headerPageNumber`，页眉/页脚各一枚开关共用 `pageNumberFormat`；docx/ODT 写手都发 PAGE 域，读手两边都置开关，打印 `@top-center` 与屏幕预览接住；自家 docx 没有缓存页码时用域前/域后文字补判格式**；**v0.354 再补四槽里的格式两枚：`headerPageNumberFormat`/`footerPageNumberFormat`，旧 `pageNumberFormat` 只作兜底，两侧格式可不同**
+- [x] **档里的多行现在压成一枚空格串**（b35 架构决定②：`hfText` 一枚块出一行而段界落成空格，因为这两枚串唯一的出口是 DocEditor 的 `@page` margin-box `content:`，走 `JSON.stringify`——换行与制表在那儿都成字面字母）：`c3` 量出多段档枚=11、接缝枚=39、meta 里粘连对=8，本轮把粘连修成空格缝而
+      「真·多行」要 `DocMeta` 开槽（每档一串 → 每档一串行）并把 `content:` 那一层改造（`white-space: pre-line` 或逐行多枚 margin-box）⇒ 那是界面那一层的账，读手这一枝已经把它能给的都给了。**v0.355 已闭**：不改 DocMeta 形状，串内 `\n` 即段界；docx 写手拆多个 `w:p`（页码只落最后一段，页眉横线在末段、页脚顶线在首段），ODT 写手拆多个 `text:p`，两读手按段拼回 `\n` 并认 `w:br`/`text:line-break`；面板四格升 textarea，屏幕 `white-space:pre-line`，打印 `content:` 用 CSS `\A` + `white-space:pre`；空段也往返
+- [ ] **写侧不发 `text:s`/`text:tab`**（b35 `h1` W3/W4/W5 + `i2` ③：自家写出的件 `text:s枚=0 text:tab枚=0`，头/脚各只有一枚 `text:p` 装整串；v0.355 已把「多段档」那一半闭掉——串内 `\n` 拆多个 `text:p`）：编辑器那一层的头/脚串里压根没有「显式空格」与「制表」这两种东西可发（ProseMirror 的文本节点会把连续空格留着而没有
+      `text:s` 的语义），而 `text:s`/`text:tab` 在自家件上仍发不出来 ⇒ 这一档往返只测「显式空格/制表能不能发回去」，缺的是把手而不是通道（同 `svg:desc` 那一档的形状；多段那一半已由 v0.355 闭）
+- [x] **token 尺反向吃掉作者孤立的数字**（b35 架构决定④自己的代价：夹具 `N_alone_year_is_debris` 臂与 `h1` W9 同源——档正文里那句「COMPANY 2024」的 2024 被 `stripPageTokens` 当页码残骸剥掉）：真语料里 `c3` 量出「meta 串里含孤立数字的件=4」而这几枚是剥残骸的正主，两头都有账而不能同时周全 ⇒
+      接法要先有判据（只剥与页码格式包裹符同形的那些 token，还是看域在场才剥），而「域在场」这一条本轮已经用在跳过那一头而不是剥那一头。**v0.356 已闭**：docx 读手把「页码域缓存」与「作者字面」分流（先整枚删 `w:fldSimple`、再删复杂域 `separate`→`end` 的缓存，`text` 只留作者字面、`raw` 留完整串供 `detectPageFormat`），两侧 `stripPageTokens` 一并摘掉纯数字过滤；作者年份在 docx/ODT 四组槽位往返保留，纯数字作者页眉 `2027` 与 `cn` 包裹符剥离都有守卫。剩余代价：作者字面里的 `-`/`/`/`·` 仍会被当包裹符剥掉
 - [ ] **档里住的表不吃**（b35 `d1 E_table_two_cells` 臂自家有账：`hfText` 只认 `p`/`h` 两型块容器，表格里的那几格整档不落）：门面对这一臂（`F_E`）与同族的真件 `R_fdo47267-3` 一起报损坏（`f0`：那枚件 `OPEN_THROW`，`c5` 里它是唯一带「粘连」自证的件：4 枚档、11+5 段、件里字=249）⇒ 三头里只有一头说话，
       立项要么先做一枚 Word 认得的档内表夹具，要么按规格单独裁「档里的表算不算档的文字」
 - [ ] **`HF_FIELD` 那 47 名里只有 4 名在真件里有对照物**（b35 `c3` 名分档 `{page-number:14, page-count:3, frame:1, date:1}`，其余 43 名按 ODF 规格列出现语料枚=0）：名单是「宁窄而不错」的产物——多列一名不会咬到任何真件，而漏列一名会把宿主排版缓存当成作者字面上屏（`e5 m3` 用「名单少一名」咬住 3 臂）⇒
       扩张要有第三头：要么来一枚带 `text:sequence`/`text:expression` 的真件，要么给门面的域榜补读数，别按规格通抄一遍就当作有账
 - [ ] **`-left`/`-right` 偶数页那一族 4 枚 34 字仍不吃**（b39 `c3`：`header-left` 1 枚 0 字、`footer-left` 3 枚 34 字，而「带镜像版式声明的件里 `-left` 枚=0、有 `-left` 而无镜像声明的件=4」⇒ 真件里这一族从没和 `fo:break-before="left"`/`style:extra-page-layout` 配过对）：DocMeta 没有奇偶页那一层的串槽而 DocEditor 只发 `@page` 与 `@page:first` 两枝，夹具 `H_left_not_accounted` 臂两头都合（基座与提交件都不出）⇒ 这一档不是漏而是本轮明写的不吃；立项要先裁「档角色三型（默认/首页/左页）在 DocMeta 里是几枚串槽」
-- [ ] **变体档里住页码/总页数域那一形的代价现在只有夹具一头**（b39 决定④：整枚不吃；`d1` 的 `F_variant_with_page_number`/`G_variant_with_page_count` 两臂有账而 `c3` 量出真件「变体档带此域」=0 枚 ⇒ 本轮不损失任何字，而 Word 门面对两臂给出 `F第1页`/`G共1`（摊宿主缓存）而我 `[null]`，`g1` 两处记取舍）：要吃得先把页码槽从两枚裁成四枚（头/脚 × 数字/格式），那是 DocMeta 的账不是读手的账（承 b35「页码槽只认 footer 那一头」）
-- [ ] **写侧不发 `style:header-first`/`style:footer-first`**（b39 `h1` ①②③：写手四枚串全喂而件里 `首页另版四型枚=0`、两枚首页串的字面不落地，基座与提交件写手 md5 同值 ⇒ 读侧单向的账，缺的是把手而不是通道）：页眉页脚面板现在只有「页眉/页脚」两格，要发就先有「首页另版」那两格的 UI 与往返（与 v0.54 屏幕/纸面那一层的三版模型并轨）
-- [ ] **docx 那一头没有 first 这一层，DocMeta 两枚新槽只有 odt 读手能填**（b39 `h1` ④：`docx.ts` 字面榜 `titlePg=0 headerReference=0 footerReference=0 "first"=0 'first'=0`、docx 读侧 `refOf` 取的 tag 榜只有 `["header","footer"]`）：⇒ 同一份 DocMeta 在两头有不同的可达面，docx 真件的 `w:titlePg` + `type="first"` 引用那一族整层不落；补它要在 docx 读侧另立一笔账，OOXML 的把手在 sectPr 的引用关系里，与 odt 的「档是 master-page 的直接子」形状不同
+- [x] **变体档里住页码/总页数域那一形的代价现在只有夹具一头**（b39 决定④：整枚不吃；v0.352 起变体档保留作者字面、页码开关仍复用基档；`d1` 的 `F_variant_with_page_number`/`G_variant_with_page_count` 两臂有账而 `c3` 量出真件「变体档带此域」=0 枚 ⇒ 本轮不损失任何字，而 Word 门面对两臂给出 `F第1页`/`G共1`（摊宿主缓存）而我 `[null]`，`g1` 两处记取舍）：要吃得先把页码槽从两枚裁成四枚（头/脚 × 数字/格式），那是 DocMeta 的账不是读手的账（承 b35「页码槽只认 footer 那一头」）
+- [x] **写侧不发 `style:header-first`/`style:footer-first`**（b39 `h1` ①②③：写手四枚串全喂而件里 `首页另版四型枚=0`、两枚首页串的字面不落地，基座与提交件写手 md5 同值 ⇒ 读侧单向的账，缺的是把手而不是通道）：页眉页脚面板现在只有「页眉/页脚」两格，要发就先有「首页另版」那两格的 UI 与往返（与 v0.54 屏幕/纸面那一层的三版模型并轨）。**v0.352 已闭**：面板补「首页另版」开关与首页页眉/页脚两格，ODT 写 `style:header-first`/`style:footer-first`（首页页脚带页码域），读手保留作者字面；docx 走 `w:titlePg` + first 引用，打印走 `@page:first`。
+- [x] **docx 那一头没有 first 这一层，DocMeta 两枚新槽只有 odt 读手能填**（b39 `h1` ④：`docx.ts` 字面榜 `titlePg=0 headerReference=0 footerReference=0 "first"=0 'first'=0`、docx 读侧 `refOf` 取的 tag 榜只有 `["header","footer"]`）：⇒ 同一份 DocMeta 在两头有不同的可达面，docx 真件的 `w:titlePg` + `type="first"` 引用那一族整层不落；补它要在 docx 读侧另立一笔账，OOXML 的把手在 sectPr 的引用关系里，与 odt 的「档是 master-page 的直接子」形状不同。**v0.352 已闭**：写手发 `w:titlePg` + first 引用（首页空值用基档兜底），读手按 `w:type` 分读 default/first，并在 `w:titlePg` 不在场时把 first 当死引用跳过；首页页脚页码域只剥缓存、保留作者字面。
 - [ ] **首页另版真上纸的纸面腿本轮未量**（b39 `d2` 量的是源文正则与 `ownPageRule` 返回的那串 CSS 字面，`i2` 口径行明写「纸面那一头本轮未量」）：本宿主的既有事实是 `@page:first` 只覆盖自己声明的框、未声明的会穿透、第 1 页住在 `:right` 名下——那是既有轮次量的，本轮没有在这台真件上重跑 `PrintToPdf` + pdf.js 读回页 1 的 margin-box ⇒ 要判「首头/首脚真的只出现在第 1 页」得走那条腿（承 v0.54 的三版纸面夹具形状）
 - [ ] **更深一层的变体档与两族并存的次序都没有真件**（b39 `c5` 更深一层变体枚=0、`d1` `K` 臂按「只看直接子」不吃而门面 `K_variant_nested_deeper` 整件拒收（`g1` 唯一「不开张」）；`c6` 同档两族并存枚=0 而 `M`/`N` 两臂自家有账、`g1` 的 `N` 记取舍因为我按文档序而门面按命名空间）：两处都是「只有规格 + 夹具两头」的账，按家规不跟着门面扩，立项要先有一枚 Word 认得的嵌套件/并存件
 - [ ] **`style:on` 那枚三态从不进闸**（b39 `c5`：`style:on` 值榜=`{}`——77 枚真件里 master-page 的档从不显式声明开关，而 ODF 规格上 `style:on="false"` 说的是「这一档不存在」而不是「这一档是空串」）：现口径不看这一枚，读到声明为 false 的档会照吃里面的内容而里面的空串恰好被空串闸不发 ⇒ 语料无对照物，宁窄而不错，扩这一扇门要有真件或门面第三头

@@ -25,8 +25,8 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 260 | 194,791 |
-| [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 462 枚 / 已勾 169 枚 | 1,707 | 375,027 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 287 | 208,911 |
+| [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 382,981 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
 
@@ -4810,6 +4810,2837 @@ Rust lib **169 通过**（xlsx 族 25）；夹具账复位 65/65、md5 `0fd13292
 Rust lib **171 通过**（+2 条新守卫）、ODS 族 35 通过 / 1 ignored；ODS 往返账 14/14 复位、
 md5 与基线逐字节一致、`docs/ods-roundtrip.*` git 零改动。
 
+## v0.356（页眉页码域：不再误剥作者自己的年份）
+
+v0.355 已把页眉/页脚的多行送进档，但 `stripPageTokens` 仍按「纯数字＝页码缓存」
+猜残骸：带页码域的页眉里，作者写的 `COMPANY 2024` 会被剥成 `COMPANY`。
+v0.356 不再用数字形状猜缓存，改为在 docx 读手先把页码域整段摘掉，再把作者字面
+交给 token 尺；ODT 那侧同时摘掉纯数字过滤。
+
+**改法**
+
+- `src/lib/docx.ts`：`readPart` 新增 `rawText` 保存含页码缓存的完整可见文字；
+  `authorXml` 先整枚删除 `<w:fldSimple>...</w:fldSimple>`，再删除复杂域
+  `separate` 到 `end` 之间的整段缓存，按 `w:p` 收作者段；返回的 `text`
+  只含作者字面，`raw` 仍返回完整 `rawText`，供
+  `detectPageFormat(head.formatRaw || head.raw, ...)` 判格式。
+  `stripPageTokens` 去掉 `/^\d+$/` 数字过滤，只剥 `第/页/共/·/-//` 包裹符。
+- `src/lib/odt.ts`：`hfText` 本来就跳过 `HF_FIELD` 元素，页码缓存不进串；
+  `stripPageTokens` 同步去掉纯数字过滤，作者年份不再被当残骸。
+- `formatRaw` 未改；它仍吃含缓存的 `xml` 与 `w:instrText` 前后文字，
+  因此 `dash`/`ofTotal`/`cn` 的格式判据不受作者字面分流影响。
+
+**行为 / 边界**
+
+- docx 与 ODT 的页眉、页脚、首页另版页眉/页脚四组槽位都能往返保留
+  `COMPANY 2024`、`版本 2025`、`DEPT 2026`；页码开关仍为 true，
+  格式仍分别读回 `dash` / `ofTotal`。
+- 纯数字作者页眉 `2027` 配 `plain` 页码也保留 `2027`；`cn` 格式下
+  作者字「机密」保留，页码包裹符仍剥干净。
+- 仍未解决：作者字面里的 `-`、`/`、`·` 仍会被 token 尺当页码包裹符剥掉，
+  例如 `COMPANY - 2024` 会保留 2024 但丢掉连字符；要再收窄需给「只剥与
+  页码域邻接的包裹符」补判据，不能只靠 token 形状。
+- `rawText` 与 `text` 的分流只用于 docx 页眉/页脚读取，正文读手未动；
+  页眉/页脚里的表仍不吃，`text:s` / `text:tab` 写侧仍不发。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**；`pnpm build`：**5654 modules / 13.42s**；
+  `pnpm build:harmony`：**5662 modules / 13.36s**。
+- 新守卫 `test-hf-author-digits`：**16/16**，覆盖 docx/ODT 四组作者年份、
+  页码开关与格式、纯数字作者页眉 `2027`、`cn` 包裹符剥离。
+- 既有 Writer 守卫：`test-header-page-number` **51/51**、
+  `test-first-page-hf` **32/32**、`test-watermark` **16/16**、
+  `test-page-orientation` **25/25**、`test-multiline-hf` **42/42**。
+- `pnpm perf:budget`：**84/84**；ODT 套件：**12/12 通过 / 0 失败 / 0 跳过，
+  358.6s**。
+- 既有 `test-hf-format-codes` 重跑仍为 **15/16**；失败项是
+  「面板渲染 `HF_CODES` 按钮」，`SheetEditor.tsx` 没有 `HF_CODES.map`，
+  与本轮 Writer 改动无关。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | initial | DocEditor raw / gzip | DocPagePanel | ODT chunk | 桌面全量 |
+|---|---:|---:|---:|---:|---:|---:|
+| v0.355 | 273,838 / 84,803 | 6 件 | 172,253 / 57,478 | 7,800 / 2,434 | 55,503 B | 25,625,304 / 6,727,551，72 件 |
+| v0.356 | **273,838 / 84,801** | **6 件** | **172,253 / 57,021** | **7,800 / 2,434** | **55,485 B** | **25,625,536 / 6,727,603，72 件** |
+
+- 桌面全量 **+232 / +52 B gzip**；增量在按需的 `docx` chunk
+  （**102,912 B**，+250 B）与 `odt` chunk（**55,485 B**，−18 B），
+  `DocEditor` raw 不变、`DocPagePanel` 不动，首开仍不取。
+- 鸿蒙入口 **251,483 / 80,557 B**（gzip −6 B），initial 仍 6 件；全量
+  **25,611,438 / 6,727,492 B，149 件**（+232 / +73 B）；`DocEditor`
+  **334,826 / 109,651 B**，`odt` chunk **55,504 B**（−18 B），
+  `docx` chunk **518,085 B**（+250 B），`DocPagePanel` 7,793 B 不动。
+
+## v0.355（Writer 多行页眉/页脚：段界从空格变 `\n`）
+
+v0.354 的页眉/页脚串仍是一行：读手把 ODT 多段压成空格缝，写手只发一枚
+`text:p` / `w:p`，打印 margin box 又走 `JSON.stringify`，串里的换行会成字面字母。
+v0.355 把 `\n` 立为段界，四枚槽（页眉、页脚、首页另版页眉、首页另版页脚）都能多行。
+
+**改法**
+
+- `src/lib/docx.ts`：写手 `hfParagraphs` 按 `\n` 拆多个 `w:p`；页码只接最后一段，
+  页眉横线只画最后一段、页脚顶线只画第一段。读手按 `w:p` 拼回 `\n`，段内 `w:br`
+  还原成换行、`w:tab` 还原成制表。
+- `src/lib/odt.ts`：`hfBody` 按 `\n` 拆多个 `text:p`，页码只落最后一段；读手 `hfText`
+  保留空段并按 `\n` 拼回，段内 `text:line-break` 回读成 `\n`；`stripPageTokens` 改成
+  逐行剥页码残骸，不再把段界压平。
+- `src/components/DocEditor.tsx`：页眉/页脚/首页页眉/首页页脚四格从 `input` 升成
+  `textarea`（`rows={2}`，可拖高）；屏幕预览吃 `.doc-hf` 的 `white-space: pre-line`；
+  打印 `contentWithPage` 把 `\n` 转成 CSS `\A`，margin box 加 `white-space: pre`，
+  首页另版的 `@page:first` 同样处理。
+- `src/components/DocEditor.css`：`.doc-hf` 开 `white-space: pre-line`，新增
+  `.doc-hf-textarea`（180px 宽、36px 起、纵向可拖）。
+
+**行为 / 边界**
+
+- `headerText` / `footerText` / `headerTextFirst` / `footerTextFirst` 里的 `\n`
+  表示分段；旧单行串与旧 `.odoc` 不受影响。
+- 内部空行往返：`A\n\nB` 在 docx 与 ODT 都能读回三段的中间空段；写手仍 `trim()`
+  掉首尾空白，尾随空行不会留成额外一段。
+- 所有段共用同一对齐（页眉右、页脚中）与同一字号；页眉横线在最后一段、页脚顶线在
+  第一段，页码只跟最后一段。
+- 不新增每段独立样式/字号；不写 `text:s` / `text:tab`；ODT 的 `text:tab` 仍读成空格；
+  页眉/页脚里的表仍不吃（`hfText` 只认 `p`/`h`）。
+- 页眉/页脚高度仍由 margin box 自理，极长多行可能压到正文；真实 `PrintToPdf`
+  纸面腿仍未跑。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | initial | DocEditor raw / gzip | DocPagePanel | ODT chunk | 桌面全量 |
+|---|---:|---:|---:|---:|---:|---:|
+| v0.354 | 273,838 / 84,803 | 6 件 | 171,819 / 56,937 | 7,800 / 2,434 | 55,534 B | 25,624,539 / 6,727,231，72 件 |
+| v0.355 | **273,838 / 84,803** | **6 件** | **172,253 / 57,478** | **7,800 / 2,434** | **55,503 B** | **25,625,304 / 6,727,551，72 件** |
+
+- 桌面全量 **+765 / +320 B gzip**；增量主要在按需的 `DocEditor`（+434 / +541 B）与
+  `docx` chunk（102,662 B，+232 B）；`odt` chunk 反向少 31 B，首开仍不取。
+- 桌面入口 raw 与 gzip 都不动（84,803 B 与 v0.354 同值）；initial 仍 6 件。
+- 鸿蒙入口 **251,483 / 80,563 B**（gzip +12 B），initial 仍 6 件；全量
+  **25,611,206 / 6,727,419 B，149 件**（+764 / +323 B），`DocEditor`
+  **334,826 / 110,598 B**（+434 / +1,042 B），`odt` chunk **55,522 B**（−31 B），
+  `docx` chunk **517,835 B**（+231 B），`DocPagePanel` 7,793 B 不动。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**；`pnpm build`：**5654 modules / 13.15s**；
+  `pnpm build:harmony`：**5662 modules / 11.24s**。
+- 新守卫 `test-multiline-hf`：**42/42**，覆盖 docx/ODT 多段写入、回读、空段往返、
+  段内 `w:br` / `text:line-break`、页码落最后一段、页眉横线只画最后一段/页脚顶线
+  只画第一段，以及 UI/打印接线。
+- `test-header-page-number`：**51/51**；`test-first-page-hf`：**32/32**；
+  `test-watermark`：**16/16**；`test-page-orientation`：**25/25**；
+  `pnpm perf:budget`：**84/84**。
+- ODT 套件：**12/12 通过 / 0 失败 / 0 跳过，301.4s**。
+- 既有 `test-hf-format-codes` 本轮未重跑，前一轮读数仍为 **15/16**：失败项是
+  「面板渲染 `HF_CODES` 按钮」，`SheetEditor.tsx` 没有 `HF_CODES.map`，与本轮 Writer
+  改动无关。
+
+## v0.354（页码格式槽：页眉/页脚各选各的）
+
+v0.353 把页眉页码接上了，但两侧共用一枚 `pageNumberFormat`：外部件若页眉写
+`第 N 页`、页脚写 `N / M`，模型只能保页脚那一份。v0.354 把格式槽也拆成两枚，
+页眉和页脚各吃自己的格式，旧档仍用 `pageNumberFormat` 兜底。
+
+**改法**
+
+- `src/lib/docx.ts`：`DocMeta` 增 `headerPageNumberFormat` / `footerPageNumberFormat`；
+  旧 `pageNumberFormat` 保留为两侧未单写格式时的共同兜底。写手分 `headPn` / `footPn`
+  两组 `pageNumberParts`，页眉、页脚、首页另版各自取对应格式。读手遇到页眉/页脚都带
+  页码域时分别写两枚格式字段，同时保留旧 `pageNumberFormat`（最后写页脚，供旧调用方）。
+- `src/lib/odt.ts`：`stylesXml` 的 `pageRun(pn)` 改为按格式参数生成；`headerBody` 吃
+  `headPn`，`footerBody` 吃 `footPn`，首页另版的 header/footer 分别复用同侧格式。
+  读手在 `style:header` / `style:footer` 上分别写两枚格式字段，旧共用字段照旧保留。
+- `src/components/DocEditor.tsx`：面板改成「页眉格式」「页脚格式」两只下拉，分别只在
+  对应页码开关打开时出现；旧 `.odoc` 没有两侧格式时，下拉显示共用格式的值。打印 CSS
+  的 `headPageFormat` / `footPageFormat` 与屏幕上的两份页码预览也各吃各的格式。
+- 「清空」同时清两枚开关、两枚格式与旧共用格式。
+
+**行为 / 边界**
+
+- 页眉和页脚可以使用不同格式，例如页眉 `第 N 页`、页脚 `N / M`；两侧不必再二选一。
+- 旧 `.odoc` 只写 `pageNumberFormat` 时，两侧仍回退到这枚共用格式，不需要迁移。
+- 外部件两侧格式都写明时，两枚格式字段分别保留；`pageNumberFormat` 仍按旧语义最后写
+  页脚那一份，不改变老调用方的读数。
+- 首页另版页眉/页脚分别复用同侧页码格式，没有单独的「首页格式」槽；`plain` / `cn` /
+  `dash` / `ofTotal` 四档之外仍不接。真实 `PrintToPdf` 纸面腿仍未跑。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | initial | DocEditor raw / gzip | DocPagePanel | ODT chunk | 桌面全量 |
+|---|---:|---:|---:|---:|---:|---:|
+| v0.353 | 273,838 / 84,803 | 6 件 | 171,277 / 56,832 | 7,800 / 2,434 | 55,316 B | 25,623,583 / 6,727,028，72 件 |
+| v0.354 | **273,838 / 84,803** | **6 件** | **171,819 / 56,937** | **7,800 / 2,434** | **55,534 B** | **25,624,539 / 6,727,231，72 件** |
+
+- 桌面入口 raw / gzip 与 initial 都不动；全量 **+956 / +203 B gzip**。增量落在按需的
+  `DocEditor`（+542 / +105 B）、`odt` chunk（+218 B）与 `docx` chunk
+  （102,430 B，+196 B），首开不取。
+- 鸿蒙入口 **251,483 / 80,551 B**（gzip 比 v0.353 少 9 B，是重构建压缩抖动），initial
+  仍 6 件；全量 **25,610,442 / 6,727,096 B，149 件**（+942 / +205 B），
+  `DocEditor` **334,392 / 109,556 B**（+533 / +118 B），`odt` chunk **55,553 B**（+218 B），
+  `docx` chunk **517,604 B**（+191 B），`DocPagePanel` 7,793 B 不动。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**；`pnpm build`：**5654 modules / 13.29s**；
+  `pnpm build:harmony`：**5662 modules / 12.87s**。
+- `test-header-page-number`：**51/51**，新增两侧不同格式（页眉 `cn`、页脚 `ofTotal`）
+  的 docx / ODT 写入、回读与 UI/打印接线断言。
+- `test-first-page-hf`：**32/32**；`test-watermark`：**16/16**；
+  `test-page-orientation`：**25/25**；`pnpm perf:budget`：**84/84**。
+- ODT 套件：**12/12 通过 / 0 失败 / 0 跳过，342.5s**。
+- 既有 `test-hf-format-codes` 仍为 **15/16**：失败项是「面板渲染 HF_CODES 按钮」，
+  当前 `SheetEditor.tsx` 没有 `HF_CODES.map`，与本轮 Writer 改动无关，本轮未处理。
+
+## v0.353（页码槽从页脚扩到页眉：docx / ODT / 打印 / 面板）
+
+v0.352 把首页另版接成四层往返后，b35 的 `c3` 还剩一条：页码域在 header 里也有 4 枚，
+但读手只对 footer 置 `footerPageNumber`，页眉里那句「第 N 页」整棵被 `HF_FIELD` 跳过。
+本轮把 `DocMeta` 的页码槽扩成页眉/页脚两枚，两枚共享 `pageNumberFormat`，并把写手、读手、
+打印、屏幕预览一起接上。
+
+**改法**
+
+- `src/lib/docx.ts`：`DocMeta` 增 `headerPageNumber?: boolean`。写手新增 `headerPart(text,
+  withPageNumber, forceEmpty)`，页眉页码复用同一组 `PageNumber.CURRENT` /
+  `PageNumber.TOTAL_PAGES` 域；只有页码没有页眉文字时仍发 header 部件。首页另版页眉也按
+  `headerPageNumber` 带页码。读手在 base header 上认 `PAGE` 域、置 `headerPageNumber`，
+  并按 `stripPageTokens` 去掉缓存字面；首页另版页眉只剥缓存、不单独置首页开关（仍是全局
+  页码槽）。
+- `src/lib/docx.ts`：自家写手发出的 PAGE 域没有缓存结果，单看 `w:t` 反推不出 `第 N 页` /
+  `- N -` 的前后缀；`readPart` 补一枚 `formatRaw`，用 `w:instrText` 前后的文字加占位数字
+  再走 `detectPageFormat`，因此 dash / cn / ofTotal 自家往返也能读回。页眉与页脚都有格式时
+  以页脚为准（`DocMeta` 只有一个格式字段，这是本轮明确边界）。
+- `src/lib/odt.ts`：`stylesXml` 新增 `headerBody` / 带页码参数的 `headerXml`，`header` 与
+  `header-first` 都可发 `<text:page-number>` / `<text:page-count>`；默认页眉只有页码、没有
+  作者文字时也发 header 块。读手在 base `style:header` 上同样认 `page-number` / `page-count`，
+  置 `headerPageNumber` 并剥缓存；页脚若也有页码域，格式仍以页脚为准。
+- `src/components/DocEditor.tsx`：页眉页脚面板把原来的「页码」拆成「页脚页码」「页眉页码」
+  两枚复选框，格式下拉在任一开启时出现，清空同时清两枚；屏幕上的 `.doc-hf-head` 也显示
+  页码预览。打印 CSS 抽出 `pageExpr` / `contentWithPage`，`@top-center` 与 `@bottom-center`
+  共用格式拼接，首页另版页眉继续复用 `headerContent`。
+
+**行为 / 边界**
+
+- 页眉、页脚页码可独立开关，也可同时开；两枚共用同一 `pageNumberFormat`（`plain` /
+  `cn` / `dash` / `ofTotal`）。
+- 页眉只有页码、没有文字时仍生成 header 部件；页脚原有行为不变。首页另版页眉带页码，
+  首页另版页脚也继续复用全局页脚页码开关。
+- 外部件页眉与页脚格式不一致时，模型只保留一份格式并以页脚为准；首页另版页眉里的页码域
+  仍不单独建模。多段页眉/页脚、`-left`/`-right` 偶数页档仍不在本轮范围。
+- 打印只做到源码守卫与 CSS 语义，真实 `PrintToPdf` 纸面腿仍未跑。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | initial | DocEditor raw / gzip | DocPagePanel | ODT chunk | 桌面全量 |
+|---|---:|---:|---:|---:|---:|---:|
+| v0.352 | 273,838 / 84,802 | 6 件 | 170,620 / 56,730 | 7,800 / 2,434 | 54,934 B | 25,622,025 / 6,726,750，72 件 |
+| v0.353 | **273,838 / 84,803** | **6 件** | **171,277 / 56,832** | **7,800 / 2,434** | **55,316 B** | **25,623,583 / 6,727,028，72 件** |
+
+- 桌面入口 raw 不动，gzip 只多 1 B（同一份入口重构建的压缩抖动）；initial 仍 6 件。
+  全量 **+1,558 / +278 B gzip**，增量落在按需的 `DocEditor`（+657 / +102 B）与 `odt`
+  chunk（+382 B），`DocPagePanel` 不动。
+- 鸿蒙入口 **251,483 / 80,560 B**，initial 仍 6 件；全量 **25,609,500 / 6,726,891 B，
+  149 件**（+1,559 / +294 B），`DocEditor` **333,859 / 109,438 B**（+660 / +105 B），
+  `odt` chunk **55,335 B**（+382 B），`DocPagePanel` 7,793 B 不动。
+- `docx` chunk 桌面 **102,234 B**；鸿蒙 **517,413 B**。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**；`pnpm build`：**5654 modules / 9.74s**；
+  `pnpm build:harmony`：**5662 modules / 10.02s**。
+- 新增 `test-header-page-number`：**38/38**，覆盖 docx 页眉 PAGE / NUMPAGES、页眉文字剥离、
+  空页眉仍发部件、页眉页脚双开、首页另版页眉、ODT `header` / `header-first` 页码域与回读、
+  无缓存域格式反推、面板复选框/格式下拉/清空、打印 `headerContent`。
+- `test-first-page-hf`：**32/32**；`test-watermark`：**16/16**；
+  `test-page-orientation`：**25/25**；`pnpm perf:budget`：**84/84**。
+- ODT 12 个测试文件全部通过：套件批次 11 枚 `PASS`，独立补跑
+  `test-odt-underline` **17/17**。
+- 既有 `test-hf-format-codes` 仍是 **15/16**：失败项是「面板渲染 HF_CODES 按钮」，
+  当前 `SheetEditor.tsx` 没有 `HF_CODES.map`，与本轮 Writer 改动无关，本轮未处理。
+
+## v0.352（Writer 首页另版页眉页脚：UI + docx `w:titlePg` + ODT `-first` + 打印 `@page:first`）
+
+v0.351 收尾后，b39 还留着三笔写侧欠账：`DocMeta` 已有 `headerTextFirst` /
+`footerTextFirst` 两枚串槽，ODT 读手也认 `style:header-first` / `style:footer-first`，
+但 Writer 面板没有这两格、ODT 写手不发、docx 整层没有；变体档里一旦住着页码/总页数域，
+读手还会把整枚档丢掉。本轮把这四层接成同一条往返：面板能填、docx 发 `w:titlePg` 与
+`type="first"` 引用、ODT 发两枚 `-first` 档、打印仍由 `@page:first` 落纸。
+
+**改法**
+
+- `src/components/DocEditor.tsx`：页眉页脚面板新增「首页另版」复选框。勾选时把
+  `headerTextFirst` / `footerTextFirst` 设为 `?? ''`，取消时置 `undefined`；勾选后显示
+  「首页页眉」「首页页脚」两格，留空即沿用默认档。输入 `onChange` 直接写
+  `e.target.value`，空串保留面板而不是用 `|| undefined` 收起；「清空」同时清两枚首页串，
+  按钮激活条件补 `hasFirstHf`（`!== undefined`，空串也算面板已开）。
+- `src/lib/docx.ts`：`refOf(tag, type)` 改按 `w:type` 分读——default 只取显式 `default`
+  或无 type 的引用，first 只取显式 `first`，不再把 first 兜底成 default；`readPart`
+  支持 first，`docxToDocMeta` 并行读 `header`/`footer` 的 default 与 first，并在读 first
+  前检查 `<w:titlePg>`（不在场时 first 是死引用，不读进模型）。写手 `section.properties`
+  增 `titlePage?: boolean`，`headers`/`footers` 放宽为 `{ default?: Header; first?: Header }`；
+  新增 `headerPart` / `footerPart` helper，首页空值用 `headText` / `footText` 兜底，
+  首页页脚在 `footerPageNumber` 为真时也带 PAGE 域。`patchWatermark` 从只写字典序最小的
+  `word/headerN.xml` 改为逐枚 header 都写，首页另版多出 `header2.xml` 时两枚都有水印。
+- `src/lib/odt.ts`：`stylesXml` 重构出 `footerBody` / `headerXml` / `footerXml`，
+  master-page 按 `header`、`header-first`、`footer`、`footer-first` 顺序写；首页页眉/页脚
+  为空时不发 first 块，让 ODF 默认档回退，首页页脚有文字且全局 `footerPageNumber` 为真时
+  带 `<text:page-number>` / `<text:page-count>`。读手 `hfVar` 不再因变体档含页码/总页数域
+  而整枚丢弃，改为 `stripPageTokens` 剥缓存、保留作者字面；全局页码开关仍来自基档。
+- 打印 CSS：抽出 `footerContent(text)`，基档与首页另版共用页码拼接；首页页脚有文字时
+  也带 `counter(page)` / `counter(pages)`，为空时不立 bottom box，按既有 `@page:first`
+  规则回退基档。
+
+**行为 / 边界**
+
+- 三头同语义：docx 的 `w:titlePg` + first 引用、ODT 的 `style:header-first` /
+  `style:footer-first`、打印的 `@page:first` 现在描述同一件事；首页页脚页码也共用全局
+  「页脚显示页码」开关。
+- 首页两格留空 = 沿用默认档。**无法用空串故意压掉默认页眉/页脚**——「首页不要页眉」
+  这一档没有单独建模，这是本轮明确边界。
+- 首页页眉里的页码域仍不单独建模；首页页脚可复用全局 `footerPageNumber`。外部 ODT
+  若首页页脚只有页码域而没有作者文字，模型不会单独记这一档，页码开关仍以基档为准。
+- docx 的 first 引用若没有 `w:titlePg` 配合，按死引用跳过，这是有意的保守读法。
+- Writer 仍只有一枚 `meta.page`，不模拟 Word 的节级混排；节级首页另版不在本轮范围内。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | initial | DocEditor raw / gzip | DocPagePanel | ODT chunk | 桌面全量 |
+|---|---:|---:|---:|---:|---:|---:|
+| v0.351 | 273,838 / 84,802 | 6 件 | 169,651 / 56,534 | 7,800 / 2,434 | 54,730 B | 25,620,191 / 6,726,281，72 件 |
+| v0.352 | **273,838 / 84,802** | **6 件** | **170,620 / 56,730** | **7,800 / 2,434** | **54,934 B** | **25,622,025 / 6,726,750，72 件** |
+
+- 桌面入口 raw / gzip 都不动，initial 仍 6 件；全量 **+1,834 / +469 B gzip**。
+  增量落在按需的 `DocEditor`（+969 / +196 B）与 `odt` chunk（+204 B），首开不取。
+- 鸿蒙入口 **251,483 / 80,557 B**（raw 不动，gzip −5 B 是同一份代码重构建的压缩抖动），
+  initial 仍 6 件；全量 **25,607,941 / 6,726,597 B，149 件**（+1,830 / +428 B），
+  `DocEditor` **333,199 / 109,333 B**（+980 / +175 B），`odt` chunk **54,953 B**（+204 B），
+  `DocPagePanel` 7,793 B 不动。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：**5654 modules / 13.29s**；`pnpm build:harmony`：**5662 modules / 12.49s**。
+- 新增 `test-first-page-hf`：**32/32**，覆盖 docx `titlePg`、first 引用、default/first 头脚
+  文字、首页页脚 PAGE 域与回读、首页空值兜底、ODT 两枚 `-first` 档与页码域、两枚 header
+  水印、面板复选框/输入/清空、`@page:first` 与 `footerContent(footFirst)`。
+- ODT 套件 `run-tests --only odt`：**12/12 通过 / 0 失败 / 0 跳过（280.2s）**。
+- `test-watermark`：**16/16**（`patchWatermark` 改逐枚 header 后默认路径未回退）；
+  `test-page-orientation`：**25/25**；`pnpm perf:budget`：**84/84**。
+- 既有的 `test-hf-format-codes` 仍是 **15/16**：失败项是「面板渲染 HF_CODES 按钮」，
+  当前 `SheetEditor.tsx` 没有 `HF_CODES.map`，与本轮 Writer 首页另版改动无关，本轮未处理。
+
+## v0.351（ODT 纸张方向往返：`style:print-orientation`）
+
+v0.350 把方向接进了 Writer 页面设置与 docx：A4/Letter 横版按 `orient` 交换宽高，
+docx 写 `w:pgSz/@w:orient`、读手认回预设档。但 ODT 这条链路仍是「有几何、没方向」：
+写手只发 `fo:page-width` / `fo:page-height`，横版 A4 落成 29.7×21cm 却没有任何方向声明；
+读手只按宽高判纸张，重新导入时 297×210 会被认成 `custom`，`page.orient` 也丢了。
+本轮把 ODF 的 `style:print-orientation` 接进同一条往返。
+
+**改法**
+
+- `src/lib/odt.ts` 写手：`style:page-layout-properties` 在 `fo:page-width` / `fo:page-height`
+  之后补 `style:print-orientation="landscape"`。判据与 docx 写手同一条——显式
+  `orient === 'landscape'` 优先；没有显式方向时，`w > h` 即横版；显式纵版不写属性，
+  因为 ODF 的缺省就是纵向。
+- `src/lib/odt.ts` 读手：从选中的 `style:page-layout-properties` 读
+  `style:print-orientation`，只认 `portrait` / `landscape` 两档字面，脏值不写进
+  `PageSetup.orient`。A4 / Letter 的预设档识别补横版尺寸：显式 `orient === 'landscape'`
+  时把 297×210 / 279.4×215.9 认回 A4 / Letter；没有方向声明的横版自定件仍保持 `custom`，
+  不会因宽高被误判成预设纸型。
+- 新增 `scripts/test-odt-page-orientation.mjs`：15 条断言，覆盖写侧属性、横版宽高、
+  读侧 `orient` / `size` 回读、`resolvePage` 展示尺寸、纵向不发属性、自定义横版保持
+  `custom` 与宽高原样。
+
+**行为 / 边界**
+
+- Writer 里 A4 横版导出 `.odt`，`styles.xml` 写
+  `<style:page-layout-properties fo:page-width="29.70cm" fo:page-height="21.00cm" style:print-orientation="landscape" ...>`；
+  重新导入得到 `size:'A4' / orient:'landscape'`，`resolvePage` 仍返回 297×210。
+- 自定义纸型 250×200 横版写 `style:print-orientation="landscape"`，回读仍是
+  `custom` + 250×200，方向单独保留；自定义纸型的宽高不会被 `resolvePage` 二次交换。
+- 只写 `landscape`，不写 `portrait`：纵版是 ODF 缺省，显式纵横切换不会在文件里留下
+  两种等价写法。读手遇到未知值按「没有声明」处理，宁可退回按宽高判断，也不把纸翻错。
+- 与 v0.350 相同，Writer 模型仍只有一枚 `meta.page`，不模拟 Word 的节级混排；ODT 的
+  多 master-page / 节级方向不在本轮范围内。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | initial | DocEditor raw / gzip | DocPagePanel | ODT chunk | 桌面全量 |
+|---|---:|---:|---:|---:|---:|---:|
+| v0.350 | 273,838 / 84,797 | 6 件 | 169,651 / 56,535 | 7,800 / 2,434 | 54.73 KB | 25,619,887 / 6,726,161，72 件 |
+| v0.351 | **273,838 / 84,802** | **6 件** | **169,651 / 56,534** | **7,800 / 2,434** | **54,730 B** | **25,620,191 / 6,726,281，72 件** |
+
+- 桌面入口 raw 不动，initial 仍 6 件；全量 **+304 / +120 B gzip**，增量落在按需的
+  `odt` chunk（54,730 B），首开不取。`DocEditor` gzip 变动 **−1 B** 是同一份代码
+  重新构建的压缩抖动，功能未改面板。
+- 鸿蒙入口 **251,483 / 80,562 B** 不动，initial 仍 6 件；全量
+  **25,606,111 / 6,726,169 B，149 件**（+304 / +104 B），`odt` chunk **54,749 B**，
+  `DocEditor` **332,219 / 109,158 B**（gzip −1 B）。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：**5654 modules / 27.30s**；`pnpm build:harmony`：**5662 modules / 12.77s**
+  （模块数与 v0.350 相同，构建耗时随宿主负载波动）。
+- 新增 `test-odt-page-orientation`：**15/15**。
+- ODT 套件 `run-tests --only odt`：**12/12 通过 / 0 失败 / 0 跳过（270.2s）**。
+- `test-page-orientation`：**25/25**（v0.350 docx/UI 守卫未回退）。
+- `pnpm perf:budget`：**84/84**。
+
+## v0.350（Writer 页面设置补纸张方向：A4/Letter 横版 + docx `w:orient` 往返）
+
+v0.349 把样式表/页面设置两块面板拆成按需后，Writer 首开 **169,488 / 56,484 B**。
+页面设置面板里纸张、四边距、装订线、页眉页脚距边、分栏、页码、页面边框都有了，
+**唯独没有「方向」**；而模型 `PageSetup.orient`、读手 `pageSetupOf` 的 `s.orient`、
+写手 `pg.orient` 早已存在。更具体地说，`resolvePage({ size: 'A4', orient: 'landscape' })`
+此前仍返回 **210×297**——方向在模型里有，纸面不认。
+
+**改法**
+
+- `src/components/DocPagePanel.tsx`：在「纸张」后补「方向（纵向/横向）」。当前值按
+  `page.orient ?? (eff.w > eff.h ? 'landscape' : 'portrait')` 判定；预设纸型只写 `orient`，
+  自定义纸型切换时交换 `w`/`h`，避免同一次切换既改 `orient` 又二次翻转。
+- `src/lib/docx-light.ts`：`resolvePage` 在 `size !== 'custom'` 且
+  `orient === 'landscape'` 时交换返回的宽高；自定义纸型继续以 `w`/`h` 为准。
+- 预设档识别同步补横版：`pageSetupOf` 与 `docxToDocMeta` 只在
+  `orient === 'landscape'` 时把 297×210 / 279.4×215.9 认回 A4 / Letter；
+  没有 `orient` 的横版自定件仍保持 `custom`，不会在重开时被翻成竖版。
+- `src/lib/docx.ts` 的 `docxToDocMeta` 正则腿补读 `w:pgSz/@w:orient`：保真读手那条
+  `pageSetupOf` 本来就有方向，本轮让 mammoth 回退腿也带方向。
+
+**行为 / 运行时**
+
+- A4 纵向 210×297；横版 297×210。CDP 打开空白 Writer 实测，`.doc-page` 内联宽度
+  从 **793.701px → 1122.52px**，面板 `<select>` 值从 `portrait → landscape`。
+- 保存 docx 写 `<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>`；
+  回读 `docxToDocMeta` 得到 `size:'A4' / orient:'landscape'`，`resolvePage` 仍返回 297×210。
+- 自定义纸型横版 297×210 不会被 `resolvePage` 再交换；从横版切回纵版会把宽高换回 210×297。
+- 方向控件只改纸面几何与打印 `@page`，不动页眉页脚内容；写侧仍以显式 `orient` 为准
+  （与 v0.147 的写手判断同一条规则）。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | initial | DocEditor 首开 raw / gzip | DocEditor CSS | DocPagePanel chunk | 桌面全量 |
+|---|---:|---:|---:|---:|---:|---:|
+| v0.349 | 273,838 / 84,794 | 6 件 | 169,488 / 56,484 | 14,648 / 3,503 | 7,242 / 2,242 | 25,618,960 / 6,725,853，72 件 |
+| v0.350 | **273,838 / 84,797** | **6 件** | **169,651 / 56,535** | **14,648 / 3,503** | **7,800 / 2,434** | **25,619,887 / 6,726,161，72 件** |
+
+- 桌面入口 raw 不动、gzip **+3 B**，initial 仍 6 件；全量 **+927 / +308 B gzip**。
+  增量主要来自按需面板 **+558 / +192 B** 与 `resolvePage` / 预设档识别 **+163 / +51 B**。
+- 鸿蒙入口 **251,483 / 80,561 → 251,483 / 80,562 B**，initial 仍 6 件；
+  全量 **25,604,879 / 6,725,718 → 25,605,807 / 6,726,065 B，149 件**；
+  `DocEditor` **332,056 / 109,110 → 332,219 / 109,159 B**，
+  `DocPagePanel` **7,242 / 2,242 → 7,793 / 2,430 B**。
+- 面板仍只在点「页面设置」后取；样式表面板 **11,363 / 3,851 B** 与
+  `DocStylePanel.css` **1,163 / 469 B** 未变。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：**5654 modules / 10.14s**；`pnpm build:harmony`：**5662 modules / 10.20s**。
+- 新增 `test-page-orientation`：**25/25**，覆盖预设档横版宽高、自定义纸型不二次翻转、
+  面板纵/横选项与切换语义、写盘 `w:orient`、`docxToDocMeta` / `pageSetupOf` 回读闭环。
+- `test-print-pager`：**29/29**（原守卫只读 `src/index.css`，而翻页控件 CSS 已分别落在
+  `DocEditor.css` 与 `Workspace.css`；本轮把两枚 CSS 一并读入，功能本身未改）。
+- `test-writer-*`：**17/17 通过 / 0 失败 / 0 跳过（376.5s，最终代码复跑）**。
+- 页面设置/边框/分栏套件：**16/16 通过 / 0 失败 / 0 跳过（423.6s）**，含
+  `test-page-orientation`、`test-page-borders`（含 `test-odt-page-borders`）、
+  `test-page-margin-ui`、`test-page-num-ui`、`test-print-pager`。
+- `run-tests --only perf`：**3/3（106.8s）**；`pnpm perf:budget`：**84/84**。
+
+**边界**
+
+- 横版 A4/Letter 保留 `size` 为 A4/Letter，靠 `orient` 交换宽高；自定义纸型仍由 `w`/`h`
+  说话。这样纸张下拉不会因为切一次方向就掉成「自定义」。
+- 没有显式 `orient` 的横版自定件仍按 `custom` 保存宽高，`resolvePage` 不会二次翻转；
+  这是导入第三方 docx 时「有几何、没声明」的保守路径。
+- 方向控件不模拟 Word 的节级混排（同一文档不同节不同方向）；当前 Writer 模型只有一个
+  `meta.page`，与既有的纸张/边距设置同层级。
+
+## v0.349（Writer 样式表/页面设置面板按需加载：DocEditor 首开 186.31 → 169.48 KB）
+
+v0.348 入口 **273,838 / 84,799 B gzip**，Writer 首开 chunk `DocEditor`
+**186,312 / 60,478 B**。这轮先做 sourcemap 字符归因：`DocEditor.tsx` 自身
+**93,340 字符（54.9%）**，`cell-style.ts` 17,794（10.5%）、`spell.ts` 11,136（6.5%）、
+`doc-style-css.ts` 5,347、`paragraph-style.ts` 5,300、`revision-extension.ts` 4,974。
+其中「样式表」与「页面设置」两块面板只在点工具条后出现，却一直跟着 Writer 首开。
+
+**改法**
+
+- 新增 `src/components/DocStylePanel.tsx`（默认导出、`lazy` 到点「样式表」才取），
+  把原 `DocEditor` 里约 19.4 KB 的样式表 JSX、条件层状态、`TABLE_BD_*` 常量搬进去；
+  父组件只留 `styles` / `bdSel` / `setBdSel` / 增删改样式回调与一组边框工具 props。
+- 新增 `src/components/DocPagePanel.tsx`（默认导出、`lazy` 到点「页面设置」才取），
+  把约 12.9 KB 的纸张/四边距/装订线/页眉页脚距边/分栏/页码/页面边框 JSX 搬进去；
+  父组件只传 `page`、`eff`、`contentWidth`、`hasPage`、`onPatch`、`onReset`、
+  `defaultBorders`、`borderStyles`，并删掉只服务面板的 `pg` / `setPg` 镜像。
+- 样式面板没有直接 import `cell-style`。第一次这样拆时 Vite 会生成一枚
+  `cell-style-*.js` **25.55 / 8.57 KB** 共享 chunk，`DocEditor` 虽降到 150.93 KB，
+  但首开仍要取这枚 chunk，净收益只剩约 -10 KB raw / -1.4 KB gzip；改成父组件传
+  `borderStyles` / `borderWidths` / `cellEdges` / `edgeLabel` / `borderCss` / `borderParts`
+  后，面板只保留 `type BorderSide/CellEdge`，不再产生独立 `cell-style` chunk。
+- 面板专属 CSS 也拆开：`.doc-style-*` / `.doc-tblcond-*` 进 `DocStylePanel.css`，
+  `.doc-pg-panel` / `.doc-pg-borders` 进 `DocPagePanel.css`；`DocEditor.css`
+  **16.08 → 14.65 KB**（gzip 3.77 → 3.50 KB）。`.doc-num` 仍留在 `DocEditor.css`，
+  因为页眉页脚弹层也在用；`.doc-pg-lines` 是纸面分页线，仍随 Writer 首开。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | initial | DocEditor 首开 raw / gzip | DocEditor CSS | 样式表 chunk | 页面设置 chunk |
+|---|---:|---:|---:|---:|---:|---:|
+| v0.348 | 273,838 / 84,799 | 6 件 | 186,312 / 60,478 | 16.08 / 3.77 KB | — | — |
+| v0.349 | **273,838 / 84,794** | **6 件** | **169,488 / 56,484** | **14.65 / 3.50 KB** | **11,363 / 3,851 B** + 1,163 / 469 B CSS | **7,242 / 2,242 B** + 271 / 186 B CSS |
+
+- 桌面 `DocEditor` 首开 **-16,824 B / -3,994 B gzip**（约 -9.0% / -6.6%），
+  `DocEditor.css` 再省 **-1,440 B / -270 B gzip**；两块面板只在点开时取。
+- 桌面入口 raw 不动、gzip **-5 B**，initial 仍 6 件；全量
+  **25,617,177 → 25,618,960 B**（+1,783 / +2,526 gzip，68 → 72 件）。
+  多出的四件正是两枚面板 JS + 两枚面板 CSS，属于按需成本。
+- 鸿蒙入口 **251,483 / 80,561 B**（raw -10 / gzip +52，initial 仍 6 件），
+  全量 **25,603,017 → 25,604,879 B**（+1,862 / +2,589 gzip，145 → 149 件）；
+  `DocEditor` 首开 **332,056 / 109,110 B**，`DocStylePanel` **11.38 / 3.85 KB**，
+  `DocPagePanel` **7.23 / 2.23 KB**。
+
+**运行时**
+
+- 打开空白 Writer 后资源新增 57 条，但没有 `DocStylePanel.tsx` / `DocPagePanel.tsx`；
+  两枚 chunk 都不在首开闭包里。
+- 点「样式表」后资源才出现 `DocStylePanel.tsx`（dev transfer 72,430 B）与
+  `DocStylePanel.css`（2,432 B），`.doc-style-panel` 出现。
+- 点「页面设置」后资源才出现 `DocPagePanel.tsx`（42,697 B）与
+  `DocPagePanel.css`（930 B），`.doc-pg-panel` 出现；computed style 为
+  `display:flex` / `padding:8px 12px` / `border-bottom:1px`，说明拆出去的 CSS
+  确实在面板打开时生效。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：**5654 modules / 11.01s**；`pnpm build:harmony`：**5662 modules / 9.99s**。
+- `test-perf-budget`：**84/84**（新增 3 条：样式表面板按需、页面设置面板按需、
+  样式面板不静态引 `cell-style`，同时钉住两块 CSS 不再回到 `DocEditor.css`）。
+- `test-writer-*`：**17/17 通过 / 0 失败 / 0 跳过（430.2s）**。
+- `test-style-*`：**3/3（104.4s）**；页面设置/边框/分栏相关
+  `test-page-borders`（含 `test-odt-page-borders`）、`test-page-margin-ui`、
+  `test-page-num-ui`、`test-columns` 均通过。
+- 完整 PDF 套件 **35/35 通过 / 0 失败 / 0 跳过（884.8s）**。
+- `run-tests --only perf`：**3/3（69.0s）**；
+  `run-tests --only sheet`：**2/2（173.2s）**，其中
+  `test-sheet-roundtrip` **149.7s 通过**。
+
+**测试校准**
+
+- 10 份 `test-writer-*` 的 CSS 守卫原先只读 `src/index.css`，而 Writer 主体样式
+  早已拆到 `DocEditor.css`、预览/打印/shared shell 规则在 `Workspace.css`；本轮
+  统一改为两份 CSS 合读，避免继续在错误的文件里找旧选择器。
+- 4 份页面设置守卫从 `DocEditor.tsx` 校准到 `DocPagePanel.tsx`；模型字段
+  （`pageBorders` / `pageNum` / `gutter` 等）改读 `docx-light.ts`，因为
+  `docx.ts` 现在是转发层。`test-columns` 同时修正了 `colsLayout` 模型定义位置。
+- `test-writer-revision-count` 的 `useMemo` 导入断言放宽为「同一 import 列表里
+  同时有 `memo` 与 `useMemo`」，不再依赖 `lazy` 插在 `memo` 前面的字面顺序。
+
+**边界**
+
+- 第一次点「样式表」仍要取 11.36 KB JS + 1.16 KB CSS；第一次点「页面设置」
+  要取 7.24 KB + 0.27 KB。省下的是 Writer 首开解析量，不是这两块面板的首次交互成本。
+- 全量 gzip 增加约 2.5 KB，是两枚面板与两枚 CSS 的 chunk 边界成本；入口与
+  Writer 首开都下降，这是本轮接受的拆分方向。
+- `DocEditor.css` 仍保留 `.doc-num`（页眉页脚弹层共用）与 `.doc-pg-lines`
+  （纸面分页参考线），没有为了账面把共享规则一起搬走。
+
+## v0.348（PDF 属性页结构面板按需加载：PdfViewer 首开 126.23 → 111.79 KB）
+
+v0.347 入口 **273,838 B / 84,801 B gzip**，`PdfViewer` 首开 chunk
+**126.23 KB / 42.72 KB gzip**。这轮先给这枚 chunk 做 sourcemap 字符归因：
+`PdfViewer.tsx` 自身 **85,693 字符（73.4%）**，`pdf-struct.ts` **5,282（4.5%）**、
+`pdf-pages.ts` 3,041（2.6%），其余 PDF 小模块各几百字符。结构面板只在右侧
+「属性」页出现，却一直跟着 PDF 首开加载。
+
+**改法**
+
+- 新增 `src/components/PdfStructPanel.tsx`，把「当前页结构」整块 JSX、结构树归一化、
+  summary / Figure Alt / Table / List / Heading 统计、版面块标签、折叠状态全部搬进去。
+- `PdfViewer.tsx` 只保留 `lazy(() => import('./PdfStructPanel'))` 与
+  `<Suspense fallback={null}>`；父组件不再持有十余份结构树 memo，也不再静态 import
+  `pdf-struct` / `pdf-layout-kinds`。
+- `loadPdfStruct` 仍只调用一次 `p.getStructTree()`；为了决定是否走版面回退，
+  动态 `import('../lib/pdf-struct')` 取 `normalizePdfStructTree(raw)` 做一次判断，
+  然后 `setStructRaw(raw)`。面板自己再归一化同一份 raw 并渲染。
+- 结构面板的 `getStructTree` 调用仍只有父组件那一处；面板只吃原始返回值，
+  不自己发第二次 pdf.js 请求。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | initial | PdfViewer 首开 raw / gzip | 结构面板 chunk |
+|---|---:|---:|---:|---:|
+| v0.347 | 273,838 / 84,801 | 6 件 | 126.23 KB / 42.72 KB | — |
+| v0.348 | **273,838 / 84,799** | **6 件** | **111.79 KB / 38.13 KB** | **10,119 / 3,901 B** |
+
+- 桌面 `PdfViewer` 首开 **-14.39 KB / -4.59 KB gzip**（Node level9 实测
+  `PdfViewer-FMzvM80W.js` **111,790 / 37,808 B**）。
+- `PdfStructPanel-1a5F3mf8.js` **10,119 / 3,901 B**、
+  `pdf-struct-D9tdt4-u.js` **5,941 / 2,328 B**，均只在点「属性」后取；
+  HTML 不预载它们。
+- 桌面入口 raw 不动、gzip **-2 B**，initial 仍 6 件；全量
+  **25,615,515 → 25,617,177 B**（+1,662 / +1,657 gzip，66 → 68 件）。
+- 鸿蒙入口 **251,493 / 80,509 B**（raw 不动，gzip +1），initial 仍 6 件；
+  全量 **25,601,317 → 25,603,017 B**（+1,700 / +1,580 gzip，143 → 145 件）；
+  `PdfViewer` **143.55 / 50.02 → 129.19 / 45.34 KB**，
+  `PdfStructPanel` **10.11 / 3.90 KB**，`pdf-struct` **5.94 / 2.33 KB**。
+
+**运行时**
+
+- 第一次只打开 smoke PDF：侧栏默认关闭，资源里只有 `PdfViewer.tsx` / `PdfViewer.css`，
+  没有 `PdfStructPanel.tsx`。
+- 第二次先点工具条「☰」打开侧栏，再点「属性」：`.pdf-sidebar` 出现，
+  `.side-tab.on` 为「属性」，`.pdf-struct` 出现，文案为
+  「当前页结构 / 刷新 / 第 1 页没有结构树… / 按版面抽到 1 块… /
+  ArtOffice Harmony PDF smoke test」；此时资源才出现 `PdfStructPanel.tsx`
+  与 `pdf-struct.ts`。
+- smoke PDF 没有结构树，只覆盖了「无结构树 → 版面回退」分支；tagged PDF 的
+  结构树分支本轮未单独在运行时触发。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：**5650 modules / 10.15s**；
+  `pnpm build:harmony`：**5658 modules / 13.80s**。
+- `test-perf-budget`：**81/81**（新增「PDF 属性页结构面板按需加载」，
+  钉住 `PdfViewer` 只 lazy import 面板、不静态 import `pdf-struct` /
+  `pdf-layout-kinds`、动态取 normalizer、面板文件存在）。
+- `test-pdf-struct`：**207/207**；`test-pdf-doc-info`：**107/107**；
+  `test-pdf-layout-kinds`：**60/60**；`test-pdf-layout`：**72/72**；
+  `test-pdf-page-context`：**48/48**；`test-pdf-page-scan`：**33/33**。
+- 完整 PDF 套件 **35/35 通过 / 0 失败 / 0 跳过（1380.5s）**。首跑 31/35，四条失败
+  全是守卫仍在旧位置找字符串/CSS：`layout-kinds` / `layout` 盯 `PdfViewer.tsx`，
+  `page-context` / `page-scan` 盯错 CSS 文件；已把守卫校准到 `PdfStructPanel.tsx`、
+  `PdfViewer.css`、`Workspace.css`，复跑全绿。
+- `run-tests --only perf`：**3/3（137.8s）**；
+  `run-tests --only sheet`：**2/2（281.3s）**，其中
+  `test-sheet-roundtrip` **245.8s 通过**。
+
+**边界**
+
+- 省下的是 PDF **首开**的解析量；结构面板首次点开仍要取
+  `PdfStructPanel` + `pdf-struct` 两枚 chunk（约 16.1 KB raw / 6.2 KB gzip）。
+- 父组件为判断版面回退会动态取一次 normalizer，面板渲染时再归一化一次；
+  这是同一份 raw 上两次纯函数调用，换来首开不背整份结构树帮手。
+- 全量 gzip 因多两个 chunk 边界略增；入口与 PDF 首开都下降，这是本轮接受的拆分成本。
+
+## v0.347（表格 PDF 导出流水线按需加载：SheetEditor 首开 83,734 → 55,890 B）
+
+v0.346 入口 **273,854 B / 84,806 B gzip**，`SheetEditor` 首开 chunk
+**83,734 B / 30,587 B gzip**。上一轮把「页面设置」面板拆走后，表格首开里还剩一条
+只给「导出 PDF」用的纸面流水线：图表位图、分页 HTML、实测行高、压页高档、
+写居中留白、交给 PrintToPdf。正常编辑表格一次都不会走它。
+
+**改法**
+
+- 新增 `src/lib/sheet-export.ts`，把原先内联在 `SheetEditor.tsx` 的
+  `exportPdfTo` 整段搬过去，导出 `exportSheetPdf(path, payload, printCtx)`；
+  图表位图、`sheetsToPrintHtml`、`measurePrintLayout` / `measureSheetPrint`、
+  `planSheetFit`、`applyVerticalPads`、`exportPdfWithOverlay` 全在这条动作层里。
+- `SheetEditor.tsx` 只在用户按下「导出 PDF」时
+  `await import('../lib/sheet-export')`；首开只保留工作簿载荷、
+  `markRecent` 与状态栏文案。
+- `printHtml()` / `printPlan()` 两个 DEV 探针仍留在 `SheetEditor`，因此开发态
+  资源里还会出现 `sheet-print-setup.ts`；生产构建会把只被 `import.meta.env.DEV`
+  用到的静态引摇掉，`SheetEditor` chunk 里已没有这条流水线。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | initial | SheetEditor 首开 raw / gzip | 导出 chunk |
+|---|---:|---:|---:|---:|
+| v0.346 | 273,854 / 84,806 | 6 件 | 83,734 / 30,587 | — |
+| v0.347 | **273,838 / 84,801** | **6 件** | **55,890 / 20,170** | **16,500 / 7,010** |
+
+- `SheetEditor` 首开 **-27,844 B / -10,417 B gzip**（约 **-33.3% / -34.1%**）。
+- `sheet-export-ZCcvGxXK.js` **16,500 / 7,010 B gzip**，只在按「导出 PDF」后取；
+  它再按需取 `sheet-print-setup-Y2PTNkWW.js` **11,694 / 5,150 B gzip** 与
+  `pdfprint-BqygrOk1.js` **2,610 / 1,390 B gzip**。
+- 桌面入口 **-16 B / -5 B gzip**，initial 仍 6 件，HTML 不预载导出 chunk。
+- 全量 **25,615,163 → 25,615,515 B**（+352 / +1,812 gzip，64 → 66 件）：
+  首开省下的解析量搬到了按需动作 chunk，全量 gzip 因多一个 chunk 边界略增。
+- 鸿蒙入口 **251,509 → 251,493 B**（80,516 → **80,508 B gzip**，-16 / -8）；
+  全量 **25,601,131 → 25,601,317 B**（+186 / +1,445 gzip，141 → 143 件）；
+  `SheetEditor` **6,553,397 → 6,525,391 B**（**-28,006 B**，gzip
+  **1,782,689 → 1,772,046**，-10,643 B）。
+
+**运行时**
+
+- 打开 `tmp/theme-live.xlsx`，`.sheet-container` 与工具栏正常；
+  生产 chunk 图里 `SheetEditor` 已不含 `sheet-print` / `sheet-print-setup` /
+  `sheet-cf-print` / `sheet-print-measure` / `pdfprint`。
+- 通过 DEV 门面调用 `exportPdfTo('tmp/v0347-export.pdf')` 后返回成功；
+  资源里此时才出现 `sheet-export.ts` 与 `pdfprint.ts`，生成文件 **16,667 B**，
+  文件头 `%PDF-`，pdf-lib 读回 **1 页 / 841.92 × 594.96 pt**。
+- `printPlan()` / `printHtml()` 两条探针仍可用：`Sheet1`、1 张表、
+  HTML 273 字符且含 `<table>`；抽检后已恢复原最近记录并停止 dev/app。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：**5649 modules / 10.14s**；
+  `pnpm build:harmony`：**5657 modules / 13.66s**。
+- `test-perf-budget`：**80/80**（新增“表格 PDF 导出流水线按需加载”，
+  钉住 `SheetEditor` 只动态 import `sheet-export`、不内联量高/压档/导出函数）。
+- `run-tests --only perf`：**3/3（99.3s）**；
+  `run-tests --only sheet`：**2/2（276.5s）**，其中
+  `test-sheet-roundtrip` **242.6s 通过**。
+
+**边界**
+
+- 表格首开仍由 Univer 的 11 MB vendor 主导；这轮省的是 `SheetEditor` 自己的
+  首开 chunk 与解析量，不是把 Univer 变小。
+- 导出路径仍按原顺序做「建 HTML → 实测 → 压页高 → 再实测 → 写居中留白」，
+  只是从首开搬到动作时；`sheet-export` 首次加载会多一次 chunk 请求。
+- 运行时抽检用的是无图表的 `theme-live.xlsx`，图表位图分支未在本轮单独触发；
+  完整 32 份 PDF 套件本轮未重跑，PDF/Writer/演示实现未动。
+
+## v0.346（表格页面设置面板按需加载：SheetEditor 首开 101,350 → 83,734 B）
+
+v0.345 入口 **273,841 B / 84,813 B gzip**，initial 6 件。
+这轮先复核了入口归因：首页已经只剩 `Home` 4,979、`App` 3,248、`store` 1,993
+这些真正首屏要用的代码，继续拆首页只有几百字节。于是把目标转到表格编辑器首开：
+
+- `SheetEditor` 首开 chunk **101,350 B / 35,678 B gzip**，其中组件自身 37,946 字符；
+  页面设置面板的纸张/边距/缩放/打印区域/分页符/页眉页脚 JSX 与整套草稿逻辑
+  一直跟着首开加载，但正常编辑表格不会点开它。
+- `sheet-print-ui` 还有 **5,692 字符**的纯函数与面板文案。
+- 把面板整体搬进 `src/components/SheetPrintPanel.tsx`：草稿、页眉页脚编辑、分页符、
+  校验与「确定/取消」都在面板内；`SheetEditor` 只留一个 `printSetup` 快照，
+  点「页面设置」时才 `lazy(() => import('./SheetPrintPanel'))`。
+
+**改法**
+
+- 新增 `src/components/SheetPrintPanel.tsx`，接收表名、初始 `SheetPrintPayload`、
+  行列上限、选区快照与四个回调；面板自己从 `draftOf(initial)` 建草稿。
+- `SheetEditor.tsx` 不再静态 import `sheet-print-ui`，删掉 `areaText` / `titleRowsText` /
+  `hfVariant` / `hfFocus` 等十余份面板状态与 280 行面板 JSX；只保留
+  `printSetup` 与 `printRef` 侧通道。
+- 「确定」由面板校验后把完整草稿交回 `SheetEditor`，父组件写入 `printRef`、
+  标脏并显示「页面设置已设到…」；「取消」直接卸载，行为与拆前一致。
+- 面板的 `selection` 在打开时快照；面板是覆盖式弹层，打开后不会在背后重选区域。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | initial | SheetEditor 首开 raw / gzip | 面板 chunk |
+|---|---:|---:|---:|---:|
+| v0.345 | 273,841 / 84,813 | 6 件 | 101,350 / 35,678 | — |
+| v0.346 | **273,854 / 84,806** | **6 件** | **83,734 / 30,587** | **18,193 / 6,524** |
+
+- 入口只 **+13 B / -7 B gzip**（拆 lazy 声明的固定成本），initial 仍 6 件，
+  HTML 不预载 `SheetPrintPanel`。
+- `SheetEditor` 首开 **-17,616 B / -5,091 B gzip**（约 **-17.4% / -14.3%**）；
+  `SheetPrintPanel-Cn5jyGAk.js` **18,193 / 6,524 B gzip**，只在点「页面设置」后取。
+- 全量 **25,614,524 → 25,615,163 B**（+639 / +1,465 gzip，64 件）：
+  首开省下的代码没有消失，只是搬到了按需 chunk。
+- **鸿蒙入口 251,496 → 251,509 B**（80,512 → **80,516 B gzip**，+13 / +4）；
+  全量 +454 / +1,465，`SheetEditor` 6,553,397 B、`SheetPrintPanel` 18,192 B。
+
+**运行时**
+
+- 打开 `tmp/theme-live.xlsx` 后，资源里只有 `SheetEditor.tsx`，
+  没有 `SheetPrintPanel.tsx`；`.sheet-container` 与工具栏正常出现。
+- 点「页面设置」后 `SheetPrintPanel.tsx` 才出现，`.print-pop` 显示
+  纸张/缩放/边距/打印区域/分页符/页眉页脚六组控件。
+- 点「取消」面板关闭；再打开点「确定」面板关闭，状态栏显示
+  「页面设置已设到「Sheet1」，保存后随 xlsx 一起出去」。
+- 抽检后已恢复原 307 B 最近记录，并停止 dev/app。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：成功，**5648 modules / 16.94s**；
+  `pnpm build:harmony`：成功，**5656 modules / 10.60s**。
+- `test-perf-budget`：**79/79**（新增“表格页面设置面板按需加载”，
+  钉住 `SheetEditor` 不静态 import `sheet-print-ui`、面板文件存在且 lazy 可达）。
+- `run-tests --only perf`：**3/3（96.8s）**；
+  `run-tests --only sheet`：**2/2（159.9s）**。
+- `test-sheet-roundtrip` 首跑被外层 180s 超时先杀掉，直跑 **12/12 通过**；
+  已把这份测试登记为 300s，复跑 **141.6s 通过**，不再让量具误报。
+- `test-sheet-rules`：18.2s 通过。
+
+**边界**
+
+- 表格首开仍由 Univer 的 11 MB vendor 主导；这轮省的是 `SheetEditor` 自己的
+  首开 chunk 与解析量，不是把 Univer 变小。
+- 面板草稿仍是「打开时从侧通道取、确定才写回」；关闭/取消不落盘，
+  与拆前同一套心智。页眉页脚光标位置、分页符输入框等局部状态现在随面板卸载而清空，
+  这正是“取消就是什么都没发生”的期望。
+- 完整 32 份 PDF 套件本轮未重跑；改动只碰表格页面设置面板的加载边界，
+  PDF/Writer/演示实现未动。
+
+## v0.345（首页加密同步面板按需加载：275,197 → 273,841 B；鸿蒙 251,496 B）
+
+v0.344 入口 **275,197 B / 85,309 B gzip**，`index` **19,428 / 7,681**。
+这轮继续用带 sourcemap 的临时构建做入口归因：可归属 **16,230 字符**，
+`Home.tsx` **6,208（38.3%）**、`App.tsx` 3,248（20.0%）、`store.ts` 1,990（12.3%）。
+Home 里最近记录区的端到端加密同步（口令、导出/合并、错误归因）约 **2 KB**，
+但正常首页一次都不会用到，却一直压在入口里。
+
+**改法**
+
+- 新增 `src/components/HomeSync.tsx`，把 `pass` / `syncStatus` 两份 state、
+  `exportSync` / `importSync`、口令输入框、导出/合并按钮和状态行整体搬过去。
+- `Home.tsx` 只留 `const HomeSync = lazy(() => import('./HomeSync'))`；
+  同步那一行改为 `<Suspense fallback={<div className="recents-sync" />}><HomeSync /></Suspense>`，
+  占位与真实行同高，首屏不跳。
+- Home 删除 `open`、`mergeRecents`、`failText` 与两份同步函数；
+  “打开文件”仍用 `loadFs`，最近文件加载路径不变。
+- `HomeSync.tsx` 内部继续动态 import `../lib/sync` 与 `../lib/fail-msg`；
+  `open` 仍走 `@tauri-apps/plugin-dialog`，`loadFs` 仍走共享单例。
+  成功后刷新最近文件的回调原样传入，拆分没有复制最近记录状态。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | 入口 JS raw / gzip | initial | 全量 |
+|---|---:|---:|---:|---:|
+| v0.344 | 275,197 / 85,309 | 19,428 / 7,681 | 6 件 | 25,614,001 / 6,717,904 |
+| v0.345 | **273,841 / 84,813** | **18,072 / 7,185** | **6 件** | **25,614,524 / 6,718,393** |
+
+- 入口 **-1,356 B / -496 B gzip**（约 **-0.49% / -0.58%**），`index` 从
+  19,428 降到 **18,072 / 7,185**；initial 仍 6 件，HTML 不预载 `HomeSync`。
+- `HomeSync-CHvSrDDM.js` **1,879 / 987 B gzip**；`HomeUpdate-8MqCZy1n.js`
+  仍为 3,877 / 1,566，两者都只在首页挂载后取。
+- `react-vendor` 218,840 / 67,387、`vendor` 27,240 / 6,876、`index.css`
+  7,180 / 1,967、`rolldown-runtime` 1,291 / 710、`vite-helper` 1,218 / 688。
+- 全量 **+523 / +489**：入口省下的是首屏下载与解析，chunk 本身仍在磁盘上。
+- **鸿蒙入口 252,905 → 251,496 B**（80,977 → **80,512 B gzip**，
+  **-1,409 / -465**）；`index-DMfwaIC3.js` 为 231,630 / 73,013；
+  鸿蒙全量 25,600,677 / 6,718,639。
+- 试过把 `@tauri-apps/api/webviewWindow` 单独切成 `presenter-vendor`：
+  presenter-vendor 变成 20,917 B、initial 7 件，入口反而 **273,970 / 85,075**，
+  比 HomeSync 方案更差，已回退 `vite.config.ts`。
+
+**运行时**
+
+- 首页加载后资源里出现 `/src/components/HomeUpdate.tsx` 与
+  `/src/components/HomeSync.tsx`，`.recents-sync input.sync-pass` 存在；
+  版本号显示 **0.96.0**，没有把同步面板的 chunk 塞进首屏 HTML。
+- 不输口令直接点「导出加密副本」，状态行显示「请先输入同步口令」；
+  这一下没有加载 `sync.ts`，说明加密运行时仍要等真正导出才取。
+- 点「检查更新」后 `update.ts` 才出现；从首页点最近一条 smoke PDF
+  仍能进入工作区，`.pdf-toolbar` 正常出现，标签标题为
+  `artsoffice-smoke.pdf`。抽检后已恢复原 307 B 最近记录并停止 dev/app。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**（`pnpm build` 内已跑）。
+- `pnpm build`：成功，**5647 modules / 30.55s**；
+  `pnpm build:harmony`：成功，**5655 modules / 15.89s**。
+- `test-perf-budget`：**78/78**（新增“首页同步面板按需加载”，
+  并把“首页不静态引加密同步运行时”“首页错误归因按需加载”两条守卫
+  改到 `HomeSync.tsx` 上）。
+- `run-tests --only perf`：**3/3（111.2s）**；
+  `test-home-recents-filter`：**1/1（28.8s）**。
+
+**边界**
+
+- `HomeSync` 是 `React.lazy`，首屏之后仍会请求这 1,879 B；它省的是入口
+  与首屏解析，不是“用户不碰同步就永远不下载”。真正按动作才加载的仍是
+  `sync.ts` 的 WebCrypto 运行时。
+- 口令与同步状态现在在 `HomeSync` 内；Home 与 Workspace 互斥挂载时，
+  切走再回来会丢这两份 state，这与 v0.344 的 HomeUpdate 是同一形状。
+- 完整 32 份 PDF 套件本轮未重跑；改动只碰首页同步面板的加载边界，
+  PDF/Writer/Sheet 的编辑器实现未动。
+
+## v0.344（首页更新面板按需加载：278,089 → 275,197 B；鸿蒙 252,905 B）
+
+v0.343 入口 **278,089 B / 86,175 B gzip**，`index` **22,320 / 8,549**。
+这轮没有再猜模块，而是用带 sourcemap 的临时构建把入口的生成字节逐段归到源码：
+`Home.tsx` 占 **8,821 / 18,926 个可归属字符（46.6%）**，是入口里最大的一块。
+继续按行拆账后，更新状态与更新面板 JSX 合计约 **2,938 字符**——版本号、检查更新、
+下载/安装四态机全都在首屏里，但正常首页一次都不会按下它们。
+
+**改法**
+
+- 新增 `src/components/HomeUpdate.tsx`，把版本号、`update` / `dl` 两份 state、
+  `runUpdateCheck` / `runDownload` / `runInstall` 和三段更新 JSX 整体搬过去。
+- `Home.tsx` 只留：
+  `const HomeUpdate = lazy(() => import('./HomeUpdate'))`，以及一个同尺寸的
+  `Suspense` 占位（`版本 …`）。更新面板在首屏之后才发 chunk、才解析。
+- `Home.tsx` 不再静态 import `@tauri-apps/api/app`、`update-light`、`update` 类型；
+  `update.ts` 的动态 import 仍在 `HomeUpdate.tsx` 内，且仍只在第一次点「检查更新」时执行。
+- `fail-msg` 在两个组件里都保持动态 import；更新路径的错误归因仍走同一张规则表。
+- 更新安装闸 `installBlock(useApp.getState().tabs.filter(...).length)` 原样搬进
+  `HomeUpdate.tsx`，读的仍是工作区的脏标签账，不依赖首页是否挂着编辑器。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | 入口 JS raw / gzip | initial | 全量 |
+|---|---:|---:|---:|---:|
+| v0.343 | 278,089 / 86,175 | 22,320 / 8,549 | 6 件 | 25,613,016 / 6,717,205 |
+| v0.344 | **275,197 / 85,309** | **19,428 / 7,681** | **6 件** | **25,614,001 / 6,717,904** |
+
+- 入口 **-2,892 B / -866 B gzip**（约 **-1.04% / -1.00%**），`index` 从
+  22,320 降到 **19,428 / 7,681**；initial 仍 6 件，HTML 不预载 `HomeUpdate`。
+- `HomeUpdate-8MqCZy1n.js` **3,877 / 1,566 B gzip**；`update-xzuav2z5.js`
+  **3,807 B**，仍只在点「检查更新」后出现。
+- `react-vendor` 218,840 / 67,387、`vendor` 27,240 / 6,876、`index.css`
+  7,180 / 1,967、`rolldown-runtime` 1,291 / 710、`vite-helper` 1,218 / 688。
+- 全量 **+985 / +699**，仍是拆块的固定成本：入口省的是首屏下载与解析，
+  不是把代码从磁盘上删掉。
+- **鸿蒙入口 255,867 → 252,905 B**（82,834 → **80,977 B gzip**，
+  **-2,962 / -1,857**，约 -1.16% / -2.24%）；`index-Com4XZiM.js`
+  为 233,039 / 73,478。
+
+**运行时**
+
+- 首页加载后 `performance.getEntriesByType('resource')` 出现
+  `/src/components/HomeUpdate.tsx` 与 `update-light.ts`，但没有 `update.ts`；
+  首屏版本号显示 **0.96.0**，「检查更新」按钮可点。
+- 点「检查更新」后 `update.ts` 才出现；更新源没有清单时，面板显示
+  「更新源没有返回发布清单：latest.json 还没上传、仓库不能匿名访问…」，
+  没有把失败吞成“点了没反应”。
+- 从首页点最近一条 smoke PDF 仍能进入工作区，`.pdf-toolbar` 正常出现；
+  更新面板的拆分没有改打开文件的路径。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：成功，**5646 modules / 13.13s**；
+  `pnpm build:harmony`：成功，**5654 modules / 14.44s**。
+- `test-perf-budget`：**77/77**（新增“首页更新面板按需加载”与
+  “首页版本号不进首屏”，并把更新运行时/opener/安装闸三条守卫改到
+  `HomeUpdate.tsx` 上）。
+- `run-tests --only perf`：**3/3（165.8s）**；
+  `test-home-recents-filter`：**1/1（48.9s）**。
+
+**边界**
+
+- `HomeUpdate` 是 `React.lazy`，首屏之后仍会请求这 3,877 B；它省的是入口
+  与首屏解析，不是“用户不点就永远不下载”。真正按点击才加载的仍是
+  `update.ts`（updater 插件）。
+- 版本号与更新状态现在在 `HomeUpdate` 内；Home 与 Workspace 互斥挂载时，
+  切走再回来仍会丢 `update`/`dl` 两份 state，这和 v0.82 的行为一致。
+- 完整 32 份 PDF 套件本轮未重跑；改动只碰首页更新面板的加载边界，
+  PDF/Writer/Sheet 的编辑器实现未动。
+
+## v0.343（首页错误归因按需加载：281,205 → 278,089 B；鸿蒙 255,867 B）
+
+v0.342 入口 **281,205 B / 87,804 B gzip**，`index` **25,436 / 10,178**。
+这轮用一次带 sourcemap 的临时构建把入口的 17 个业务模块逐个数出来：
+`fail-msg.ts` **8,275 B 源码**几乎是 `Home.tsx` 之后最大的一块，且全入口只有
+`Home.tsx` 一个静态 importer。
+
+**根因**
+
+`Home.tsx` 顶层 `import { failText } from '../lib/fail-msg'`。
+`fail-msg.ts` 装着整套失败归因规则（zip/calamine/PDF/os error 5/32/2/3 等），
+首页只在五个 `catch` 里用它把错误翻成中文；正常打开首页一次都用不到，
+却要先把 3,412 B 的规则表下载并解析。
+
+**改法**
+
+- `Home.tsx` 删除 `fail-msg` 静态 import，改成模块级 promise：
+  `failModule ??= import('../lib/fail-msg')`，`failText()` 只在第一次错误时加载。
+- 五个使用点全部改成 `await failText(e)`，保持错误文案仍在同一个地方生成。
+- 加一层兜底：动态 import 失败时退回 `err.message` / `String(err)`，
+  并清空失败的 promise，避免错误处理自己再抛一次。
+- `fail-msg.ts` 本身没改；四个编辑器仍在各自动态 chunk 内静态使用
+  `failDialog` / `failStatus`，不影响入口。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | 入口 JS raw / gzip | initial | 全量 |
+|---|---:|---:|---:|---:|
+| v0.342 | 281,205 / 87,804 | 25,436 / 10,178 | 6 件 | 25,612,467 / 6,716,795 |
+| v0.343 | **278,089 / 86,175** | **22,320 / 8,549** | **6 件** | **25,613,016 / 6,717,205** |
+
+- 入口 **-3,116 B / -1,629 B gzip**（约 **-1.11% / -1.86%**）；
+  `index` 从 25,436 降到 **22,320 / 8,549**。
+- 按需 chunk `fail-msg-DHfW2hlN.js` **3,412 / 1,886 B gzip**；
+  全量因多一个 chunk 头变成 **+549 B / +410 B gzip**——入口省的是首屏解析，
+  全量略增是拆块的代价。
+- `vendor` 27,240 / 6,874、`react-vendor` 218,840 / 67,387、`index.css`
+  7,180 / 1,967、`rolldown-runtime` 1,291 / 710、`vite-helper` 1,218 / 688 均未变。
+- **鸿蒙入口 258,972 → 255,867 B**（84,531 → **82,834 B gzip**，
+  **-3,105 / -1,697**，约 -1.20% / -2.01%），initial 仍 6 件；
+  `index-0N59p4DY.js` 为 236,001 / 75,317。
+
+**运行时**
+
+- 首页加载后 `performance.getEntriesByType('resource')` 里没有 `fail-msg`。
+- 调用同一个 `failText(new Error('拒绝访问。 (os error 5)'))` 时，
+  `fail-msg` chunk 才出现，返回
+  “这个位置不让写：可能是没有权限（比如往系统目录里存）、文件被设成了只读，
+  或者那个路径其实是个文件夹。”
+- 这条路径只影响错误文案，不改变正常打开文件、首页卡片和编辑器初始化。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：成功，**5645 modules / 14.54s**；
+  `pnpm build:harmony`：成功，**5653 modules / 15.15s**。
+- `test-perf-budget`：**75/75**（新增“首页错误归因按需加载”：
+  `Home.tsx` 不得静态 import `fail-msg`，必须保留动态 import 与 `failText`）。
+- `run-tests --only perf`：**3/3（106.6s）**；
+  `test-home-recents-filter`：**1/1（34.1s）**。
+
+**边界**
+
+- `fail-msg` 没有变小，只是从首页移到第一次错误；正常路径不为它付下载/解析。
+- 错误路径变成异步：五个 catch 都已 `await`；动态 chunk 加载失败时有原话兜底，
+  不会出现“错误处理自己抛错”。
+- 完整 32 份 PDF 套件本轮未重跑；改动只碰首页错误归因，编辑器路径未动。
+
+## v0.342（首页不再带 ppt.ts：291,629 → 281,205 B；鸿蒙 258,972 B）
+
+v0.341 入口 **291,629 B / 91,567 B gzip**，`index` 仍有 **35,860 B / 13,941 B gzip**。
+这轮从 `index` 里抓出 10,424 B 的隐形负担：**首页模板目录把整份 `ppt.ts` 拖进入了入口**。
+
+**根因：`templates-meta.ts` 为了六个主题名 import 了 `ppt.ts`**
+
+`Home.tsx` 静态引 `templates-meta.ts`，而 `templates-meta.ts` 写的是：
+
+`import { THEMES } from './ppt'`
+
+`ppt.ts` 是完整的演示数据模型（Deck / Slide / Shape / Chart / 母版 / 动画枚举等），
+`THEMES` 只是其中六条配色。Rolldown 没法只留六条配色，结果整套模型被复制进入口。
+`templates.ts` 里的 `pptTemplate()` 也 import `THEMES/newId`，于是 Writer/Sheet 共用的
+模板 chunk 也带上了同一份模型。
+
+**改法**
+
+- 新增 `src/lib/ppt-themes.ts`：只放 `DeckTheme` 与六条 `THEMES`（id/name/bg/fg/accent）。
+- `ppt.ts` 改为从 `ppt-themes.ts` import，并 `export { THEMES }` / `export type { DeckTheme }`
+  保持原有调用方不变；模型本体（Deck/Slide/母版/动画）继续留在 `ppt.ts`。
+- `templates-meta.ts` 改从 `./ppt-themes` 取 `THEMES`，首页不再碰 `ppt.ts`。
+- 新增 `src/lib/ppt-templates.ts`，把 `pptTemplate()` 从 `templates.ts` 移出；
+  `PptEditor.tsx` 改从 `../lib/ppt-templates` 取。`templates.ts` 不再 import `./ppt`，
+  Writer/Sheet 的模板 chunk 也不再带演示模型。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | 入口 JS raw / gzip | initial | 全量 |
+|---|---:|---:|---:|---:|
+| v0.341 | 291,629 / 91,567 | 35,860 / 13,941 | 6 件 | 25,612,788 / 6,717,138 |
+| v0.342 | **281,205 / 87,804** | **25,436 / 10,178** | **6 件** | **25,612,467 / 6,716,795** |
+
+- 入口 **-10,424 B / -3,763 B gzip**（约 **-3.57% / -4.11%**）；
+  `index` 从 35,860 降到 **25,436 / 10,178**，initial 仍是 6 件。
+- 全量 **-321 B / -343 B gzip**：入口省下的模型与 chunk 头变化相抵，净省。
+- `vendor` 27,240 / 6,874、`react-vendor` 218,840 / 67,387、`index.css`
+  7,180 / 1,967、`rolldown-runtime` 1,291 / 710、`vite-helper` 1,218 / 688 均未变。
+- 入口 `index` 里 `淡入`、`从上方`、`劈开`、`演示模板`、`标题页` 这些 `ppt.ts`
+  字符串已全部消失；只剩 `简洁白` 这类主题名（`ppt-themes.ts` 的六条元数据）。
+- **鸿蒙入口 269,415 → 258,972 B**（88,271 → **84,531 B gzip**，
+  **-10,443 / -3,740**，约 -3.88% / -4.24%），initial 仍 6 件；
+  `index-BL9b6ys1.js` 为 239,106 / 77,014。
+
+**运行时**
+
+- **Impress 模板**：`openTab({ kind: 'ppt', template: 'ppt-dark' })` 后
+  `.ppt-stage` 存在且 `display:flex`，正文首段为
+  `深夜蓝演示模板副标题 / 汇报人 / 日期`，说明 `pptTemplate()` 迁到
+  `ppt-templates.ts` 后仍按模板生成三页。
+- **Writer 模板**：`doc-official` 后 `.doc-page` 存在，正文首段为
+  `关于×××的通知`，页脚页码占位正常。
+- **Sheet 模板**：`sheet-ledger` 后 `.sheet-container` 存在且 `display:block`。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：成功，**5645 modules / 19.03s**；
+  `pnpm build:harmony`：成功，**5653 modules / 16.14s**。
+- `test-perf-budget`：**74/74**（新增“演示模板与主题元数据独立”；原
+  “模板正文随编辑器按需加载”改成同时检查 `templates.ts` 不再 import `./ppt`）。
+- `run-tests --only perf`：**3/3（160.4s）**；
+  `test-home-recents-filter`：**1/1（36.4s）**。
+- v0.341 的 PDF 相关测试未改动相关源码，本轮不重复跑。
+
+**押错 / 边界**
+
+- 先试过只在 `vite.config.ts` 给 `ppt.ts` 单独分组（`ppt-model`）：模型确实
+  被拆成 **10,715 B / 4,225 B gzip** 的 chunk，但 `templates-meta.ts` 仍静态
+  import `ppt.ts`，入口 HTML 继续预载它，入口反而 **+182 B / +284 B gzip**，
+  已回退。**真正的修法是改 import 边，不是改 chunk 名**。
+- `ppt.ts` 没有消失，只是从首页移到首次打开 Impress 时；这是把成本放到真正
+  需要演示模型的时刻，不是删除功能。
+- `ppt-themes.ts` 仍随入口加载（六条 id/name/颜色），但只有几百字节；
+  它现在是首页模板卡片与 PptEditor 的共同事实源。
+
+## v0.341（入口去掉 fs 读写包：291,629 B / 91,567 B gzip，initial 6 件；鸿蒙 269,415 B）
+
+v0.340 入口 **293,014 B / 92,188 B gzip**，但 initial 资产仍是 **7 件**，
+其中 `fs-BPrWZWiH.js` **1,880 B / 782 B gzip** 从首页就跟着下载。`fs` 本身不大，
+问题是它把 Tauri 的 `plugin-dialog` / `plugin-fs` 与 xlsx/ods/csv 读写都挂在入口
+闭包里；首页只要出现「打开文件」「同步导入导出」的入口，就会先解析这套文件 API。
+
+**根因不是 Home 的对话框**
+
+v0.339 曾试过只把 `fs` 拆成 `fs-light.ts`，入口反而从 293,274 涨到 295,005，
+实验已回退。这轮把静态链逐段打出来，真正拉回入口的是：
+
+`src/store.ts` 静态 `import { prefetchWorkbook } from './lib/open-prefetch'`
+→ `open-prefetch.ts` 顶层 `import { readXlsx } from './fs'`
+→ `fs.ts` 静态 `import { open } from '@tauri-apps/plugin-dialog'` 与
+`@tauri-apps/plugin-fs`。
+
+所以只改 `Home.tsx` / `App.tsx` 的对话框调用不够；必须把
+`store → open-prefetch → readXlsx → fs` 这条链断开，同时把 `open.ts` 与四个编辑器
+共用的路径工具从 `fs.ts` 里分出去。
+
+**改法**
+
+- 新增 `src/lib/path.ts`：只放 `SHEET_EXTS` / `DOC_EXTS` / `PPT_EXTS` / `PDF_EXTS`、
+  `kindOfPath`、`baseName`，不依赖 Tauri 文件 API。`open.ts` 与
+  `DocEditor` / `PdfViewer` / `PptEditor` / `SheetEditor` 改从 `../lib/path` 取；
+  `fs.ts` 不再导出这两个路径函数。
+- `open-prefetch.ts` 把 `readXlsx` 改成 `import type { WorkbookPayload }`（类型擦除），
+  `prefetchWorkbook()` 内部按需 `loadFs().then((m) => m.readXlsx(path))`。
+  这样 `store.ts` 仍然能静态引预取层，但预取层不再静态引 `fs`。
+- 新增 `src/lib/fs-load.ts`：共享一个 `loadFs(): Promise<typeof import('./fs')>`
+  单例 promise。`Home.tsx` 的 `exportSync` / `importSync` / `openFile`、`App.tsx`
+  的 Ctrl+O、`open-prefetch.ts` 的表格预取都走这一个入口；四处不再各写一份
+  `await import('../lib/fs')`，也避免同一模块被重复包装。
+- `Home.tsx` 移除对 `../lib/fs` 的静态 import；`App.tsx` 同样只留 `loadFs`。
+  四个编辑器仍静态从 `../lib/fs` 取自己的读写函数，但编辑器本身是动态 chunk，
+  这份静态依赖只落在各自 chunk 内，不再回到 initial。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | 入口 JS raw / gzip | initial | 全量 |
+|---|---:|---:|---:|---:|
+| v0.340 | 293,014 / 92,188 | 35,365 / 13,785 | 7 件 | 61 件 / 25,612,289 / 6,716,919 |
+| v0.341b（fs 拆分后） | 292,056 / 91,575 | 36,287 / 13,949 | 6 件 | 61 件 / 25,613,215 / 6,717,148 |
+| v0.341c（共享 `loadFs`） | **291,629 / 91,567** | **35,860 / 13,941** | **6 件** | **61 件 / 25,612,788 / 6,717,138** |
+
+- 相对 v0.340：入口 **-1,385 B / -621 B gzip**（约 **-0.47% / -0.67%**）；
+  initial 从 **7 件降为 6 件**，`fs` chunk 不再在首屏资产表里。
+- 拆开看：`fs-BPrWZWiH.js` 的 **1,880 B / 782 B gzip** 从 initial 移除；
+  `index` 从 35,365 长到 36,287（v0.341b，动态 import 包装与路径模块），
+  再加共享 `loadFs` 后回落到 **35,860 / 13,941**，比 v0.341b 再省
+  **427 B / 8 B gzip**。
+- `vendor` 27,240 / 6,874；`react-vendor` 218,840 / 67,387；
+  `index.css` 7,180 / 1,967；`rolldown-runtime` 1,291 / 710；
+  `vite-helper` 1,218 / 688。initial 六件即这六项。
+- 全量 **61 件 / 25,612,788 / 6,717,138**，相对 v0.340 为
+  **+499 B / +219 B gzip**：`fs` 从 initial 变成按需 chunk（动态版
+  `fs-B2xWjFm7.js` **1,758 / 742 B gzip**），入口省下的字节比 chunk 头变化多。
+- **鸿蒙入口 272,097 → 269,415 B**（89,786 → **88,271 B gzip**，
+  **-2,682 / -1,515**，约 -0.99% / -1.69%），initial **9 → 6 件**；
+  `index-PhqJt_k3.js` 为 249,549 / 80,754，`bridge` 1,919 / 1,025，
+  `jsx-runtime` 8,243 / 3,116，`preload-helper` 1,233 / 686。
+
+**运行时**
+
+在真实 Tauri WebView2（dev 1420 + debug 9223）逐项 `openPath`：
+
+- **xlsx** `E:/OpenOffices/tmp/theme-live.xlsx`：打开前资源里只有 `fs-load.ts`，
+  没有 `fs.ts`；`openPath` 返回 `true`；7 秒后 `.sheet-container` 存在且
+  `display:block`，此时资源里才出现 `fs.ts`；`window.__oofPrewarm` 仍为
+  `["shell"]`。
+- **docx** `E:/OpenOffices/tmp/formula-smoke.docx`：同样打开前无 `fs.ts`，
+  打开后 `.doc-page` 存在且 `display:block`，`fs.ts` 才出现。
+- **pptx** `artsoffice-smoke.pptx`：打开后 `.ppt-stage` 存在且 `display:flex`，
+  `fs.ts` 才出现。
+- **PDF** `artsoffice-smoke.pdf`：`.pdf-canvas` 存在，`.pdf-toolbar` 计算为
+  `flex`；资源里没有 `pdf-lib` / `fontkit`，v0.340 的首开瘦身仍然成立。
+
+这说明 `openFile` / Ctrl+O / 同步导入导出 / 表格 `prefetchWorkbook` 四条路径
+共用 `loadFs` 后行为不变；`fs-load` 只是入口的一枚轻 promise，真正带
+`plugin-dialog` / `plugin-fs` 的 `fs` chunk 要等用户实际读写文件才下载。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：成功，**5643 modules / 17.11s**；
+  `pnpm build:harmony`：成功，**5651 modules / 15.14s**。
+- `test-perf-budget`：**73/73**（新增 3 条：首页入口不得静态引 fs 读写包、
+  表格预取必须走 `loadFs`/动态 `readXlsx`、路径工具必须与 `fs` 分离）。
+- `run-tests --only perf`：**3/3（124.1s）**；
+  `test-home-recents-filter`：**1/1（32.1s）**；
+  `test-pdf-text-edit`：**1/1（36.4s）**。
+- PDF 打开另做上面的运行时抽检；完整 32 份 PDF 套件本轮未重跑。
+
+**边界**
+
+- `fs` 变成按需 chunk 不等于文件读写变慢；它只在第一次打开文件、同步导入/
+  导出或表格预取时下载，之后由模块缓存复用。首开表格仍会等这次下载，
+  但首页不再为它付解析成本。
+- 四个编辑器自己的 `from '../lib/fs'` 保留；它们本来就在动态编辑器 chunk 内，
+  不会因为这次拆分回到 initial。下一步若继续压首开编辑器，应先量各自
+  chunk 内的 `fs` 依赖，而不是再动入口。
+- 鸿蒙只验证构建与入口资产；桌面做了 xlsx / docx / pptx / PDF 四条真实打开抽检。
+- 本轮还试过把 `plugin-dialog` 从 `Home.tsx` / `App.tsx` 全部动态化：
+  `vendor` 27,240 → 27,310、`index` 35,860 → 36,086，入口
+  **291,629 → 291,925 B**（+296 / +30 gzip），净亏，已回退；
+  `plugin-dialog` 仍由入口静态持有，不再重复这一刀。
+
+## v0.340（PDF 首开不再带 pdf-lib/fontkit；鸿蒙入口 714,554 → 272,097 B）
+
+v0.339f 入口 **293,066 B / 92,204 B gzip**，首页已经只预取外壳；这轮转向
+**首次打开编辑器**的静态依赖。审计 `PdfViewer` 的 import 链时发现：
+`pdf-text-edit.ts` 顶层静态 `import fontkit from '@pdf-lib/fontkit'`，
+而 `PdfViewer` 又静态引 `pdf-text-edit`。结果只是打开一份 PDF 看首页，
+`pdf-lib-vendor`（**1,140,488 B / 507,758 B gzip**）就跟着首开一起解析，
+尽管 fontkit 只有「改中文字」那一小段才用得到。
+
+**改法**
+
+- `pdf-text-edit.ts` 移除 `fontkit` 静态导入，改成 `loadFontkit()` 动态
+  `import('@pdf-lib/fontkit')`；`collectionSafeFontkit` 改为接收 fontkit 的
+  工厂函数。只有 `needsCjk(text)` 且确实要嵌中文字体时才调用
+  `pdoc.registerFontkit(...)`。纯英文改字仍走内置 Helvetica，不加载 fontkit。
+- `pdf-lib` 本身维持原有的 `await import('pdf-lib')`，不新增静态入口；
+  `pdf-lib-vendor` 从此只在真正改字/页面操作/导出时才下载。
+- 鸿蒙 `platform/harmony/core.ts` 同样处理：`exportPdfFromOverlay` 从静态
+  import 改成 `if (cmd === 'export_pdf')` 分支里的动态 import。鸿蒙启动时
+  不再为「可能导出 PDF」先付 pdf-lib/pako/export-pdf 的代价。
+
+**体积**
+
+| 版本 | 桌面入口 raw / gzip | 入口 JS raw / gzip | 全量 |
+|---|---:|---:|---:|
+| v0.339f | 293,066 / 92,204 | 35,417 / 13,801 | 61 件 / 25,612,079 / 6,717,780 |
+| v0.340 | **293,014 / 92,188** | **35,365 / 13,785** | **61 件 / 25,612,289 / 6,716,919** |
+
+- 桌面入口 **-52 B / -16 B gzip**；全量 **+210 B / -861 B gzip**
+  （拆出 fontkit 动态边界带来的块头变化，入口本身几乎不动）。
+- 真正的大头不在入口，而在**首次打开 PDF 的闭包**：首开不再取
+  `pdf-lib-vendor` **1,140,488 B / 507,758 B gzip**。把
+  `PdfViewer` 126,050 B + `pdfjs-vendor` 328,882 B + `pdf-lib-vendor`
+  1,140,488 B 三项相加，首开 PDF 的 JS 从 **1,595,420 B** 降到
+  **454,932 B**（约 **-71.5%**）。
+- 鸿蒙入口 **714,554 → 272,097 B**（273,290 → **89,786 B gzip**，
+  **-442,457 B / -183,504 B gzip**，约 -61.9% / -67.1%），文件数
+  **8 → 9**；`export-pdf`（14,674 B）、`pako`（45,137 B）与
+  pdf-lib/fontkit 的 chunk 都退到 `export_pdf` 命令之后。
+
+**运行时**
+
+- 打开 `artsoffice-smoke.pdf`：45 个额外请求、41,273 B（dev 传输量），
+  资源列表里**没有** `pdf-lib`、`fontkit`、`pako`；`.pdf-canvas` 存在，
+  `.pdf-toolbar` 计算为 `flex`，PDF 首屏正常。
+- 纯英文改字：`applyTextEdits` 返回 `{applied:1, fontEmbedded:false}`，
+  `fontkit` 资源仍未出现。
+- 改中文：返回 `{applied:1, fontEmbedded:true}`，此时才出现
+  `@pdf-lib/fontkit` 与 `pako`，生成的 PDF 可正常保存（2,188 B 的测试件）。
+- 鸿蒙侧只做了构建与产物检查：`dist-harmony/index.html` 的 initial
+  没有 pdf-lib/fontkit/pako；`core-*.js` 的 `export_pdf` 分支保留
+  `import('./export-pdf-*.js')`，动态依赖表含 pako 与 pdf-lib chunk。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：成功，**5641 modules / 26.91s**；`pnpm build:harmony`：
+  成功，**5649 modules / 15.49s**。
+- `test-perf-budget`：**70/70**；`run-tests --only perf`：
+  **3/3（102.2s）**；`test-home-recents-filter`：**1/1（56.1s）**；
+  `test-pdf-text-edit`：**1/1（55.9s）**。
+- 新增守卫：`pdf-text-edit.ts` 不得静态 import fontkit、不得静态 import
+  pdf-lib 运行时；必须保留 `await import('@pdf-lib/fontkit')`；
+  鸿蒙 `core.ts` 不得静态 import `exportPdfFromOverlay`，必须保留
+  `await import('./export-pdf')`。
+
+**边界**
+
+- 首次 PDF 仍要付 `PdfViewer` 126,050 B 与 `pdfjs-vendor` 328,882 B；
+  这两块是渲染本体，没有继续拆。PDF 的标注/页面/导出能力要等真正调用
+  时才付 `pdf-lib-vendor`，纯看首页不再付。
+- 纯英文改字不需要 fontkit；只有含非 ASCII 的新文字才读系统字体并
+  subset，这是原有行为，本轮只把 fontkit 的加载时机后移。
+- 鸿蒙没有可用的真机/运行器，本轮只验证构建、入口资产与动态 import
+  结构；桌面 PDF 做了真实打开、英文改字与中文改字抽检。
+
+## v0.339（共享编辑器 CSS 全部移出入口：入口 299,168 → 293,066 B；首页空闲不再预取最近编辑器）
+
+v0.338 后入口 **299,168 B / 93,540 B gzip**，其中 `index.css` 仍有
+**13,074 B / 3,228 B gzip**。继续审计 `index.css`：首页样式只到约第 513 行，
+后面几乎全是「只有打开编辑器才会用到」的共享样式。v0.339 把剩下的共享块
+全部移入 `Workspace.css`，并把首页空闲预热缩到只剩外壳。
+
+**改法**
+
+- 从 `index.css` 抽出三块并入 `Workspace.css`：
+  1. `.doc-fr-panel` 到暗色主题之前（**4,391 字符**）：`.doc-ctx-menu`、
+     `.doc-ctx-item`、PDF 缩略图菜单、Writer 打印预览、`.sheet-container`、
+     `.tool-select` / `.tool-num` / `.tool-sep` / `.tool-btn-*` / `.tb-color` /
+     `.tb-swatch` 等。
+  2. `.tab-ctxmenu` 到 `.editor-loading` 之前（**600 字符**）：标签右键菜单。
+  3. `.doc-formula` 到 `.sr-only` 之前（**3,060 字符**）：公式、`.pivot-*`、
+     `.pdf-ocr-*`、`.doc-compare-preview`。
+- 把入口全局 `@media print` 打印态（**971 字符**）也移入 `Workspace.css`，
+  并删掉两条遗留孤立注释。`Workspace` 总在编辑器之前加载，所以 Writer /
+  Sheet / Impress / PDF 的共享右键菜单、查找、打印态仍拿得到。
+- `index.css` 源码 **20,652 → 10,174 B**，`Workspace.css` **15,952 → 26,497 B**。
+  入口只剩顶栏、首页、全局主题 / 加载占位、`.theme-btn`、`.tb-btn:disabled`、
+  `.sr-only`。
+- 清理 v0.339 的 `fs` 动态加载实验：`Home.tsx`、`App.tsx`、`open.ts` 与四个
+  编辑器恢复静态 import，删除无引用的 `src/lib/fs-light.ts`。实验读数见下，
+  入口没有收益，不保留。
+- **首页空闲预热再收一刀**：`planned()` 只返回 Workspace 外壳，不再按最近
+  一条记录自动预取编辑器。最近记录本身已有 `pointerenter` / `pointerdown` /
+  `focus` 的意图预热；自动预取只抢先，却会在最近一条是 PDF 时把整套 PDF
+  解析器拉进首页空闲。实测强制 `prefetchEditor('pdf')` 会多 **43 个请求**，
+  并把 `PdfViewer`（125,947 B）、`pdfjs-vendor`（328,882 B）、
+  `pdf-lib-vendor`（1,140,329 B）、`tesseract`、`pako` 一串拉起来。
+
+**体积**
+
+| 版本 | 入口 raw / gzip | 入口 CSS raw / gzip | 入口 JS raw / gzip | 全量 |
+|---|---:|---:|---:|---:|
+| v0.338 | 299,168 / 93,540 | 13,074 / 3,228 | 35,625 / 13,876 | 61 件 / 25,612,287 / 6,717,952 |
+| v0.339b（共享 CSS 移完） | 293,274 / 92,283 | 7,180 / 1,967 | 35,625 / 13,880 | 61 件 / 25,612,287 / 6,717,882 |
+| v0.339f（再去最近预取） | **293,066 / 92,204** | **7,180 / 1,967** | **35,417 / 13,801** | **61 件 / 25,612,079 / 6,717,780** |
+
+- 入口 **299,168 → 293,066 B**（93,540 → **92,204 B gzip**，
+  **-6,102 B / -1,336 B gzip**，约 -2.04% / -1.43%）。
+- 入口 CSS **13,074 → 7,180 B**（3,228 → **1,967 B gzip**，
+  -5,894 / -1,261 B gzip）。
+- 入口 JS **35,625 → 35,417 B**（13,876 → **13,801 B gzip**，
+  -208 / -75 B gzip；去掉最近预取后 index JS 略缩）。
+- 按需 CSS：`Workspace.css` 输出 **16,367 / 3,872 B gzip**
+  （首次进工作区多付约 1.2KB gzip，换入口少 1.26KB gzip）；
+  `DocEditor.css` **16,080 / 3,770 B gzip**；`StaticSlide.css`
+  **11,242 / 2,730 B gzip**；`PdfViewer.css` **18,967 / 4,035 B gzip**。
+- 全量 **61 件 / 25,612,079 B / 6,717,780 B gzip**，相对 v0.338
+  **-208 B / -172 B gzip**；入口净省 1,336 B gzip。
+
+**已试过但没有收益的 JS 拆法**
+
+- 新增 `fs-light.ts` 只放扩展名 / `kindOfPath` / `baseName`，把 Home、App、
+  `open.ts` 与四个编辑器的 `fs` 调用改成点击时动态 import。结果：
+  v0.339c 入口 **294,962 / 92,627**，v0.339d **295,005 / 92,642**，
+  反而比 v0.339b 重约 1.7KB / 340B gzip；`fs` 仍以 **1,928 / 834 B gzip**
+  留在 initial，`vendor` 从 27,240 长到 27,527，index JS 从 35,625 长到 37,021。
+- 根因：入口仍静态引到 `fs` 的 `readXlsx`（`open-prefetch` 被 PdfViewer /
+  SheetEditor 共享，最终把 `fs` 拉回入口）。只拆 `fs-light` 不改变初始闭包，
+  已回退并删除该模块。不要重复这条「只把 fs-light 拆出去」的路。
+
+**运行时**
+
+- 干净首页：`__oofPrewarm` 只有 `["shell"]`；资源里只有 `index.css` 与
+  空闲预热取到的 `Workspace.css`，**不再出现** `PdfViewer`、`pdfjs`、
+  `tesseract`、`pdf-lib`、`pako`。首页 `home:true`、`workspace:false`，
+  `.home` 为 `display:block`。
+- Writer：`.doc-toolbar` / `.doc-status-bar` 均 `flex`，`.doc-page` padding
+  `75.5906px 83.1496px`，`.doc-zoom .tb-select` 宽 `72px`，
+  `.doc-bm-add .tb-input` 的 `flex-grow:1`；`DocEditor.css` 已加载。
+- Impress：`.ppt-body` / `.ppt-stage` / `.ppt-thumb` / `.ppt-thumb-filter`
+  均 `flex`，缩略图比例 `16 / 9`，`.ppt-notes` 为 `block`。
+- PDF：打开夹具后 `.pdf-canvas` 存在，`.pdf-toolbar` 为 `flex`，
+  `PdfViewer.css` 已加载。
+- Sheet：`.sheet-container` 存在且 `display:block`，Univer preset 与
+  worker 正常加载，`Workspace.css` 已加载。
+- 共享选择器抽检（在已打开编辑器的页面上注入临时节点）：`.doc-ctx-menu`
+  为 `fixed` / 白底 / 1px 边框；`.tab-ctxmenu` 为 `fixed` / `flex`；
+  `.pdf-ocr-panel`、`.pivot-pop` 为 `absolute` / `flex`；
+  `.doc-compare-preview` 背景 `rgb(243,245,248)`；`.doc-fr-panel` 背景
+  `rgba(255,180,0,0.06)`。说明搬进 `Workspace.css` 的规则确实生效。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：**0**。
+- `pnpm build`：成功，**5641 modules / 14.00s**；`pnpm build:harmony`：
+  成功，**5649 modules / 12.96s**。
+- `test-perf-budget`：**67/67**；`run-tests --only perf`：
+  **3/3（85.3s）**；`test-home-recents-filter`：**1/1（27.7s）**。
+- 新增 / 更新守卫：`.doc-fr-panel` / `.doc-ctx-menu` 必须在 `Workspace.css`
+  且不在入口；`.sheet-container` / `.pdf-ocr-panel` / `.doc-compare-preview`
+  必须在 `Workspace.css`；全局 `@media print` 必须在 `Workspace.css`；
+  入口不得再含 `.tab-ctxmenu` / `.pivot-*` / `.tool-select`；
+  `planned()` 必须只返回 shell，且不得读取 `recents`。
+- 鸿蒙入口 **8 件 / 714,554 B / 273,290 B gzip**，入口 CSS 仍是
+  `index-CiJCTNez.css`（7,180 / 1,980 B gzip），没有预载 `Workspace.css`。
+
+**边界**
+
+- 首次进工作区要多付 `Workspace.css` **16,367 / 3,872 B gzip**；这是把入口
+  CSS 从 13KB 压到 7KB 的代价。首页不再为空壳之外的东西付费，首开编辑器
+  仍要付各自组件的 CSS / JS，只是不再提前付。
+- 只搬 CSS 与调整预热计划，不改编辑器 DOM、状态或文档格式；`Workspace`
+  始终先于编辑器加载，PDF / 表格 / Impress 的右键菜单和查找仍用同一套类名。
+- 完整 32 份 PDF 套件自 v0.328 后未重跑；本轮 PDF 只做了打开夹具的运行时
+  抽检，逻辑与 PDF 样式未改。
+
+## v0.338（Impress 与工作区外壳 CSS 移出入口：入口 321,038 → 299,168 B）
+
+v0.337 后入口 **321,038 B / 97,647 B gzip**，其中 `index.css` 仍有
+**35,019 B / 7,367 B gzip**。继续拆剩下的「只在打开编辑器后才会用到」的样式：
+Impress 的舞台、缩略图、放映态，以及工作区外壳的标签栏 / 编辑器容器，
+首页都不需要先解析。
+
+**改法**
+
+- 从 `index.css` 抽出 Impress 主体（`.ppt-loading` 到 `.ppt-notes` 一带，
+  约 **17.6KB 源码**），新增 `src/components/PptEditor.css`；
+  `PptEditor.tsx` 与 `Presenter.tsx` 都 import 它，保证缩略图、放映器和
+  第二窗口的 `StaticSlide` 共用同一份样式。`ppt-thumb-ctx` 与暗色态
+  `.ppt-edit-img` / `.ppt-img-add` 也一并移入。
+- 从 `index.css` 抽出工作区外壳（`.workspace`、`.tab*`、`.editor-*`、
+  Writer 工具条的共享部分，约 **14.8KB 源码**），新增
+  `src/components/Workspace.css`，由 `Workspace.tsx` import。
+  这样首页首屏只解析 `index.css`；外壳 CSS 随 `Workspace` chunk 走。
+- `doc-outline-tab.on`、`.doc-bm-add`、`.doc-painter-btn`、`.doc-zoom`
+  等 Writer 专属规则从入口移入 `DocEditor.css`（约 367 B 源码）；
+  `.doc-ctx-menu`、`.doc-fr-panel`、`.fr-*` 仍留在入口，
+  因为 PDF / 表格 / Impress 的右键菜单和查找仍共用它们。
+- `index.css` 源码 **56,520 → 20,652 B**，只剩顶栏、首页、全局主题 /
+  打印、共享右键菜单与通用工具样式。
+
+**体积**
+
+- 入口 **321,038 → 299,168 B**（97,647 → **93,540 B gzip**，
+  **-21,870 B / -4,107 B gzip**，约 -6.8% / -4.2%）。
+- 入口 CSS **35,019 → 13,074 B**（7,367 → **3,228 B gzip**，
+  -21,945 B / -4,139 B gzip）。
+- 入口 JS **35,550 → 35,625 B**（13,846 → **13,876 B gzip**，
+  +75 B / +30 B gzip，只是新增 import 语句）。
+- 新增按需 CSS：`Workspace.css` **10,473 / 2,669 B gzip**、
+  `StaticSlide.css` **11,242 / 2,710 B gzip**；`DocEditor.css`
+  **15,848 → 16,080 B**（3,683 → **3,740 B gzip**）。
+- 全量 **61 件 / 25,612,287 B / 6,717,952 B gzip**
+  （相对 v0.337：+77 B / +1,312 B gzip）；全量 gzip 增量是工作区与
+  Impress 两块按需 CSS 的块头，入口净省 4,107 B gzip。
+
+**运行时**
+
+- 干净首页：`home:true`、`workspace:false`，`.home` 计算样式 `display:block`；
+  桌面 initial 仍是 7 件，入口 CSS 只有 `index.css`，没有
+  `Workspace.css` / `StaticSlide.css`。`__oofPrewarm` 仍是先 `shell` 后最近一类；
+  外壳 CSS 在空闲预热 `Workspace` 时才取，不再挡首屏。
+- 新建空白 Writer：`.doc-toolbar` 与 `.doc-status-bar` 均为 `display:flex`，
+  `.doc-page` 的 padding 为 `75.59px 83.15px`，`.doc-zoom .tb-select`
+  宽 `72px`，书签输入框 `.doc-bm-add .tb-input` 的 `flex-grow:1`；
+  `DocEditor.css` 已加载。
+- 新建空白 Impress：`.ppt-body`、`.ppt-stage`、`.ppt-thumb`、
+  `.ppt-thumb-filter` 均为 `display:flex`，缩略图比例 `16 / 9`，
+  `.ppt-notes` 为 `display:block`；`PptEditor.css` 已加载。
+- 直接打开 `?view=presenter`：给临时节点套 `.ppt-slide-static`，
+  计算样式为 `display:flex`、padding `66.14px 75.59px`，
+  证明 `Presenter.tsx` 也拿到了同一份 Impress / StaticSlide 样式。
+- `.doc-ctx-menu` 与 `.doc-fr-panel` 仍在入口；`.doc-toolbar` /
+  `.doc-macro-code` 已随 `Workspace.css` 走，但外壳总在编辑器之前加载，
+  所以表格 / Impress / PDF 的共享工具条仍可用。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：0。
+- `pnpm build`：成功，**5641 modules / 14.09s**；
+  `pnpm build:harmony`：成功，**5649 modules / 9.59s**。
+- `test-perf-budget`：**64/64**；`run-tests --only perf`：
+  **3/3（65.4s）**；`test-home-recents-filter`：**1/1（21.2s）**。
+- 新增守卫：Impress 必须随 `PptEditor` 与 `Presenter` 加载、入口不得再含
+  `.ppt-*`；工作区外壳必须随 `Workspace` 加载、入口不得再含 `.workspace` /
+  `.tab`；Writer 大纲 / 书签规则必须随 `DocEditor` 加载；共享右键菜单
+  与查找样式仍必须留在入口。
+- 鸿蒙入口仍只有 `index-BvYKSe2s.css`（13,074 / 3,228 B gzip），
+  initial 8 件；没有预载 `Workspace.css` 或 `StaticSlide.css`。
+
+**边界**
+
+- 首次打开工作区要多付 `Workspace.css` 约 **10.5KB / 2.7KB gzip**；
+  首次打开 Impress（或演讲者视图）要多付 `StaticSlide.css` 约
+  **11.2KB / 2.7KB gzip**。这两笔都已从首屏入口移走，但不是消失：
+  外壳会在首页空闲预热时取，Impress 要等用户表达意图才取。
+- 只搬 CSS，不改 Impress / Presenter / Workspace 的 DOM、状态或文档格式；
+  `StaticSlide` 仍由编辑器与第二窗口共用同一套类名。
+- 完整 32 份 PDF 套件未重跑；PDF 样式与逻辑本轮未动，运行时抽检覆盖
+  首页、Writer 共享工具条、Impress 编辑台与演讲者视图样式。
+
+## v0.337（Writer 主体 CSS 随 DocEditor 加载：入口 CSS 49.7KB → 35.0KB）
+
+v0.336 后入口 **335,754 B / 100,145 B gzip**，其中 `index.css` 仍有
+**49,735 B / 9,863 B gzip**。首页、表格、演示和空白 Writer 都要先解析
+Writer 的状态栏、标尺、页面设置、批注侧栏、结构图、缩略图、右键菜单等主体样式，
+而它们只有 `DocEditor` 用得到。
+
+**改法**
+
+- 从 `index.css` 的 Writer 段抽出 **160 条顶层规则**，约 **23.5KB 源码**
+  （`index.css` 80,046 → 56,520 B），并入 `src/components/DocEditor.css`。
+- 保留共享规则在入口：`.doc-toolbar`、`.doc-ctx-menu` / `.doc-ctx-item`、
+  `.doc-fr-panel`、`.doc-macro-*` 仍被 Sheet/Impress/PDF 使用，不能跟着 Writer 走。
+- `DocEditor.css` 的顺序固定为「Writer 主体 → `@media print`」；
+  打印块留在最后，避免主体里的 `.doc-hf` / `.doc-page` 规则把纸上规则反压掉。
+- `DocEditor.tsx` 继续 `import './DocEditor.css'`；样式进入动态 `DocEditor` chunk。
+
+**体积**
+
+- 入口 **335,754 → 321,038 B**（100,145 → **97,647 B gzip**，
+  **-14,716 B / -2,498 B gzip**，约 -4.4% / -2.5%）。
+- 入口 CSS **49,735 → 35,019 B**（9,863 → **7,367 B gzip**，
+  -14,716 B / -2,496 B gzip）。
+- `DocEditor.css` **1,151 → 15,848 B**（462 → **3,683 B gzip**），
+  多出的 14,697 B 正是 Writer 主体样式。
+- 入口 JS 不变：**35,550 / 13,846 B gzip**。
+- 全量 **59 件 / 25,612,210 B / 6,716,640 B gzip**
+  （相对 v0.336：-19 B / +735 B gzip）；全量 gzip 增量来自
+  `DocEditor.css` 变大，入口净省 2,498 B gzip。
+
+**运行时**
+
+- 干净首页资源列表只有 `index.css`，没有 `DocEditor.css`；`__oofPrewarm` 仍为
+  **`["shell"]`**。
+- 新建空白 Writer 后 `DocEditor.css` 才出现；`.doc-page` 屏幕态
+  `padding:75.59px 83.15px`、宽 `793.69px`，`.doc-content` 的 `min-height` 为
+  `900px`，`.doc-status-bar` 与 `.doc-toolbar` 均为 `display:flex`。
+- CDP 切到 `print` 媒体后：`.doc-page` 的 padding 变为 `0px`，
+  `.doc-status-bar` 为 `display:none`；说明打印块确实排在主体之后并生效。
+- 空白 Impress 中 `.ppt-body` 与 `.ppt-stage` 均为 `display:flex`，
+  `PrintOverlay.css` 已加载；`.doc-ctx-menu` 共享规则仍在入口样式里。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：0。
+- `pnpm build`：成功，**5639 modules / 9.36s**；
+  `pnpm build:harmony`：成功，**5647 modules / 9.22s**。
+- `test-perf-budget`：**61/61**；`run-tests --only perf`：**3/3（63.0s）**；
+  `test-home-recents-filter`：**1/1（20.7s）**。
+- 新增守卫：Writer 主体必须随 `DocEditor`、入口不得再含 `.doc-status-bar` /
+  `.doc-content`、共享工具条与右键菜单必须留在入口、打印块必须排在主体之后。
+- 鸿蒙 `dist-harmony/index.html` 的入口 CSS 仍只有 `index-BcsHPiME.css`，
+  没有预载 `DocEditor.css`；桌面 initial 仍为 7 件。
+
+**边界**
+
+- 首次打开 Writer 要多付 `DocEditor.css` 约 **15.8KB / 3.7KB gzip**；
+  首页、表格、演示不再替 Writer 先付这 15.8KB。
+- 这次只搬 CSS，不改 Writer 的 DOM、打印逻辑或文档格式；
+  共享类 `doc-toolbar` / `doc-ctx-*` / `doc-fr-panel` / `doc-macro-*`
+  仍留在入口，因此表格与 Impress 的工具栏、右键菜单不受影响。
+- 完整 32 份 PDF 套件未重跑；PDF 样式与逻辑本轮未动，运行时抽检覆盖 Writer
+  屏幕态、打印媒体和 Impress 共用样式。
+
+## v0.336（首页只留模板目录 / 更新与同步按需 / 三块组件 CSS 移出入口）
+
+v0.335 后入口 **348,887 B / 104,944 B gzip**。继续拆首页静态面，发现三类东西
+只在用户点下去后才需要，却仍跟着首页一起解析：
+
+- `Home` 静态引 `templates.ts`，而 `TEMPLATES` 与三套模板正文在同一个模块里；
+  首页实际只画卡片，却把「关于×××的通知」「工作周报」「记账表」等正文全带进入口。
+- `Home` 静态引 `update.ts` 与 `sync.ts`：检查更新、加密副本都要等按钮，首屏先付；
+  `update.ts` 里动态导入的 `@tauri-apps/plugin-updater` 也因此被 vendor 提前拉进入口。
+- `index.css` 里还有演讲者视图、Writer 打印块、表格/演示打印覆盖层：
+  分别只属于第二窗口、Writer、表格/演示，首页和彼此都不需要。
+
+**改法**
+
+- 新增 `src/lib/templates-meta.ts`：只放 `TemplateDef` 与 `TEMPLATES` 目录
+  （id / kind / 名称 / 描述），PPT 卡片仍从 `THEMES` 生成。
+  `templates.ts` 只保留正文与邮件合并函数；`Home` 改引目录，
+  点模板后由对应编辑器动态加载 `templates.ts`。
+- 新增 `src/lib/update-light.ts`：只放纯函数 `installBlock`。
+  `Home` 不再静态引 `update.ts`，模块级 `loadUpdate()` 缓存首次「检查更新」才 import；
+  下载、安装、关闭上一份下载都走同一趟。`update.ts` 保留
+  `export { installBlock } from './update-light'` 以维持原有导入面。
+- `Home` 的加密导出/合并改为在按钮处理里 `import('../lib/sync')`；
+  「前往下载页」的 `@tauri-apps/plugin-opener` 也改为点击时 import。
+- 从 `index.css` 抽出三块：
+  `Presenter.css`（演讲者视图）、`DocEditor.css`（Writer 打印块）、
+  `PrintOverlay.css`（表格/演示打印覆盖层）。
+  `Presenter.tsx`、`DocEditor.tsx`、`PptEditor.tsx`、`SheetEditor.tsx` 各自 import，
+  样式随对应动态 chunk 加载，入口 CSS 不再背它们。
+
+**体积**
+
+- 入口 **348,887 → 335,754 B**（104,944 → **100,145 B gzip**，
+  **-13,133 B / -4,799 B gzip**，约 -3.8% / -4.6%）。
+- 入口 JS **45,229 → 35,550 B**（17,947 → **13,846 B gzip**，
+  -9,679 B / -4,101 B gzip）。
+- 入口 CSS **53,223 → 49,735 B**（10,575 → **9,863 B gzip**，
+  -3,488 B / -712 B gzip）。
+- 全量 **53 → 59 件 / 25,610,622 → 25,612,229 B**
+  （6,713,347 → **6,715,905 B gzip**，+1,607 B / +2,558 B gzip）。
+- 新增按需块：`templates` **5,468 / 2,741 B gzip**、
+  `update` **3,807 / 2,133 B gzip**、`sync` **1,759 / 925 B gzip**。
+- 新增按需 CSS：`Presenter.css` **1,385 / 517 B gzip**、
+  `DocEditor.css` **1,151 / 462 B gzip**、`PrintOverlay.css` **955 / 463 B gzip**。
+- 全量增加的 1,607 B 是拆块边界与六份按需块头；入口省下的 13,133 B
+  来自首页静态面，不是发布包总量变小。
+
+**运行时**
+
+- 清空最近记录后的首页 `__oofPrewarm` 为 **`["shell"]`**；资源列表只有
+  `templates-meta.ts` 与 `update-light.ts`，没有 `templates.ts`、`update.ts`、
+  `sync.ts`、`DocEditor.css`、`PrintOverlay.css` 或 `plugin-updater`。
+- 点「检查更新」后才出现 `update.ts`、`@tauri-apps_plugin-updater.js` 与
+  `plugin:updater|check`；首页阶段不再为 updater 插件付费。
+- 点模板「公文」后才出现 `templates.ts` 与 `DocEditor.css`；
+  `.doc-content` 正文以「关于×××的通知」开头，`.doc-toolbar` 为真。
+- 点模板「演示 · 简洁白」后才出现 `templates.ts` 与 `PrintOverlay.css`；
+  `.ppt-stage` 存在，页面文本包含「简洁白演示模板」。
+- 测试后已恢复用户原有 3 条最近记录（307 B JSON）。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：0。
+- `pnpm build`：成功，**5639 modules / 14.31s**；
+  `pnpm build:harmony`：成功，**5647 modules / 13.07s**。
+- `test-perf-budget`：**58/58**；`run-tests --only perf`：**3/3（110.5s）**；
+  `test-home-recents-filter`：**1/1（36.9s）**。
+- 新增守卫：首页只引 `templates-meta`、模板正文留在 `templates.ts`、
+  更新/同步/opener 必须动态 import、`installBlock` 留在轻模块、
+  Presenter/Writer/打印覆盖层 CSS 必须随各自组件加载且不得回到 `index.css`。
+- 鸿蒙 `dist-harmony/index.html` 的入口 CSS 仍只有 `index-CG1ovb93.css`，
+  没有预载三块组件 CSS；桌面 initial 仍为 7 件。
+
+**边界**
+
+- 首次点模板仍要付 `templates` 约 **5.5KB / 2.7KB gzip**；
+  首次检查更新付 `update` 约 **3.8KB / 2.1KB gzip**（另加 updater 插件）；
+  首次导出/合并加密副本付 `sync` 约 **1.8KB / 0.9KB gzip**。
+  这些成本从「首页空闲」移到了「用户真正点下去」。
+- 首页仍保留 `templates-meta` 与 `THEMES` 生成的六张 PPT 卡片目录，
+  以及 `update-light` 的一枚纯闸门；这是首屏画卡片与装前拦截的最低需要。
+- 本轮只做拆包与加载时机，不改模板正文、更新协议或加密格式；
+  完整 32 份 PDF 套件未重跑，本轮运行时抽检覆盖模板正文、更新模块与三块 CSS 的加载。
+
+## v0.335（PDF 查看器 CSS 移出入口：19KB 样式随查看器按需加载）
+
+v0.334 把 WorkBuddy SDK 与 `sax` 拆出入口后，入口仍有 **367,818 B / 108,076 B gzip**。
+其中 `index.css` 为 **72,189 B / 13,719 B gzip**，包含 1,500 多行 `.pdf-*` 规则；
+首页、空白 Writer、空白 Impress 都要先下载并解析这些只有 `PdfViewer` 用得到的样式。
+
+**改法**
+
+- 从 `src/index.css` 抽出 PDF 查看器段落，落到新文件
+  `src/components/PdfViewer.css`：从 `.pdf-toolbar {` 到公式段注释之前，
+  包含 PDF 工具栏、页面、搜索、侧栏、属性、大纲、批注、表单、密码面板与打印覆盖层。
+- 原块开头的 `.tb-btn:disabled` 是全局工具条禁用态，不跟着 PDF 走；
+  已在 `index.css` 恢复这条规则，并加守卫防止下次误删。
+- `PdfViewer.tsx` 顶部新增 `import './PdfViewer.css'`，使样式进入动态
+  `PdfViewer` chunk，而不是入口 CSS。
+- 已核对 `.side-tab`、`.pdf-print-overlay`、`.pdf-print-page` 等只在
+  `PdfViewer.tsx` 中使用，没有其他组件依赖这组样式。
+
+**体积**
+
+- 入口 **367,818 → 348,887 B**（108,076 → **104,944 B gzip**，
+  **-18,931 B / -3,132 B gzip**，约 -5.1% / -2.9%）。
+- 全量 **52 → 53 件 / 25,610,586 → 25,610,622 B**
+  （6,712,484 → **6,713,347 B gzip**，+36 B / +863 B）。
+- 入口 CSS **72,189 / 13,719 B gzip → 53,223 / 10,575 B gzip**
+  （-18,966 B / -3,144 B gzip）。
+- 新增 `PdfViewer-O2-jiGTw.css` **18,967 B / 3,997 B gzip**，随 PDF 打开加载；
+  `PdfViewer` JS 仍为 **125,952 B / 42,620 B gzip**。
+- 全量多出的 36 B 是拆块边界与动态 CSS 块头；入口省下的 18,931 B
+  来自 PDF 样式搬出，不是发布包总量变小。
+- 入口 initial 仍是 7 件：`react-vendor`、`index.css`、`index.js`、`vendor`、
+  `fs`、`rolldown-runtime`、`vite-helper`。
+
+**运行时**
+
+- 清空最近记录后首页 `__oofPrewarm` 为 **`["shell"]`**，资源列表只有
+  `index.css`；没有 `PdfViewer`、`PdfViewer.css`、`pdfjs-dist` 或 PDF worker。
+- 用 `__oofOpenPath` 打开 968 B 测试 PDF 后，资源列表才出现
+  `PdfViewer.tsx`、`PdfViewer.css`、`pdfjs-dist.js`。
+- PDF 查看器内 `.pdf-scroll` 存在，`.pdf-toolbar` 计算样式为
+  `display:flex`、`gap:6px`、`padding:6px 10px`；样式顺序正常，没有出现
+  PDF 工具栏退化成块级或丢失间距。
+- 测试后已恢复用户原有 3 条最近记录（307 B JSON），未覆盖用户数据。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：0。
+- `pnpm build`：成功，**5634 modules / 9.39s**；
+  `pnpm build:harmony`：成功，**5642 modules / 9.40s**。
+- `test-perf-budget`：**49/49**；`run-tests --only perf`：**3/3（61.8s）**。
+- 新增守卫：`PdfViewer.tsx` 必须引 `./PdfViewer.css`、
+  `index.css` 不得再含 `.pdf-toolbar`、`.tb-btn:disabled` 必须留在入口。
+- 鸿蒙 `dist-harmony/index.html` 的入口 CSS 仍只有 `index-BUD-mUfD.css`，
+  没有预载 `PdfViewer` CSS。
+
+**边界**
+
+- 首次打开 PDF 仍要付 `PdfViewer.css` 约 **19KB / 4KB gzip**；
+  这笔成本从「所有首页与 Writer/Impress 首屏」移到了「用户真正打开 PDF」。
+- 这次只搬家 CSS，不动 `PdfViewer` JS、pdfjs、worker、OCR 与打印逻辑；
+  完整 32 份 PDF 套件本轮没有重跑，运行时抽检只覆盖单页 PDF 的样式加载与工具栏布局。
+- `index.css` 里仍有 Presenter、打印覆盖层等其他全局样式；这轮只切 PDF 一段，
+  没有顺手扩大拆分面。
+
+## v0.334（入口 vendor 119KB → 27KB：WorkBuddy SDK 与 sax 不再随首页解析）
+
+v0.333 把四类编辑器都移出默认预热后，入口仍有 **459,811 B / 135,341 B gzip**。
+这次用 sourcemap 拆开 `vendor` 看模块，发现两枚并不属于外壳的库被并进了入口：
+
+- `DocEditor` 的 AI 面板静态引 `cloud-ai.ts`，后者顶层 `createWorkBuddyCloud`；
+  SDK `@tencent-ai/workbuddy-cloud-sdk` 在通用 `vendor` 组里。
+- `lib/docx.ts` 动态引 `xml-js`，它依赖的 `sax` 也落在通用 `vendor` 组里。
+- `vendor` 同时是入口 chunk，所以这两条「动态导入」在构建时被拉进入口；
+  空白首页、空白 Writer 都先为它们付 fetch/evaluate。
+
+**改法**
+
+- 新增 `src/lib/cloud-ai-light.ts`：只放 `AiAction` / `AI_ACTION_LABEL` /
+  `AiModel` / `prepareAiSource` / `aiErrorMessage`，不 import SDK。
+- `DocEditor` 只静态引这枚轻模块；新增模块级 `loadCloudAi()` 缓存，
+  第一次打开 AI 面板或点「生成」时才 `import('../lib/cloud-ai')`，模型清单与
+  流式调用共用同一趟 import。面板标签、选区闸门和错误文案仍从轻模块同步可用。
+- `cloud-ai.ts` 保留 SDK、`createWorkBuddyCloud`、系统提示词与网络调用，
+  并 `export * from './cloud-ai-light'` 保持原有导入面。
+- `vite.config.ts` 增加两组：`@tencent-ai/workbuddy-cloud-sdk` →
+  `cloud-ai-vendor`；`sax` → `xml-js-vendor`（与 `xml-js` 同块）。
+  两者都只在真正需要时加载，不再被通用 `vendor` 吞进入口。
+
+**体积**
+
+- 入口 **459,811 → 367,818 B**（135,341 → **108,076 B gzip**，
+  **-91,993 B / -27,265 B gzip**，约 -20.0% / -20.1%）。
+- 全量 **50 件 / 25,610,381 → 52 件 / 25,610,586 B**
+  （6,711,895 → **6,712,484 B gzip**，+205 B / +589 B）。
+- 通用 `vendor` **119,195 → 27,206 B**（34,113 → **6,850 B gzip**）。
+- 新增按需块：`cloud-ai-vendor` **70,223 B / 20,177 B gzip**、
+  `xml-js-vendor` **34,627 B / 11,217 B gzip**。
+- `DocEditor` **187,141 → 186,314 B**（60,848 → **60,438 B gzip**）。
+- 全量多出的 205 B 是拆块边界与两份按需块头；入口省下的 91,993 B 来自
+  `vendor`，不是发布包总量变小。
+
+**运行时**
+
+- 首页重载后 `__oofPrewarm` 为 **`["shell","doc"]`**（本次最近一条是 docx），
+  资源列表中没有 `cloud-ai`、`workbuddy`、`xml-js` 或 `sax` 相关模块；
+  `dist/index.html` 的 modulepreload 也不再包含这些块。
+- 点「新建文档」后：只出现 `DocEditor.tsx`、全部 `@tiptap_*` 和
+  `cloud-ai-light.ts`，没有 `cloud-ai.ts` 或 WorkBuddy SDK。
+- 点工具条「AI」后才出现 `cloud-ai.ts` 与
+  `@tencent-ai_workbuddy-cloud-sdk.js`；AI 面板的动作标签仍能正常渲染。
+- 打开 8,612 B 测试 `.docx` 后才出现 `xml-js.js`，`.doc-toolbar` 为真；
+  `xml-js`/`sax` 不再随首页预载。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：0。
+- `pnpm build`：成功，**5633 modules / 14.43s**；
+  `pnpm build:harmony`：成功，**5641 modules / 13.52s**。
+- `test-perf-budget`：**47/47**；`run-tests --only perf`：**3/3（115.1s）**；
+  `test-cloud-ai`：**1/1（21.8s）**。
+- 新增守卫：SDK 单独成块、sax 跟随 xml-js、`DocEditor` 只静态引 AI 轻模块、
+  AI SDK 只在首次打开面板时动态加载。
+- `git diff --check`：通过，仅有 LF/CRLF 提示。
+
+**边界**
+
+- AI 首次打开面板仍要付 `cloud-ai-vendor` 约 **70KB / 20KB gzip**，并联网取模型
+  清单；这笔成本从「首页空闲」移到了「用户点 AI」。
+- 首次打开 `.docx` 仍要付 `xml-js-vendor` 约 **34.6KB / 11.2KB gzip**；它包含
+  原 `xml-js` 与 `sax`，只是不再让首页替 docx 先付。
+- `@tauri-apps/plugin-updater` 仍留在通用 `vendor`：它依赖 `@tauri-apps/api/core`，
+  单独切块会把入口已在用的 core 复制过去，实测反而多 264 B；这轮不动它。
+
+## v0.333（首页默认不再预热 Writer / Impress：四类编辑器统一改为意图触发）
+
+v0.332 的默认列表只剩 Writer / Impress，但「只剩两类」仍是两类都要先解析：
+`DocEditor` 187,141 B / 60,848 B gzip、`tiptap-vendor` 472,193 B / 145,408 B gzip、
+`PptEditor` 61,765 B / 18,822 B gzip、`StaticSlide` 6,090 B / 2,530 B gzip，
+合计 **727,189 B / 227,608 B gzip**。用户只是打开一份 PDF、表格或已有文件，
+首页空闲仍要为这两类编辑器付 fetch/evaluate 成本。
+
+这一轮把默认列表清空，首页空闲只留外壳，四类编辑器全部由真实意图触发。
+
+**改法**
+
+- `src/lib/prewarm.ts` 的 `DEFAULT_KINDS` 改为 **`[]`**；`planned()` 只发
+  `shell`，再按「最近打开过的那一类」补一条。四类编辑器不再无条件补齐。
+- `src/components/Home.tsx` 的 `warmIntent` 增加 `onPointerDown`：按下即
+  `prefetchEditor(kind)`，不再等 140ms 悬停确认；`onPointerEnter` 的 140ms
+  防抖、`onPointerLeave` 取消和键盘 `focus` 立即触发都保留。
+- `createNew` 开头先 `prefetchEditor(kind)`；`openRecent` 已有同一调用。
+- `src/lib/open.ts` 的 `openPath` 在 `kindOfPath` 成功后统一
+  `prefetchEditor(kind)`，覆盖打开文件、拖拽、Ctrl+O、文件关联和启动 argv；
+  `Home.openFile` 不再自己判断扩展名，直接交给 `openPath`，避免两套入口漂移。
+- `src/App.tsx` 的 Ctrl+N 分支在 `openTab({kind:'doc'})` 前预热 Writer。
+
+**体积**
+
+- 入口 **459,814 → 459,811 B**（135,356 → **135,341 B gzip**，-3 B / -15 B）。
+- 全量 **50 件 / 25,610,384 → 50 件 / 25,610,381 B**
+  （6,711,895 → **6,711,895 B gzip**，-3 B / 0）。
+- 收益仍不在发布包变小，而在首页空闲不再解析 Writer / Impress 两族默认块：
+  没有对应最近记录时，首页少 fetch/evaluate 约 **727KB 原始 / 228KB gzip**
+  （`DocEditor`、`tiptap-vendor`、`PptEditor`、`StaticSlide`）。
+
+**运行时**
+
+- 临时清空最近记录后的干净首页：`__oofPrewarm` 为 **`["shell"]`**，资源列表里
+  `DocEditor`、`tiptap`、`PptEditor`、`StaticSlide` 均为 0；测试完成后已还原
+  原来的最近记录值（307 B）。
+- 还原 3 条最近记录（最近一条是 PDF）后重载：`__oofPrewarm` 为
+  **`["shell","pdf"]`**，`PdfViewer` 出现，`DocEditor` 与 `PptEditor` 仍为 0；
+  最近一类继续最先预热，但没有把另外两类带回来。
+- 点「新建文档」后才出现 `DocEditor.tsx` 与全部 `@tiptap_*` 模块，
+  `.doc-toolbar` 为真；说明 Writer 的冷启动成本从「首页空闲」移到了真实点击。
+- 经 `__oofOpenPath` 打开测试 PDF：打开前 PDF 资源列表为空；打开后才出现
+  `PdfViewer.tsx`、`pdfjs-dist`、`pdf.worker.min.mjs`，`.pdf-viewer` 为真、
+  canvas 数量为 2。`openPath` 的统一预热没有破坏 v0.332 的 PDF 路径。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：0。
+- `pnpm build`：成功，**5632 modules / 9.80s**；
+  `pnpm build:harmony`：成功，**5640 modules / 12.21s**。
+- `test-perf-budget`：**43/43**；`run-tests --only perf`：**3/3（87.4s）**。
+- `test-perf-budget` 新增/改写守卫：首页按意图预热四类（含 `onPointerDown`）、
+  首页最近记录按类型预热且点击即预热、`openPath` 统一按扩展名预热、
+  Ctrl+N 先预热 Writer；旧的「打开文件在 Home 内按扩展名预热」改成只认
+  `openPath` 的单一入口。
+- `git diff --check`：通过，仅有 LF/CRLF 提示。
+
+**边界**
+
+- 这是延迟加载，不是删除能力：干净首页第一次点 Writer/Impress 仍要付
+  `DocEditor`/`PptEditor` 的首次解析；`pointerdown`、`createNew`、`openPath`
+  和 Ctrl+N 都把预热点放在真正打开之前，但冷缓存下仍有可感知的首开延迟。
+- 最近一条是某一类编辑器时，该类仍会在首页最先预热；这是给重度用户的快速路径，
+  与 v0.330 对表格 recents、v0.332 对 PDF recents 的处理一致。
+- `DEFAULT_KINDS=[]` 只影响「首页空闲」；打开文件、最近记录、模板卡片和新建按钮
+  都仍按类型预热，编辑器的导入/导出与渲染行为未改。
+
+## v0.332（首页空闲不再拉起 PDF 栈：PdfViewer + pdfjs 约 455KB 移到最近/打开文件）
+
+v0.331 后首页默认预热是 Writer / Impress / PDF。PDF 没有「新建」入口，实际只有
+「最近打开」和「打开文件」两条路，但首页空闲时仍会先 fetch/evaluate
+`PdfViewer` 125,957 B / 42,281 B gzip 与 `pdfjs-vendor` 328,882 B / 95,699 B gzip；
+用户只写文档或做演示，也要为这 **454.8KB 原始 / 138.0KB gzip** 付解析成本。
+
+这一轮把 PDF 从默认列表移到与表格同一套意图预热里。
+
+**改法**
+
+- `src/lib/prewarm.ts` 的 `DEFAULT_KINDS` 改为 **`['doc', 'ppt']`**；PDF 不再默认预热。
+- `planned()` 仍先取「最近打开过的那一类」：最近一条是 PDF 时，PDF 仍会最先预热，
+  PDF 重度用户不会因为这次改动多等一次。
+- 首页最近记录本来就有 `warmIntent(r.kind)`；这次在 `openRecent` 里再补一次
+  `prefetchEditor(kind)`，点击和 `openTab` 共用同一个模块 promise，不额外加载。
+- 「打开文件」仍按 `kindOfPath(path)` 预热，PDF 文件在文件对话框返回后立刻开始取
+  `PdfViewer`，不要求用户先回首页悬停。
+
+**体积**
+
+- 入口 **459,815 → 459,814 B**（135,348 → **135,356 B gzip**，-1 B / +8 B）。
+- 全量 **50 件 / 25,610,385 → 50 件 / 25,610,384 B**
+  （6,711,895 → **6,711,895 B gzip**，-1 B / 0）。
+- 收益不在发布包变小，而在首页空闲的解析账单：没有 PDF 最近记录的用户，首页不再
+  fetch/evaluate `PdfViewer` 和 `pdfjs-vendor`，合计少 **454.8KB 原始 / 138.0KB gzip**
+  的首轮解析（不含 PDF worker；worker 只在真正打开 PDF 时启动）。
+
+**运行时**
+
+- 首页干净启动：`__oofPrewarm` 只剩 **`["shell","ppt","doc"]`**（本次会话最近一条是
+  PPT，所以顺序是 shell,ppt,doc；默认列表是 doc,ppt）；资源列表中没有
+  `PdfViewer`、`pdfjs` 或任何 `pdf-*` 模块。
+- 打开一份 968 B 的测试 PDF：打开前 PDF 资源列表为空；打开后才出现
+  `PdfViewer.tsx`、`pdfjs-dist`、`pdf-*.ts` 与 `pdf.worker.min.mjs`，
+  `.pdf-viewer` 为真、canvas 数量为 2，正文显示 smoke PDF 的两行文字。
+- PDF 的 worker 仍按原路径加载；这次只是把它从「首页空闲」挪到「真打开 PDF」。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：0。
+- `pnpm build`：成功，**5632 modules / 9.67s**；
+  `pnpm build:harmony`：成功，**5640 modules / 13.43s**。
+- 性能套件：`test-impress-perf` **49/49**、`test-writer-ruler-perf` **25/25**、
+  `test-perf-budget` **42/42**；`run-tests --only perf` **3/3（110.4s）**。
+- `test-perf-budget` 从 40 条扩到 **42 条**：把旧的「默认跳过表格」改成
+  「默认只留 Writer/Impress，表格和 PDF 都不在默认列表」，并新增
+  「首页最近记录按类型意图预热」「最近记录点击即按类型预热」两条守卫。
+- `git diff --check` 通过，仅有 LF/CRLF 提示。
+
+**边界**
+
+- 这是延迟解析，不是删除 PDF 能力：干净首页第一次打开 PDF 仍要加载
+  `PdfViewer` + `pdfjs`，首次解析约 455KB / 138KB gzip；从最近记录或打开文件进入时
+  有预取窗口，点击后通常已命中缓存。
+- 最近一条是 PDF 时仍会默认预热 PDF；这是给 PDF 重度用户保留的快速路径，
+  与 v0.330 对表格 recents 的处理一致。
+- `PdfViewer` 的渲染、标注、OCR 与 worker 行为未改；Univer 的 11.0MB 重块也仍未变小。
+
+## v0.331（空白 Impress 不再先解析 pptx；KaTeX 样式首次有公式才加载）
+
+v0.330 的首页预热已经不再默认拉起 Univer，但空白 Impress 仍静态 import
+`deckToPptxBytes` / `pptxBytesToDeck`：`PptEditor` 83.38KB / 26.62KB gzip，
+用户只是想新建一页演示，也要先让浏览器解析 `.pptx` 的导入导出实现。
+Writer 侧同样还有一枚静态成本：`DocEditor` 顶部直接 `import 'katex/dist/katex.min.css'`，
+空白文档没有公式，却要先加载 29.80KB / 7.97KB gzip 的 KaTeX 样式。
+
+这一轮把这两笔都改成“用到了才付”。
+
+**Impress：pptx 读写按需**
+
+- `src/components/PptEditor.tsx` 删除静态 import，新增模块级
+  `pptxImportModule` / `pptxExportModule` 与 `loadPptxImport()` / `loadPptxExport()`。
+- 打开 `.pptx` 时才 `loadPptxImport()`，导出时才 `loadPptxExport()`；
+  空白演示的 schema 与画布不再依赖整棵 OOXML 导入视图。
+- `PptEditor` **83.38KB / 26.62KB gzip → 61,765 B（61.76KB）/ 18.94KB gzip**，
+  空白 Impress 首开减 **21.62KB 原始 / 7.68KB gzip**。
+- 新增按需块：`pptx-import` **13,084 B / 5,260 B gzip**、
+  `pptx-export` **9,548 B / 3,890 B gzip**。这两个块只在打开/导出时付，
+  不再进入空白演示首开。
+
+**Writer：KaTeX 样式按公式出现加载**
+
+- `src/components/DocEditor.tsx` 删除静态 `import 'katex/dist/katex.min.css'`。
+- `src/lib/note-extension.ts` 新增 `katexStyle` promise 与 `loadKatexStyle()`；
+  `ensureKatex()` 改为 `Promise.all([import('katex'), loadKatexStyle().catch(...)])`。
+  首次遇到公式时同时加载 KaTeX 运行时与样式；CSS 加载失败不阻止公式渲染，
+  运行时失败仍保留 LaTeX 字面。
+- `DocEditor` 的 loader 接线多 **0.18KB 原始 / 0.09KB gzip**；
+  KaTeX CSS **29.80KB / 7.97KB gzip** 从空白 Writer 静态路径移出，
+  净减约 **29.6KB 原始 / 7.8KB gzip**。文档首次出现公式时仍要加载这 29.80KB，
+  只是从“新建文档”挪到“第一枚公式”。
+
+**体积**
+
+- 入口 **459,880 → 459,815 B**（135,382 → **135,348 B gzip**，-65 B / -34 B）。
+- 全量 **48 件 / 25,609,294 → 50 件 / 25,610,385 B**
+  （6,710,334 → **6,711,895 B gzip**，+1,091 B / +1,561 B）。
+  增量来自 `pptx-import` / `pptx-export` 两个新模块边界与两个 loader，
+  但空白 Impress + 空白 Writer 的首开合计减 **约 51.2KB 原始 / 15.6KB gzip**。
+- 入口没有反向变大：`PptEditor`、`DocEditor` 本来就不在入口 JS 的静态闭包里，
+  所以这次只改首开编辑器块与按需块，入口反而略降 65 B。
+
+**运行时**
+
+- Tauri + WebView2，`__oofPrewarm` 完成 **`["shell","doc","ppt","pdf"]`**。
+- 首页 → 新建演示：`.ppt-stage` 为真，资源列表只有 `PptEditor.tsx` / `ppt.ts`，
+  **没有** `pptx-import`、`pptx-export`；新建空白 Writer 只有 `DocEditor.tsx` /
+  `docx-light.ts`，**没有** `katex.min.css`、`katex` 运行时或 `docx.ts`。
+- 打开含 `m:oMath` 的 `.docx` 后，`.doc-formula` 数量为 1，
+  `data-katex-done` 为 `\frac{1}{2}`，资源列表这时才出现 `katex.min.css` 与
+  `KaTeX_Main-Regular.woff2`，说明样式确实由首次公式触发。
+- 另用 `scripts/make-smoke-pptx.mjs` 生成一份 45,434 B 的 `.pptx`：打开前资源列表
+  只有 `PptEditor.tsx` / `ppt.ts`，打开后出现 `pptx-import.ts`，标签进入
+  `artsoffice-smoke.pptx` 且 `.ppt-stage` 为真，说明按需导入链路可用。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：0。
+- `pnpm build`：成功，**5632 modules / 10.18s**；
+  `pnpm build:harmony`：成功，**5640 modules / 22.85s**。
+- 性能套件：`test-impress-perf` **49/49**、`test-writer-ruler-perf` **25/25**、
+  `test-perf-budget` **40/40**；`run-tests --only perf` **3/3（72.5s）**。
+- 宏/VBA 回归：`test-macro-format`、`test-macro-recorder`、`test-vba`、
+  `test-vba-book` 四份均通过；公式读写 `test-formula-read` / `test-formula-write`
+  两份均通过（`vite-node`）。
+- `test-perf-budget` 从 35 条扩到 **40 条**，新增「DocEditor 不静态引 KaTeX 样式」
+  「KaTeX 样式只在公式模块按需加载」「PptEditor 不静态引 pptx 导入/导出」
+  「PptEditor pptx 读写按需加载」五条守卫，防止下一轮把静态 import 加回去。
+
+**边界**
+
+- 这是延迟解析，不是删除能力：第一次打开 `.pptx` 仍要加载
+  `pptx-import` 13.08KB / 5.26KB gzip，第一次导出仍要加载
+  `pptx-export` 9.54KB / 3.89KB gzip；第一次遇到公式仍要加载 KaTeX CSS。
+- `loadPptxImport()` / `loadPptxExport()` 是模块级 Promise 缓存，失败后不会重置；
+  与 `loadDocx()` 的缓存方式相同，失败重试尚未单独验证。若后续要让失败可重试，
+  应统一给这类 loader 加“失败清空 promise”的约定，而不是只在某一处打补丁。
+- Univer 仍未变小：真开表格仍要 11.0MB / 2.81MB gzip 的 `univer-vendor`；
+  v0.330 只是把默认空闲预热移走，v0.331 没有触碰这条路径。
+
+## v0.330（首页空闲不再拉起 11MB Univer：表格改意图预热，入口只 +433B）
+
+v0.329 后首页空闲预热是「外壳 + 最近文件排部的四类 + 剩余补齐」。新装或最近记录为空时，
+第一块就是 `sheet`：`univer-vendor` **11,045.15KB / 2,811.58KB gzip**，外加十几枚
+preset/locale 模块。用户即使只想写一张空白文档，也要在首页空闲期为表格引擎付下载、解析
+和常驻模块内存。
+
+这一轮不动 Univer 的加载方式，只改「什么时候拉它」。
+
+**改法**
+
+- `src/lib/prewarm.ts` 的默认计划改为 **外壳 + 最近打开过的那一类 + `doc`/`ppt`/`pdf`**；
+  `sheet` 不再在默认列表里，也不再「剩下的按 `LOADERS` 顺序补齐」。
+  最近记录若是表格，仍会最先预热表格——重表格用户不为这次改动买单。
+- 新增 `prefetchEditor(kind)`：与 `startEditorPrewarm` 共用同一份 `warmed` 集合和
+  `lib/editors` 的模块 promise，先点的那个付一次，后续同步命中。
+- 首页入口接上意图预热：上排「新建文档/表格/演示」、首页卡片、模板卡片、最近记录；
+  鼠标悬停 **140ms** 才触发，移开即取消，键盘 `focus` 立即触发。加 140ms 是因为
+  从上排「新建文档」滑到「新建演示」会路过「新建表格」，擦过按钮不应该拉起 Univer。
+- 「打开文件」在文件对话框返回后按 `kindOfPath(path)` 预热对应编辑器，再交给 `openPath`；
+  打开 xlsx 的用户不必先回首页悬停一次。
+
+**体积**
+
+- 入口 **459,447 → 459,880 B**（135,270 → **135,382 B gzip**，+433 B / +112 B）；
+  全量 **48 件 / 25,608,867 → 25,609,294 B**（6,710,235 → **6,710,334 B gzip**，
+  +427 B / +99 B）。多出来的就是 `prefetchEditor`、14 行计划逻辑和首页事件接线。
+- 收益不在下载字节，而在首页空闲的**解析账单**：没有表格最近记录的用户，首页不再
+  fetch/evaluate `SheetEditor`、`univer`、`univer-io` 和十几枚 preset/locale，
+  也就不再为 11.0MB / 2.81MB gzip 的 `univer-vendor` 付首轮解析。
+  这不是把 chunk 删掉：真开表格时仍要付，只是从「启动空闲」挪到「用户意图」。
+
+**运行时**
+
+- Tauri + WebView2：首页 `__oofPrewarm` 完成为 **`["shell","doc","ppt","pdf"]`**；
+  资源列表只有 `DocEditor.tsx` / `PptEditor.tsx` / `PdfViewer.tsx` 与
+  `macro-light.ts` / `macro-load.ts`，**没有** `SheetEditor.tsx`、`univer.ts`、
+  `univer-io.ts`、`sheet-macro.ts`，也没有任何 `@univerjs_presets*`。
+- 鼠标移到「新建表格」：**80ms 时仍无 `SheetEditor`/`univer`**；**780ms 时**
+  `SheetEditor.tsx`、`univer.ts`、`univer-io.ts` 和 preset/locale 已开始加载；
+  点击后表格标签在 **1ms** 内出现 `.sheet-container`（因为预热 promise 已解析）。
+- Writer / Impress / PDF 仍是默认预热路径，没有把这三类的首开成本挪回点击时刻。
+  表格的冷路径仍可用：没有悬停/聚焦/最近记录时，点击「新建表格」照常拉起 Univer，
+  只是要等这一轮加载。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：0。
+- `pnpm build`：成功，**5632 modules / 15.56s**；`pnpm build:harmony`：成功，
+  **5640 modules / 12.99s**。
+- 性能套件：`test-impress-perf` **49/49**、`test-writer-ruler-perf` **25/25**、
+  `test-perf-budget` **35/35**；`run-tests --only perf` **3/3**（172.4s）。
+- 宏/VBA 回归：`test-macro-format` **15/15**、`test-macro-recorder` **15/15**、
+  `test-vba` **114/114**、`test-vba-book` **61/61**（`vite-node`）。
+- 顺手修了量具的一处假失败：`test-writer-ruler-perf` 本机单跑约 196s，
+  `run-tests` 默认 180s 会先杀掉它、报 `spawn error`，单跑却 25/25。已在
+  `scripts/run-tests.mjs` 登记 300s 超时；重跑套件 3/3。
+- `test-perf-budget` 从 31 条扩到 **35 条**，新增「默认空闲预热跳过表格 Univer 重块」
+  「预热不再无条件补齐四类」「首页按意图预热表格」「打开文件按扩展名预热」。
+- `git diff --check` 通过，仅有 LF/CRLF 提示。
+
+**边界**
+
+- 这是延迟加载，不是让 Univer 变小：真开表格仍要 11.0MB / 2.81MB gzip；
+  如果用户在 140ms 内点掉「新建表格」，点击路径会立刻开始加载，体验等同无预热。
+- 最近记录第一条是表格时，首页仍会预热表格；这是为高频表格用户保留的快速路径，
+  也是「不把成本挪回点击」的折中。
+- 下一步若还要压表格首开，得动 Univer 的插件/菜单装载方式；v0.329 已试过
+  「简单动态 import preset 后注册」，运行时看不到筛选/排序菜单，不能重复。
+
+## v0.329（宏/VBA 从 Writer 与 Sheet 首开移出：空白首开再减 77KB，首页预热也不再拉宏引擎）
+
+v0.328 把 docx 读写移出 Writer 空白首开后，两个编辑器仍静态 import
+`../lib/macro` / `../lib/vba`：`macro` chunk 78.0KB / 26.2KB gzip。更隐蔽的是
+首页空闲预热会 `loadEditor('sheet')`，SheetEditor 又把这两个模块拉回来——
+所以只在 Writer 里做动态 import 不够，必须把 Writer 与 Sheet 的宏面板一起改成按需。
+
+**拆法**
+
+- 新增 `src/lib/macro-light.ts`：只留 `looksLikeVba` 的骨架正则。首屏要按
+  「像不像 VBA」决定按钮文案，不能为一枚判断拉起 lexer/parser/emitter/runtime。
+- 新增 `src/lib/macro-load.ts`：Writer 与 Sheet 共用一份
+  `Promise.all([import('./macro'), import('./vba')])` 缓存；先点的那个付一次，
+  后点的同步命中；失败会清掉 promise，下次点「宏」还能重试。
+- 新增 `src/lib/vba-samples.ts`：把 `VBA_SAMPLE` / `VBA_BOOK_SAMPLE` 从
+  `vba.ts` 搬出。原先 `macro.ts` 要拿表格样例、`vba.ts` 又要 `macro.ts` 的
+  `apiOf`，两边成环；静态打包时求值顺序恰好成立，改成动态加载后实际报出
+  `Cannot access 'VBA_BOOK_SAMPLE' before initialization`。样例下沉后环断开：
+  `macro` 与 `vba` 都只向下依赖样例，`vba.ts` 继续 re-export 保持旧入口。
+- `DocEditor` / `SheetEditor`：`macros` 从空数组开始，第一次点「宏」才
+  `await loadMacroLib()` 并把本侧的内置宏装进来；`macroLoaded` ref 保证
+  切标签/关面板再开不会重复读 localStorage。所有运行、保存、删除、录制、
+  VBA 转译预览都经 `peekMacroLib()`。
+- 顺手修掉一处旧问题：新建宏与「VBA 样例」原先在 `setMacros(next)` 后调用
+  `macroOpenOne(m.id)`，闭包里查的还是旧 `macros`，新条目不会自动选中；
+  现在直接传入新建的 `m`，两侧都会选中。
+
+**体积**
+
+- 空白 Writer/Sheet 不再请求 `macro` 78.0KB / 26.2KB gzip；拆开后按需块为
+  `macro` 7,701 B / 3,482 B gzip + `vba` 63,974 B / 20,683 B gzip
+  （合计 71,675 B / 24,165 B gzip）。首页空闲预热完成 `shell,sheet,pdf,doc,ppt`
+  后，资源列表里也没有 `macro.ts` / `vba*.ts`。
+- `DocEditor` 186,427 → **186,968 B**（60,550 → 60,758 B gzip）；
+  `SheetEditor` 100,676 → **101,184 B**（+508 B）；另加载 833 B / 492 B gzip
+  的 `macro-load` 入口。Writer 空白首开净减约 **76.7KB 原始 / 25.5KB gzip**；
+  首页预热净减约 **76.7KB / 25.5KB gzip**。
+- 入口 7 件 / **459,447 B 原始 / 135,270 B gzip**（+72 B / +33 B）；
+  全量 **48 件 / 25,608,867 B 原始 / 6,710,235 B gzip**
+  （44→48 件是 `macro`、`macro-load`、`vba` 与 `vba-samples` 拆开，
+  总量只多 2,290 B / 2,084 B gzip）。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：0。
+- `pnpm build`：成功，**5632 modules / 19.94s**；`pnpm build:harmony`：成功，
+  **24.68s**（鸿蒙分支仍不套用桌面端 `codeSplitting`）。
+- 宏定向：`test-macro-format` **15/15**、`test-macro-recorder` **15/15**；
+  `test-vba` **114/114**、`test-vba-book` **61/61**。
+- `test-perf-budget` 从 27 条扩到 **31 条**，新增"DocEditor/SheetEditor 不静态引
+  宏/VBA 运行时""两个编辑器共用一个按需宏入口""VBA 骨架识别留在轻模块"，
+  **31/31 通过**。
+- Tauri + WebView2 运行时：首页预热完成 `shell,sheet,pdf,doc,ppt` 后无
+  `macro.ts` / `vba*.ts`；空白 Writer 打开宏面板才加载，内置「统计字数」输出
+  `字符 0 词 0 段 0`；VBA 样例转译并运行到
+  `MsgBox：换完了，全文现在有 0 个词`；Sheet 宏面板列出两条内置 VBA，
+  样例运行到 `MsgBox：A1:A6 里一个数都没有`。
+- `git diff --check` 通过，仅有 LF/CRLF 提示。
+
+**边界**
+
+- 首次打开宏面板仍要加载约 72KB / 24KB gzip 的宏与 VBA 引擎，这是功能成本。
+- `sheet-macro.ts`（3.9KB）仍随 SheetEditor 静态加载：它只是工作簿 API 接口与
+  `sheetApiOf`，不含 VBA 引擎；真要再省，得把 `sheetApiOf` 与接口拆开。
+- v0.329 时首页仍会空闲预热四个编辑器（Univer 仍是大头）；v0.330 已把表格改为
+  最近记录/首页意图触发，默认不再为空闲期的 Univer 付解析。
+
+## v0.328（Writer 空白首开再减 1.04MB：docx 读写按需加载）
+
+v0.327 把入口压到 448.6KB 后，Writer 空白首开仍静态拖着 `../lib/docx`：
+`docx-vendor` 845.5KB / 223.1KB gzip、`docx` 100.8KB / 33.2KB gzip，另有
+`DocEditor` 278.2KB。打开一张空白 Writer，也要先为 6800 行 docx 读写代码和
+整个 docx 写包付钱。
+
+**拆法**
+
+- 新增 `src/lib/docx-light.ts`：页面设置、纸张/页码、页面边框、批注筛选、
+  文档属性、表样式条件层这些首屏要用的纯函数与常量搬到这里，不 import
+  `docx` 包。`docx.ts` 顶部 `export * from './docx-light'`，读写实现继续
+  使用同一份定义，页面设置不会算出两套数。
+- `src/lib/docx.ts` 仍是读/写 .docx 的重模块（OOXML 解析、`docx` 包、
+  6800 行补丁逻辑），不再被 `DocEditor` 静态 import。
+- `src/components/DocEditor.tsx` 静态 import 只走 `docx-light`；新增模块级
+  `loadDocx()` 缓存，打开 docx 的 meta/正文、另存 docx、主控文档展开 docx
+  子文档、文档比较读 docx 这五处才 `await loadDocx()`。
+- `src/lib/doc-style-css.ts` 只引 `docx-light` 的 `BUILTIN_STYLE_IDS`，避免
+  样式表编译这一条静态路径又把 `docx-vendor` 拉回来。
+- 体积变化：`DocEditor` **278.2KB → 186.4KB 原始 / 89.3KB → 60.6KB gzip**；
+  `docx-vendor` 845.5KB / 223.1KB gzip、`docx` 100.8KB / 33.2KB gzip 从
+  Writer 空白首开的静态依赖里移出。**空白 Writer 首开约 -1.04MB 原始 /
+  -285KB gzip**。打开/另存 .docx 仍会加载这两块，这是功能本身要付的钱。
+- 入口账不变：**7 件 / 459,375 B 原始 / 135,237 B gzip**。全量 **44 件 /
+  25,606,577 B 原始 / 6,708,151 B gzip**；件数从 42 到 44 是 `docx` 与
+  `docx-light` 拆开，总量只多约 2.5KB。
+
+**门禁**
+
+- `pnpm exec tsc --noEmit`：0。
+- `pnpm build`：成功，5629 modules；`pnpm build:harmony`：成功（鸿蒙分支
+  仍不套用桌面端 `codeSplitting`）。
+- docx 定向 **6/6**；ODT 定向 **11/11**；公式 **2/2**；协同 **1/1**；
+  `run-tests --only perf` **3/3**。
+- `test-perf-budget` 从 23 条扩到 **27 条**，新增“DocEditor 不静态引 docx
+  读写实现”“docx 读写按需加载”“docx 重模块与轻模块同源”“doc-style-css
+  只引轻模块”，**27/27 通过**。
+- Tauri + WebView2 运行时抽检：空白 Writer 只请求 `docx-light.ts`，
+  `performance.getEntriesByType('resource')` 中没有 `docx.ts` / `docx-vendor`；
+  新建表格正常进入工作区，确认实验回退后没有留下 `created.ready` 或
+  `univer-optional` 引用。
+
+**边界与下一刀**
+
+- 首次打开 .docx 仍要加载 `docx-vendor` 与 `docx` 重模块；这是读写的必要
+  成本，后续只能拆读/写两侧，不能继续从空白 Writer 上省。
+- Univer 仍是最大单体：`univer-vendor` 11.05MB / 2.81MB gzip、
+  `univer-worker` 7.64MB / 1.77MB gzip；它只在打开 Sheet 时加载，但首次
+  打开仍然重。下一步仍是“核心 preset 先起、可选 preset 后挂”或裁剪未用
+  插件，而不是继续压入口。
+- “可选 preset 后挂”本轮实际试过：核心块能拆到 4.93MB / 1.12MB gzip、
+  可选块 6.12MB / 1.70MB gzip，但运行时在“数据”页看不到筛选/排序/条件格式/
+  数据验证的菜单（插件本身已进 `_loadedPlugins`）。这条实验已回退；
+  无论菜单缺失来自后挂时序还是当前 Univer 配置本身，都不能把“插件注册成功”
+  当成“功能可用”，下一刀要先把菜单可见性作为前置验证，或改用更细的
+  plugin-mode 组合。
+
+## v0.327（性能预算：首屏 7.34MB → 0.45MB，全量 42.68MB → 24.42MB）
+
+本轮不再加功能，先把“打开应用到底要付多少”量清楚，再逐条拆掉。量具是新加的
+`scripts/bench-bundle.mjs`：解析 `dist/index.html` 的入口 JS/CSS，再沿入口 JS 的
+**静态 import 闭包**往下走——只看 `<link rel=modulepreload>` 会把
+`modulePreload:false` 误当成“省了”，所以入口账按真正会执行的文件算；gzip 是单文件
+独立压缩的近似值，不是 HTTP 合并压缩。
+
+**改前基线（v0.326 的 dist）**
+
+- 入口预载：**7 件 / 7,692,641 B 原始 / 1,882,851 B gzip**（7.34MB / 1.80MB）。
+- 全量产物：**32 件 / 44,756,576 B 原始 / 9,142,098 B gzip**（42.68MB / 8.72MB）。
+- 入口里最大的是 `vendor` 5.29MB / 1.33MB gzip、`react-vendor` 1.26MB / 282.5KB、
+  `pdfjs-vendor` 566.8KB / 125.5KB。
+
+**三条首屏泄漏，逐个堵**
+
+1. **pdf.js 被预载**：`store.ts` 静态 import `open-prefetch`，后者静态 import
+   `pdf-range`，`pdf-range` 顶层 import `PDFDataRangeTransport`——pdfjs 就这么进了
+   入口。`open-prefetch.ts` 改成 `import type { PdfSource }` ＋
+   `import('./pdf-range')`，PDF 标签真正打开时才加载。
+2. **预载 helper 把 pdf.js 又拽回来**：更隐蔽的一条。Vite 的
+   `__vitePreload` helper 只有 1.2KB，默认 `minSize` 会把它并进最大的异步块
+   `pdfjs-vendor`；入口为了拿这个 helper，生成 `import{s as _}from"./pdfjs-vendor"`，
+   等于静态加载整个 pdf.js。改成 Rolldown `codeSplitting`（`manualChunks` 在
+   Windows 路径和合并策略上不可控），`minSize: 0`，并给 `preload-helper` 单独
+   一个 `vite-helper` 组。首屏从此不再出现 pdfjs。
+3. **所有未命中专项的第三方库合并成 `vendor`**：入口只需要 zustand / Tauri，
+   却被迫加载整包。分包改成按包精确分组：React 只认
+   `/node_modules/react/`、`/node_modules/react-dom/`、`/node_modules/scheduler/`
+   （不能写宽泛的 `/react/`，否则 `@tiptap/react` 会被并进入口）；TiPTap /
+   ProseMirror、Yjs 协同栈、JSZip、docx、pdf-lib、pptxgenjs、mammoth、KaTeX、
+   xml-js、html-to-image 各自成块。
+4. **生产构建不压缩**：`build.minify` 从 `false` 改为 `true`，全量原始体积从
+   42.68MB 降到 24.42MB；入口 `vendor` 从 5.29MB 降到 116.4KB。
+
+**运行时按需加载（Writer 首开）**
+
+- 协同：`CollabSession` 原先静态 import，Yjs + y-prosemirror 约 289KB 在打开
+  Writer 时就加载。改成 `import type` ＋ 点“开始”时 `await import('../lib/collab')`；
+  不协同的文档不再付这份钱。
+- 公式：KaTeX 原先由 `note-extension.ts` 顶层 import，约 253KB 随 Writer 打开。
+  改成首次遇到 `span[data-oo-formula]` 才 `import('katex')`；加载期间记下 root，
+  就绪后补画，失败时保留 LaTeX 原文，不吞字。KaTeX CSS 从 `main.tsx` 移到
+  `DocEditor.tsx`，并把 CSS 排除出 JS 分组，避免 `import 'katex.min.css'` 又把
+  `katex-vendor.js` 静态拉起。
+- ODT：`DocEditor` 原先静态 import `../lib/odt`，同时又在打开/另存处动态 import，
+  Rolldown 报 `INEFFECTIVE_DYNAMIC_IMPORT`。去掉静态 import，两处调用各自
+  `await import('../lib/odt')`；顺带把 docx 的重复动态 import 改成已有的静态 import
+  （v0.328 又把 docx 整体改为按需加载，静态 import 只留轻模块）；
+  构建日志不再有这条警告。
+- PDF 属性页：`infoLinks` 原来每次换页都 `links.filter(...)` 全量扫一遍；改成
+  复用已有的 `linksByPage` 索引（`?? NO_LINKS`），换页只做一次 Map 取数。
+- 净账：Writer 首开静态依赖约 **-342KB 原始 / -102KB gzip**（协同 88.8KB / 27.2KB
+  gzip、KaTeX 253.5KB / 74.8KB gzip 移出；ProseMirror 归并回 TiPTap 后
+  `tiptap-vendor` 260.3KB → 461.1KB，净值仍是省）。
+
+**改后（最终 dist）**
+
+- 入口预载：**7 件 / 459,416 B 原始 / 135,383 B gzip**（448.6KB / 132.2KB），
+  原始 **-94.0%**、gzip **-92.8%**。
+  - `react-vendor` 213.7KB / 65.8KB
+  - `vendor` 116.4KB / 33.4KB
+  - `index.css` 70.5KB / 13.4KB
+  - `index` 43.8KB / 17.4KB
+  - `fs` 1.8KB / 0.8KB、`rolldown-runtime` 1.3KB / 0.7KB、`vite-helper` 1.2KB / 0.7KB
+- 全量产物：**42 件 / 25,604,037 B 原始 / 6,706,200 B gzip**（24.42MB / 6.40MB），
+  原始 **-42.8%**、gzip **-26.6%**。件数从 32 到 42 是拆细了，不是总量变大。
+- `pdfjs-vendor` 321.2KB / 93.5KB、`tiptap-vendor` 461.1KB / 142.0KB、
+  `collab-vendor` 88.8KB / 27.2KB、`katex-vendor` 253.5KB / 74.8KB 都不在入口；
+  PDF / Writer / 协同 / 公式各自按需加载。
+- `pnpm build` ✓ / 5628 modules；`tsc --noEmit` 0；构建日志无
+  `INEFFECTIVE_DYNAMIC_IMPORT`；`pnpm build:harmony` 也通过（鸿蒙分支保留原有
+  `chunkSizeWarningLimit:8000`，没有套用桌面端的 codeSplitting）。构建耗时受
+  机器负载与缓存影响大（本轮同机多次 10.5s–2m25s），不作为本轮指标。
+
+**守卫与门禁**
+
+- 新增 `scripts/test-perf-budget.mjs`：把“压缩开启、helper 单独成块、
+  `minSize: 0`、CSS 不参与 JS 分组、PDF 预取动态 import、Writer 不静态引
+  collab/katex/ODT、公式按需加载”等 **23 条**钉成源码守卫，**23/23 通过**。
+- PDF 全量 **32 份 1704 项全过**；ODT/协同/公式定向 **17/17 + 6/6** 全过。
+- 新量具入口：`pnpm perf:bundle`（体积账）、`pnpm perf:budget`（源码预算守卫）。
+
+**边界与下一刀**
+
+- Univer 仍是最大单体：`univer-vendor` 10.53MB / 2.64MB gzip、`univer-worker`
+  7.29MB / 1.68MB gzip；它只在打开 Sheet 时加载，但首次打开仍然重。下一步应做
+  “核心 preset 先起、可选 preset 后挂”或裁剪未用插件，而不是继续压入口。
+- `chunkSizeWarningLimit: 2000` 仍会被 Univer 触发，这是已知的“单体引擎”警告，
+  不是构建失败；把阈值调大只会把问题藏起来。
+- 本轮只改构建/加载路径，没有改 PDF 的虚拟化、Writer 的统计缓存、Impress 的
+  单形状 patch 等既有运行时算法；这些基准仍复跑通过（PDF 页索引 0.12ms/500页、
+  侧栏行构建 58.3ms/2300页、Writer 统计 5.1ms/300次选区、Impress patch 3.0ms/5000次）。
+
+## v0.326（沿 Weavon 的链接导航，把属性页清单与页面热区接起来）
+
+Weavon 把链接当成 PDF 导航状态的一等公民。v0.324 已经在本页链接清单里列出
+“外部 / 页内”目标，v0.326 补最后一截：清单行与页面上的链接热区互相点亮，
+让用户不用在“清单第 3 条”和“页面上某个框”之间猜。
+
+- **改前**：属性页能列出本页链接，但清单与页面热区是两份互不相干的 DOM；
+  鼠标在页面上扫到某个链接，清单里没有反馈；清单里悬停某一行，页面上也看不出
+  对应的是哪个框。
+- **改后**：`PdfViewer` 新增 `hotLink` 状态。清单行 `onMouseEnter/onFocus`
+  写入当前链接 id，`onMouseLeave/onBlur` 只清自己（不误清刚进入的另一行）；
+  页面 `.pdf-link` 按 `hotLink === l.id` 加 `hot` 类。换页/换文档时
+  `setHotLink(null)`，不会把上一页的高亮带到下一页。
+- **读取中不再误报空**：`linksPending = doc !== null && annosRead !== doc`。
+  标注还没读全时，清单空态显示“链接读取中…”（正在扫）或“链接尚未读全”，
+  不再把“还没读完”说成“本页没有链接”。
+- **可访问名**：每个清单行补 `aria-label`（“外部链接：…” / “页内链接：…”），
+  键盘 Tab 聚焦也能点亮页面热区。
+- **CSS**：`.pdf-link.hot` 用 `rgba(44,102,212,0.16)` 底色 ＋ 2px 内阴影；
+  `.pdf-info-link.hot, .pdf-info-link:focus-visible` 用 `var(--bg)` 底 ＋
+  `1px solid var(--accent)` 外框，悬停与键盘焦点同一套视觉。
+- **守卫**：`scripts/test-pdf-links.mjs` 从 **97 项扩到 111 项**（+11 条 UI
+  接线、+2 条 CSS，另把旧“热区按钮类名”改判为 template class）。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓；PDF 全量 **32 份 1704 项全过**。
+工作树未提交；本轮没有改 PDF 链接的解析/写回语义，只加了清单与热区的联动。
+
+## v0.325（沿 Weavon 的导航线，让页码框接受印刷页标签）
+
+Weavon 把 `/Outlines` 和链接当成 PDF 的一等导航状态。本项目 v0.319 起读 PageLabels，
+v0.320 把它接到大纲目标，v0.324 接到本页链接清单；只剩工具栏页码框仍是
+`type=number`，只会物理页跳转。本轮补最后一段：输入 `iv`、`A-1` 也能直接跳。
+
+- **改前**：页码框只接受数字，且每敲一个键就 `Number()` 后跳页；想按前言页标签
+  `iv` 跳转，只能先在侧栏找到它对应的物理第 4 页，再回来输 `4`。
+- **改后**：页码框改成文本输入，接受三类写法：
+  - PageLabels 精确标签：`iv`、`A-1`；标签大小写不一致时，只有整份文档里
+    唯一匹配才认；
+  - 物理页号：`4`；越界按页数夹到 `[1, N]`；
+  - 大纲目标写法：`p.4`，按物理页 4 接住。
+  - 回车或失焦提交，`Escape` 恢复当前页；认不出时状态栏说“页码或页标签无效”，
+    并把输入恢复成当前物理页号，不静默吞掉。
+  - 当前页变化（滚动、按钮、大纲、链接）时，输入框回填物理页号；印刷标签仍由
+    旁边胶囊显示，不把输入框本身变成第二份标签状态。
+- **纯函数**：`src/lib/pdf-page-labels.ts` 新增
+  `pdfPageFromInput(labels, input, pageCount)`：
+  - 先 `trim`；空输入、`pageCount < 1` 返回 `null`；
+  - 先按 PageLabels 精确匹配，重复标签取第一处；没有精确命中再按大小写不敏感
+    匹配，只有唯一命中才返回；
+  - 标签不存在时接受 `^\d+$` 与 `^p\.\d+$`，转成物理页并夹到页数；`0`、负数、
+    非安全整数、未知字母返回 `null`；
+  - 标签数组只读，不改输入；超出 `pageCount` 的标签不参与匹配。
+- **接线**：`PdfViewer.tsx` 新增 `pageInput` 草稿与 `commitPageInput`；输入框
+  `type="text"`，`aria-label="页码或页标签"`，占位随是否有 PageLabels 在
+  “页码/标签”和“页码”之间切换；`index.css` 把 `.pdf-page-input` 从 56px 扩到
+  72px，并加 `font-variant-numeric: tabular-nums`。
+
+边界：只读 `/PageLabels`，不写标签、不改页序；数字标签优先于物理页号（例如
+标签为 `10/11/12` 时输入 `11` 跳标签所属页，而不是物理第 11 页）；大小写不敏感
+只用于唯一匹配，歧义时宁可回退数字也不猜。
+
+**守卫**：`scripts/test-pdf-page-labels.mjs` 从 **44 项扩到 80 项**（+36：22 条纯
+函数、13 条 UI 接线、1 条 CSS）。纯函数覆盖精确/大小写/空白、罗马标签、数字页、
+数字标签优先、`p.4`、空输入、未知标签、0/负数/越界、无页数、重复标签、大小写
+歧义、越界标签与非字符串标签；UI 覆盖草稿状态、当前页回填、纯函数提交、
+Enter/Escape/失焦、无效状态句、夹页、可访问名与文本输入。真实 PDF 探针的
+PageLabels 为 `i/ii/iii/A-1..A-4`，实测 `iii→3`、`A-4→7`、`a-4→7`、`p.4→4`、
+`99→7`、`zz→null`。两处旧守卫随本轮语义更新：`test-pdf-nav` 不再断言每键
+`Number.isFinite` 跳页，改判“提交走 `commitPageInput` 且 onChange 不直跳”；
+`test-pdf-page-position` 接受 v0.324 虚拟化后的 `data-page` 真实页壳选择，仍禁止
+逐页 `querySelectorAll` 循环；两文件项数分别保持 34 / 26。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（48.38s，5628 modules，较上轮无新增
+模块）；PDF 定向回归 **32 份 1690 项全过**——`test-pdf-page-labels` 80 项、其余
+31 份 1610 项未回退。本轮改 `src/lib/pdf-page-labels.ts`、
+`src/components/PdfViewer.tsx`、`src/index.css`、`scripts/test-pdf-page-labels.mjs`、
+`scripts/test-pdf-nav.mjs`、`scripts/test-pdf-page-position.mjs` 与 README；Writer、
+Impress、Sheet、首页及 Rust 零改动。
+
+## v0.324（借鉴 Weavon 的链接导航，补属性页本页链接清单）
+
+Weavon 的 embedded PDF engine 会写 `/Outlines` 与链接（[Weavon README](https://github.com/weavon/weavon)）。
+本项目的 PDF 页面上已有链接热区，也能点开外链或跳页，但属性页一直只有文档级信息：
+读者看不到“这一页有几条链接、分别是外部还是页内、页内目标在哪”。本轮补一层
+**当前页链接清单**，只整理已读到的 `/Link` 热区，不新增链接编辑。
+
+- **改前**：链接只以页面叠加层存在；属性页没有本页链接数量、类型或目标，页内链接
+  跳到 `p.4` 时也看不到印刷页标签。
+- **改后**：属性页在“当前页字体”之后、“当前页结构”之前增加“本页链接 N”：
+  - 每行一个类型胶囊：安全外链显示 `外部`，页内目标显示 `页内`；
+  - 外链原样显示已过白名单的 URL；页内目标复用 PageLabels，显示 `p.4`、
+    `p.4 · iv` 或 `p.4 · A-1`；
+  - 点击整行走现有 `openPdfLink(l)`，不另写一套跳转/开外链逻辑；
+  - 本页没有链接时显示“本页没有链接”；底部提示外链已过
+    `http/https/mailto/tel` 白名单，页内目标复用 PageLabels。
+- **纯函数**：`src/lib/pdf-links.ts` 新增 `PdfLinkTargetLike` 与
+  `pdfLinkTargetLabel(link, labels)`：
+  - 先走 `sanitizePdfLinkUrl(link.url)`，安全 URL 原样返回，且优先于页内目标；
+  - 没有安全 URL 时，只有 `targetPage` 是有限数且 `>= 1` 才走
+    `pdfPageTargetLabel(labels, targetPage)`；
+  - `0`、负数、`NaN`、`Infinity`、空对象都返回空串，不伪造目标。
+- **接线**：`PdfViewer.tsx` 用 `infoLinks = links.filter(l => l.page === curPage)`
+  取当前页链接；属性页渲染 `.pdf-info-links`，目标文本走
+  `pdfLinkTargetLabel(l, pageLabels)`，类型胶囊按 `l.url` 区分外部/页内。
+  侧栏仍是 5 个标签，没有为本轮新增 `links` 页。`index.css` 新增
+  `.pdf-info-links`、`.pdf-info-link`、`.pdf-link-kind`、`.pdf-link-text` 与提示行，
+  链接目标单行省略，宽度按 180px 侧栏收紧。
+
+边界：只读当前页已解析的 `/Link` 热区；不解析 `/Outlines`、不生成新链接、不改
+链接矩形或目标，也不把链接写回 PDF。外链白名单只决定“能否显示/打开”，不证明
+远端地址安全；页内目标依赖 PageLabels，标签缺失时退回物理页号。
+
+**守卫**：`scripts/test-pdf-links.mjs` 从 **75 项扩到 97 项**（+22：10 条纯函数、
+8 条 UI 接线、4 条 CSS）。纯函数覆盖安全外链、非法外链、外链优先、页内目标、
+无 PageLabels、小数页、第 0 页、`NaN`、空对象；UI 覆盖按页筛选、标题计数、
+目标纯函数、外部/页内胶囊、统一点击入口、空态、白名单提示与“不新增侧栏标签”。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（2m30s，5628 modules，较上轮无新增
+模块）；PDF 定向回归 **32 份 1654 项全过**——`test-pdf-links` 97 项、其余 31 份
+1557 项未回退。本轮改 `src/lib/pdf-links.ts`、`src/components/PdfViewer.tsx`、
+`src/index.css`、`scripts/test-pdf-links.mjs` 与 README；Writer、Impress、Sheet、
+首页及 Rust 零改动。
+
+## v0.323（借鉴 Weavon 的字体子集，补当前页字体使用）
+
+Weavon 的 embedded PDF engine 会写 Unicode 字体子集（[Weavon README](https://github.com/weavon/weavon)）。
+本项目属性页已有文档信息、语言、XMP 与结构树，但没有一层“这一页用了哪些字体”的
+只读清单：读者看不到实际字体名、字符覆盖、文字高度或 Type3 标记。本轮补**当前页
+字体使用**，明确不判断字体文件是否嵌入。
+
+- **改前**：属性页只有文档级信息；`getTextContent()` 的内部 `g_d0_f1` 与字体对象
+  完全不可见，粗体/斜体/Type3 也只能靠肉眼猜。
+- **改后**：属性页在“可访问性基线”和“当前页结构”之间增加“当前页字体”：
+  - 每行显示实际字体名（如 `Helvetica`、`Times-Roman`），内部名放 `title`
+  - `子集`：字体名带六位大写字母 + `+` 前缀时显示，并去掉前缀展示可读名
+  - `Type3`、`粗`、`斜`：来自 pdf.js 字体对象的 `isType3Font / bold / italic`
+  - 一行统计：回退族（如 `sans-serif`）、`N 字 / M 段`、文字高度范围
+  - 无文字层时显示“这一页没有可抽取的文字层”，不自动 OCR。
+- **纯函数**：新增 `src/lib/pdf-fonts.ts`：
+  - `pdfFontSubsetName(name)`：识别六位大写前缀，返回去前缀的 `label` 与 `subset`；
+    五位/小写/空前缀不误判。
+  - `pdfFontUsage(items, styles, faces)`：按 `fontName` 聚合文字项，只统计非空白
+    字符与文本段；`height` 只当文字高度，不冒充排版字号；字体对象缺失时退回
+    `styles.fontFamily` 或内部 `fontName`；按字符数降序、字体名次序稳定排序。
+- **接线**：`PdfViewer.tsx` 在属性页按当前页读取 `getTextContent()`；为解析字体对象
+  再走一次 `getOperatorList()`，从 `page.commonObjs.get(fontName)` 取 `name /
+  loadedName / fallbackName / bold / italic / isType3Font`。`fontSeq` 在换页/换文档/
+  离开属性页时作废旧请求；单个字体对象失败只回退，不影响整页字体清单。
+  `index.css` 新增 `.pdf-info-fonts`、`.pdf-font-*`，按 180px 侧栏收紧。
+
+边界：只读当前页文字层与 pdf.js 字体对象；不读字体文件、不判断是否嵌入、不做
+子集完整性校验。`子集` 只按字体名六位大写前缀判断，`height` 是 pdf.js 文字项高度，
+不是排版磅值，也不证明字体许可或字形覆盖完整。
+
+**守卫**：新增 `scripts/test-pdf-fonts.mjs` **45 项**——21 条纯函数（8 条子集前缀、
+13 条字体聚合：空输入、非数组、按字体汇总、未知字体、缺 fontName、非法高度、
+styles 回退、loadedName/name 优先级、空白文字、排序、输入不可变），20 条 UI 接线
+（状态/序号、只在属性页读取、getTextContent、getOperatorList、commonObjs、纯函数、
+换页作废、清单/标记/统计/边界文案），4 条 CSS。真实 PDF 用 pdf-lib 写 Helvetica
+与 Times，pdf.js 从内部 `g_d0_f1/f2` 解析出 `Helvetica / Times-Roman`，字符数与
+高度范围符合预期。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（37.17s，5628 modules，较上轮 +1 模块）；
+PDF 定向回归 **32 份 1632 项全过**——`test-pdf-fonts` 45 项、`test-pdf-struct` 207 项、
+`test-pdf-page-labels` 44 项，其余 29 份 1336 项未回退。本轮新增
+`src/lib/pdf-fonts.ts`、`scripts/test-pdf-fonts.mjs`，改
+`src/components/PdfViewer.tsx`、`src/index.css` 与 README；Writer、Impress、Sheet、
+首页及 Rust 零改动。
+
+## v0.322（借鉴 Weavon reader 的 headings 补 H1-H6 跳级提示）
+
+Weavon 的 reader-pdf 从 tagged PDF 抽 headings（[Weavon README](https://github.com/weavon/weavon)）。
+本项目结构树已经有 `H1-H6` 角色，但只显示单行文字：读者看不出整页的标题层级是否
+从 `H1` 直接跳到 `H3`。本轮补一层**只读标题层级序列**，不按字号猜标题，也不生成
+结构树。
+
+- **改前**：结构树汇总没有标题数量，也没有层级序列；`H4` 只显示成“标题 4”。
+- **改后**：结构树汇总追加：
+  - `· 标题 N`（悬停显示 `H1..H6` 各级数量与首级，例如 `首级 H2`）
+  - `· 跳级 M`（按结构树深度优先顺序，当前标题比前一个有级别标题高两级以上）
+  - 发生跳级的标题行显示橙色 `跳级` 胶囊；逐级下降、同级重复不提示。
+- **纯函数**：`src/lib/pdf-struct.ts` 新增：
+  - `pdfStructHeadingLevel(role)`：`H1-H6` 返回 `1-6`；单角色 `H` 返回 `0`；
+    `H7/H10/P/空` 返回 `null`。
+  - `pdfStructHeadingStats(tree)`：统计 `headings / h1..h6 / generic / firstLevel /
+    jumps`；只有前一个有级别标题存在时才判跳级，首个 `H3` 记 `firstLevel=3` 但不
+    记跳级；单独 `H` 不计入 `headings`，也不重置前级。
+  - `pdfStructHeadingJumpKeys(tree)`：同一遍历顺序返回跳级标题的路径键，供行内胶囊
+    使用，不把统计和 UI 路径各写一套。
+- **接线**：`PdfViewer.tsx` 用 `useMemo` 从 `structTree` 算 `structHeading` 与
+  `structHeadingJumps`；汇总只读展示，标题行在列表胶囊后按需显示 `跳级`；
+  `index.css` 新增 `.pdf-struct-heading-jump`，沿用缺表头/缺列表的警示色。
+
+边界：只按结构树里的 `H1-H6` 角色与深度优先顺序统计；不从字号、加粗或版面块推断
+标题，不把“首个标题不是 H1”判成跳级，也不检查视觉阅读顺序。`跳级` 是结构提示，
+不推断整份 PDF/UA 失败，不生成或修补 `/StructTreeRoot`。
+
+**守卫**：`scripts/test-pdf-struct.mjs` 从 182 项扩到 **207 项**（+25）——17 条纯函数
+（空树、无标题、`H1/H6`、单独 `H`、`H7/H10/P/空`、首级 `H3`、逐级下降、跳两级、
+单独 `H` 不重置序列、跳级路径、输入不可变），7 条 UI 接线（两个 `useMemo`、标题数、
+跳级数、行内胶囊、H1-H6 口径、单独 H 不计级），1 条 CSS。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（294s，5627 modules，与 31 份回归并行）；
+PDF 定向回归 **31 份 1587 项全过**——`test-pdf-struct` 207 项，
+`test-pdf-page-labels` 44 项，其余 29 份 1336 项未回退。本轮改
+`src/lib/pdf-struct.ts`、`scripts/test-pdf-struct.mjs`、
+`src/components/PdfViewer.tsx`、`src/index.css` 与 README；Writer、Impress、Sheet、
+首页及 Rust 零改动。
+
+## v0.321（借鉴 Weavon 的 tagged list 补 L/LI/Lbl/LBody 覆盖）
+
+Weavon 的 reader-pdf 把 tagged PDF 的 headings / paragraphs / lists / tables 当作基本
+语义块（[Weavon README](https://github.com/weavon/weavon)）。本项目已有结构树、图 Alt
+和表头覆盖，但 `L / LI / Lbl / LBody` 只显示角色名：读者看得到“列表项”，看不出
+它缺标签还是缺正文。本轮补一层**只读列表结构覆盖**，不生成标记、不写结构树。
+
+- **改前**：结构树忽略列表语义；`LI` 缺 `Lbl` 或 `LBody` 时没有任何汇总或行内提示。
+- **改后**：结构树汇总在表统计后追加：
+  - `· 列表 N`（悬停显示 `项 M · Lbl X · LBody Y`）
+  - `· 缺标签 K`（`LI` 的直属子节点没有 `Lbl`）
+  - `· 缺正文 J`（`LI` 的直属子节点没有 `LBody`）
+  - 对应 `LI` 行显示橙色 `缺 Lbl` / `缺正文` 胶囊；两类都缺时两枚都显示。
+- **纯函数**：`src/lib/pdf-struct.ts` 新增：
+  - `pdfStructIsList(role)`：只认去空白、大小写不敏感的 `L`，不把 `LI` 当列表。
+  - `pdfStructListStats(tree)`：统计 `lists / items / withLabel / missingLabel /
+    withBody / missingBody`；嵌套 `L` 分开统计，外层不把内层项算进来；
+    `missing = items - with`。
+  - `pdfStructListItemMissing(node)`：非 `LI` 返回 `null`；只看 `LI` 的直属子节点，
+    包在 `Div`/`Span` 里的 `Lbl` 不算标准直属标签。
+- **接线**：`PdfViewer.tsx` 用 `useMemo` 从 `structTree` 算 `structList`；汇总只读展示，
+  `LI` 行在表头胶囊后按需显示列表缺失胶囊；`index.css` 新增
+  `.pdf-struct-list-missing`，与缺表头胶囊同一套警示色。
+
+边界：只按 `L → LI` 的直属 `Lbl/LBody` 做覆盖统计；不解析列表编号样式、不判断
+`Lbl` 文本是否为项目符号、不检查 `LI` 的阅读顺序，也不生成或修补结构树。缺 `Lbl` /
+缺正文只说明当前结构树缺这两个角色，不推断整份 PDF/UA 失败。
+
+**守卫**：`scripts/test-pdf-struct.mjs` 从 157 项扩到 **182 项**（+25）——15 条纯函数
+（空树、无列表、`L/LI` 边界、大小写、`LI` 同时/分别缺 `Lbl`/`LBody`、空 `LI`、
+`Div` 包裹的非直属标签、非 `LI`/null、嵌套列表、输入不可变），9 条 UI 接线
+（`structList` 纯函数、`LI` 缺失判定、列表数、缺标签、缺正文、两枚行内胶囊、
+直属子节点口径、不冒充 PDF/UA 失败），1 条 CSS。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（169s，5627 modules，与 31 份回归并行）；
+PDF 定向回归 **31 份 1562 项全过**——`test-pdf-struct` 182 项，`test-pdf-page-labels`
+44 项，其余 29 份 1336 项未回退。本轮改 `src/lib/pdf-struct.ts`、
+`scripts/test-pdf-struct.mjs`、`src/components/PdfViewer.tsx`、`src/index.css` 与
+README；Writer、Impress、Sheet、首页及 Rust 零改动。
+
+## v0.320（借鉴 Weavon 的 `/Outlines` 给大纲行补目标页与 PageLabels）
+
+Weavon 的输出侧把 `/Outlines` 当成一等导航（[Weavon README](https://github.com/weavon/weavon)）。
+v0.319 已把 `PageLabels` 接到页列表和工具栏，但大纲行仍只在 `title` 里写“第 N 页”：
+读者看得到章节名，却看不到它落到哪个物理页、书上印的是不是 `iv`。本轮把两者接在
+一起，不改 `/Outlines`，也不改页序。
+
+- **改前**：大纲行只有标题和跳转按钮；筛选态与正常态都只在鼠标悬停时提示
+  `第 N 页`，目标页与印刷页标签都不可见。
+- **改后**：每条有目标的大纲行在标题右侧显示一枚短目标胶囊：
+  - 无 PageLabels 或标签与物理页号相同：`p.4`
+  - 标签不同：`p.4 · iv`、`p.4 · A-1`
+  - 无跳转目标：不显示胶囊，按钮仍禁用
+  - 胶囊在按钮内部，点标题或胶囊都走同一个 `gotoPage(page)`；标题按可用宽度省略，
+    胶囊 `max-width:92px` 自保，长标签不挤掉章节名。`title` 同时写物理页与标签，
+    例如 `第 4 页 · 标签 A-1`。
+- **纯函数**：`src/lib/pdf-page-labels.ts` 新增 `pdfPageTargetLabel(labels, page)`。
+  只接受 `number`，`null`/`undefined`/0/负页/NaN/Infinity 返回空串；小数页向下取整；
+  再用 `pdfPageLabelBadge` 判断标签是否与物理页号不同，避免普通的 `1/2/3` 重复。
+  函数不改输入。
+- **接线**：`PdfViewer.tsx` 的筛选态 `shownOutline` 与正常态 `visibleOutline` 两条
+  渲染路径都计算同一枚目标；正常态保留折叠按钮/占位与层级缩进，筛选态保留扁平缩进；
+  `pageLabels` 只读，不因大纲渲染发起额外 PDF 操作。`.pdf-outline-item` 改为 flex，
+  新增 `.pdf-outline-title`（可省略）与 `.pdf-outline-target`（不收缩胶囊）。
+
+边界：目标页只取 pdf.js 已解析的 `o.page`，不解析 `/Outlines` 目标对象、不推断
+命名目标或远程跳转；没有目标的条目仍不显示胶囊。短目标是导航提示，不替代页列表
+的完整页标签，也不验证页标签与纸质书印刷页码是否一致。
+
+**守卫**：`scripts/test-pdf-page-labels.mjs` 从 32 项扩到 **44 项**（26 条纯函数 +
+15 条 UI 接线 + 3 条 CSS）——新增 6 条 `pdfPageTargetLabel` 纯函数（null、无标签、
+带标签、同页号抑制、非法页、小数页），4 条 UI 守卫（两路都取目标、两路都渲染胶囊、
+title 带标签、标题与胶囊分开），2 条 CSS（标题省略号、胶囊不换行）。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（101s，5627 modules，无新增构建模块）；
+PDF 定向回归 **31 份 1537 项全过**——`test-pdf-page-labels` 44 项，其余 30 份 1493 项
+未回退（含 `test-pdf-sidebar-rows` 21 项）。本轮改 `src/lib/pdf-page-labels.ts`、
+`scripts/test-pdf-page-labels.mjs`、`src/components/PdfViewer.tsx`、`src/index.css`
+与 README；Writer、Impress、Sheet、首页及 Rust 零改动。
+
+## v0.319（借鉴 Weavon 的导航补 PageLabels 印刷页码）
+
+Weavon 的输出侧把 `/Outlines` 当成一等导航（[Weavon README](https://github.com/weavon/weavon)）。
+PDF 自己还有一层 `PageLabels`（印刷页码）：前言常用 `i/ii`，正文用 `1/2`，附录用
+`A-1`。本项目此前侧栏和工具栏只显示物理页号，读者看到“第 4 页”却不知道书上印的是
+`iv`。本轮补一层**只读 PageLabels**，不改页序、不写 `/PageLabels`。
+
+- **改前**：页列表每行固定“第 n 页”，工具栏固定“cur / total”；PDF 里声明的
+  `i / ii / A-1` 完全不可见。
+- **改后**：页列表在页号后显示页标签胶囊；当前页工具栏也显示同一枚标签。只有标签
+  与物理页号不同才显示，避免普通 PDF 每行重复“1、2、3”；标签太长时按 72px 省略。
+- **纯函数**：新增 `src/lib/pdf-page-labels.ts`。`pdfPageLabelAt(labels, page)` 把
+  pdf.js `getPageLabels()` 的 1-based 数组映射到物理页号：越界、第 0 页、负页、
+  NaN/Infinity、非字符串、空白都返回空串；字符串先 trim。`pdfPageLabelBadge` 只在
+  标签与 `String(page)` 不同时返回，保留 `01` 这类前导零差异。函数不改输入。
+- **接线**：`PdfViewer.tsx` 换文档时读一次 `doc.getPageLabels()`；失败/未声明静默
+  退回物理页号，不影响正文与导航；页行 `useMemo` 增加 `pageLabels` 依赖但仍不依赖
+  `curPage`，换页只改 active class 的 v0.280 约束不变。
+
+边界：只读 `getPageLabels()` 的字符串，不解析原始 `/PageLabels` 数字树，不验证标签
+是否与书上印刷页码一致，不生成/修补 `/PageLabels`，也不改页序或页面内容；没有
+PageLabels 的 PDF 仍显示物理页号，标签重复/空白时按 pdf.js 返回值原样处理。
+
+**守卫**：新增 `scripts/test-pdf-page-labels.mjs` 32 项——20 条纯函数守卫（缺省/
+空数组/0 页/负页/NaN/Infinity/越界/小数页、trim、非字符串、罗马数字、前缀标签、
+同页号抑制、前导零、输入不可变）与 11 条 UI 接线守卫（换文档读取、失败静默、
+侧栏逐页映射、页行依赖、工具栏当前页、title、只读不写），另 1 条 CSS。真 PDF 用
+pdf-lib 写 7 页 `/PageLabels`（`i/ii/iii/A-1…A-4`），pdf.js `getPageLabels()` 读回
+后逐页映射通过。回归时同步更新 `test-pdf-sidebar-rows` 的依赖断言，仍禁止
+`curPage` 进入页行依赖。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（37.83s，5627 modules，较上轮 +1 模块）；
+PDF 定向回归 **31 份 1525 项全过**——新增 `test-pdf-page-labels` 32 项，v0.318 的
+其余 30 份 1493 项未回退（含 `test-pdf-sidebar-rows` 21 项）。本轮新增
+`src/lib/pdf-page-labels.ts`、`scripts/test-pdf-page-labels.mjs`，改
+`src/components/PdfViewer.tsx`、`src/index.css`、`scripts/test-pdf-sidebar-rows.mjs`
+与 README；Writer、Impress、Sheet、首页及 Rust 零改动。
+
+## v0.318（借鉴 Weavon 的 PdfPageFallback / 扫描页警告）
+
+Weavon 的 PDF 输入侧明确写着：reader 不做 OCR；只有图片没有文字的页面走
+`PdfPageFallback`，或给出 `W_PDF_SCANNED_PAGE_NEEDS_OCR`
+（[Weavon README](https://github.com/weavon/weavon)）。本项目已有本地 OCR，但打开
+OCR 面板时读者不知道这一页到底有没有文字层、有没有图片，空白页也会被当成扫描页
+去试识别。本轮补一层**当前页文字层 / 图片绘制检测**，只给判断，不自动 OCR。
+
+- **改前**：OCR 面板只有语言选择与“识别本页”；用户要按下去才知道结果，分不清
+  “文本页”“图片扫描页”“空白/纯矢量页”。
+- **改后**：打开 OCR 面板或换页时，面板显示一行检测结果：
+  - `PDF 文字层：约 N 字 · 图片绘制 M 次；已有文字层，OCR 按需使用`
+  - `PDF 文字层：无 · 图片绘制 M 次；疑似扫描页，建议用「识别本页」`
+  - `PDF 文字层：无 · 未检测到图片绘制；可能空白页或纯矢量页`
+  - 读取中显示“正在检测本页文字层与图片绘制…”，失败显示检测错误；疑似扫描页用
+    警示色。识别按钮仍由用户手动按，绝不自动跑 OCR。
+- **纯函数**：新增 `src/lib/pdf-page-scan.ts`。`pdfPageTextChars(items)` 累加文字项里
+  去掉空白后的 UTF-16 code unit 数；`pdfPageScan(textChars, imageOps)` 返回
+  `text` / `scanned` / `graphics`：有文字优先算文本页，无文字但有图片绘制算疑似
+  扫描页，两者都没有算空白或纯矢量页。计数做负数夹零、小数向下取整、非有限数归零；
+  函数不改输入，也不读像素。
+- **接线**：`PdfViewer.tsx` 的 `scanCurrentPage(doc, page)` 用
+  `Promise.all([getTextContent(), getOperatorList()])` 取文字项与页面 operator，
+  统计 `paintImageXObject`、inline image、image mask 及其 group/repeat 变体的绘制
+  次数；只在 OCR 面板打开时按当前页触发，换页/换文档/关面板用 `ocrScanSeq` 作废
+  在途结果；不把图片绘制次数说成唯一图片数，也不把“疑似”说成扫描件鉴定。
+
+边界：只按 pdf.js 文字项与页面图片绘制 operator 做启发式分类；不读像素、不做
+OCR、不联网；不判断图片是否真是扫描图、不判断文字是否为乱码、不验证页面是否
+需要 OCR 才可访问；纯矢量页可能被归到 `graphics`，空白页也是；OCR 结果仍只进
+本地搜索缓存，不写回 PDF。
+
+**守卫**：新增 `scripts/test-pdf-page-scan.mjs` 33 项——14 条纯函数守卫（缺省/
+空白/非字符串文字项、文本页、图片页、空白页、负数/小数/NaN/Infinity、输入不可变）
+与 17 条 UI 接线守卫（OCR 面板打开才检测、换页重跑、并行取文字与 operator、
+图片绘制 op 统计、纯函数分类、请求序号、卸载作废、三类文案、不读像素、不自动
+OCR），另 2 条 CSS。另用 pdf-lib 造三份真 PDF 经 pdf.js 实测：文本页 `text`
+（5 字）、图片无文字页 `scanned`（1 次图片绘制）、空白页 `graphics`。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（52.86s，5626 modules，较上轮 +1 模块）；
+PDF 定向回归 **30 份 1493 项全过**——新增 `test-pdf-page-scan` 33 项，v0.317 的
+其余 29 份 1460 项未回退。本轮新增 `src/lib/pdf-page-scan.ts`、
+`scripts/test-pdf-page-scan.mjs`，改 `src/components/PdfViewer.tsx`、`src/index.css`
+与 README；Writer、Impress、Sheet、首页及 Rust 零改动。
+
+## v0.317（借鉴 Weavon 的 Tagged 表格表头覆盖）
+
+Weavon 的 embedded PDF engine 直接写 tables，并给 PDF 写 accessibility tags
+（[Weavon README](https://github.com/weavon/weavon)）。tagged PDF 的表格语义落在
+`Table` / `TR` / `TH` / `TD`；v0.315 已经统计了 Figure 的 Alt 覆盖，但结构树里的
+表格只有节点行，没有“这张表有没有表头单元格”的基线。本轮补一层**只读的 TH 表头
+覆盖**，只统计、不生成、不修补。
+
+- **改前**：结构树能看到 `Table → TR → TD`，但汇总只有节点总数；一张全是 `TD`
+  的表看起来和带 `TH` 的表一样，读者要自己逐行找表头。
+- **改后**：结构树汇总增加“表 N”；有缺口时再增加“缺表头 M”，title 里带
+  `行 / TH / TD` 计数；每个没有自己 `TH` 的 `Table` 行显示橙色“缺表头”胶囊。
+  底部说明补上“表头只按 Table 子树里的 TH 统计，缺表头不推断整份 PDF/UA 失败”。
+- **纯函数**：`pdf-struct.ts` 新增 `pdfStructIsTable(role)`、
+  `pdfStructTableHasHeader(table)` 与 `pdfStructTableStats(tree)`。角色按 trim 后
+  小写比较；统计每张表自己的 `TR` / `TH` / `TD`；遍历到嵌套 `Table` 就停，嵌套表
+  单独计数，外层不拿内层表头；表外的 `TH` 不算任何表的表头；函数不改输入。
+- **接线**：`PdfViewer.tsx` 用 `useMemo` 从当前 `structTree` 派生表头汇总，并从
+  当前显示行里标出缺表头的 Table 节点；不新增异步读取、不新增页签、不参与标注/
+  属性/页面写回。
+
+边界：只覆盖当前页、当前结构树；只判断 Table 子树里有没有 `TH`，不检查
+`Scope`、`Headers`/`ID` 关联、跨行跨列、题注、阅读顺序或表头与数据单元格的对应
+关系；不生成表头、不修补结构树、不写任何 PDF 字节；缺表头不等于整份 PDF/UA 失败。
+
+**守卫**：`scripts/test-pdf-struct.mjs` 扩到 157 项（较 v0.316 的 133 项 +24）——
+16 条纯函数守卫（空树/无表树零值、样例 TD-only 表、有 TH 表、嵌套表分开统计、
+外层不拿内层 TH、表外 TH 忽略、表内深层 TH、大小写与空白、输入不可变）与 7 条 UI
+接线守卫（汇总走纯函数、逐表判定、表数/缺表头文案、Table 行胶囊、边界文案、
+TH 统计说明），另加 1 条缺表头胶囊 CSS。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（1m11s，5625 modules）；PDF 定向回归
+**29 份 1460 项全过**——`test-pdf-struct` 157 项（+24），v0.316 的其余 28 份
+1303 项未回退。本轮改 `src/lib/pdf-struct.ts`、`src/components/PdfViewer.tsx`、
+`src/index.css`、`scripts/test-pdf-struct.mjs` 与 README；无新增模块，Writer、
+Impress、Sheet、首页及 Rust 零改动。
+
+## v0.316（借鉴 Weavon 的文档 /Lang 读取）
+
+Weavon 的 embedded PDF engine 把 PDF/UA-1 的 accessibility tags 与 alt text 当作
+输出侧的一等状态（[Weavon README](https://github.com/weavon/weavon)）。PDF/UA 的
+文档级语言落在 catalog 的 `/Lang`，是整份文档的语言基线。本项目 v0.310 只在当前页
+结构树的节点行上显示 `Lang`，属性页没有“整份文档声明的语言”；本轮补一层**只读
+文档 `/Lang`**，让这份基线可见，但仍不把它说成 PDF/UA 合规。
+
+- **改前**：属性页的“可访问性基线”只有标题与 `/MarkInfo` 的 Marked/Suspects；
+  结构树节点上的 `Lang` 是逐节点的，读者看不到文档级 `/Lang` 是否存在。
+- **改后**：属性页增加“文档语言（/Lang）”一行，显示“读取中… / 未声明 /
+  读取失败 / 实际标签”；有标签时为绿色，未声明或读取失败为橙色。title 明确
+  “只读，不验证 BCP-47”。底部免责声明改为“只读信息字典、/MarkInfo 与第一页
+  /Lang；PDF/UA 还需要完整结构树、替代文本与一致性校验，这里不冒充合规认证”。
+- **纯函数**：`pdf-info.ts` 新增 `pdfDocumentLanguage(tc)`。只接受字符串，`trim()`
+  后返回；缺 `lang`、空串、空白、数字等非字符串一律返回空串；不验证 BCP-47，
+  不把“有语言标签”当成 PDF/UA 合规。函数不改输入。
+- **接线**：`PdfViewer.tsx` 新增 `pdfLang`、`pdfLangError` 与按文档缓存的
+  `docLangRef`。`loadDocLang(doc)` 只在缓存不是当前 doc 时调用
+  `doc.getPage(1).getTextContent()`，从返回的 `TextContent.lang` 取文档 `/Lang`，
+  同一文档的属性刷新复用缓存；`loadPdfInfo` 在元数据 / `/MarkInfo` / XMP 设置后
+  后台触发，不阻塞属性页主信息；`infoLoadSeq` 作废旧请求，换文档时复位语言状态与
+  缓存；语言读取失败只置 `pdfLangError`，不把整页属性判失败。
+- **不写**：不生成、不修改 `/Lang`，不写 XMP `dc:language`，不修补结构树。
+
+边界：只读第一页 `TextContent.lang` 暴露的文档级 `/Lang`；不读 XMP
+`dc:language`，不检查每页或每个结构节点的语言继承，不验证 BCP-47，不扫描全文
+语言，也不做 OCR；扫描件没有文本层仍可能有 `/Lang`，但本读取不依赖 OCR。读取
+失败与“未声明”分开显示，不把“读到了标签”说成整份 PDF/UA 通过。
+
+**守卫**：`scripts/test-pdf-doc-info.mjs` 扩到 107 项（较 v0.315 的 90 项 +17）——
+8 条纯函数守卫（null/undefined/缺 `lang`/trim/BCP-47 原样/空白/数字不硬转/null 值）
+与 9 条 UI 接线守卫（`pdfDocumentLanguage(tc)`、第一页 `getPage(1)` +
+`getTextContent()`、`docLangRef` 按 doc 缓存、`loadDocLang(d)`、语言/错误状态、
+换文档复位、属性页文案、`不验证 BCP-47`、免责声明更新）。另用 pdf-lib 造了一份
+`/Lang=zh-CN` 的真 PDF，经 pdf.js 实读 `TextContent.lang` 为 `zh-CN`。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（2m22s，5625 modules）；PDF 定向回归
+**29 份 1436 项全过**——`test-pdf-doc-info` 107 项（+17），v0.315 的其余 28 份
+1329 项未回退。本轮改 `src/lib/pdf-info.ts`、`src/components/PdfViewer.tsx`、
+`scripts/test-pdf-doc-info.mjs` 与 README；无新增模块、无 CSS 改动，Writer、
+Impress、Sheet、首页及 Rust 零改动。
+
+## v0.315（借鉴 Weavon 的 Figure 替代文本覆盖）
+
+Weavon 的 embedded PDF engine 会给图写 accessibility tags 与 alt text
+（[Weavon README](https://github.com/weavon/weavon)）。v0.310 已经能读当前页
+`/StructTreeRoot` 并逐节点显示 `Alt`，但读者要自己数“哪些图没有 Alt”；本轮补一层
+**Figure 的 Alt 覆盖**，只统计、不生成、不写回。
+
+- **改前**：结构树里有 `Figure` 节点、也有 `Alt: …` 行，但汇总只写“Alt 节点数”
+  （连文档节点的 Alt 也计入），看不出图的总数与缺口。
+- **改后**：结构树汇总增加“图 N”，有缺口时再增加“缺 Alt M”；每个缺 `/Alt` 的
+  `Figure` 行显示橙色“缺 Alt”胶囊，title 明确“不等于整份 PDF/UA 失败”。
+- **纯函数**：`pdf-struct.ts` 新增 `pdfStructIsFigure(role)` 与
+  `pdfStructFigureAltStats(tree)`。角色按 trim 后小写比较，只认标准 `Figure`；
+  `/Alt` 为空或只有空白算缺；非 Figure 节点上的 Alt（例如 Document/P）不纳入图覆盖；
+  非 Figure 的 Alt 仍由原 `pdfStructSummary.altCount` 统计。函数不改输入。
+- **接线**：`PdfViewer.tsx` 用 `useMemo` 从当前 `structTree` 派生统计，只影响结构树
+  汇总与行内胶囊；不新增异步读取、不新增页签、不参与标注/属性写回。底部说明补上
+  “图 Alt 只按 role=Figure 与 /Alt 统计，缺 Alt 不推断整份 PDF/UA 失败”。
+
+边界：只覆盖当前页、当前结构树；只看 `role=Figure` 与 `/Alt`，不检查嵌套内容、
+`ActualText`、`/StructTreeRoot` 是否完整，也不把“没有缺 Alt”说成 PDF/UA 合规；
+不生成 Alt、不修补结构树、不写任何 PDF 字节。
+
+**守卫**：`scripts/test-pdf-struct.mjs` 扩到 133 项（较 v0.314 的 117 项 +16）——
+空树/无图树零值、样例一图有 Alt、大小写 Figure、`Fig` 不算 Figure、嵌套图、
+空白 Alt 算缺、非 Figure 的 Alt 不纳入图覆盖、输入不可变；以及 UI 的图数/缺口文案、
+每行“缺 Alt”胶囊、边界提示与 `.pdf-struct-alt-missing` CSS。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（16.56s，5625 modules）；PDF 定向回归
+**29 份 1419 项全过**——`test-pdf-struct` 133 项（+16），v0.314 的其余 28 份
+1286 项（含标准声明 42 项）未回退。本轮改 `src/lib/pdf-struct.ts`、
+`src/components/PdfViewer.tsx`、`src/index.css`、`scripts/test-pdf-struct.mjs`
+与 README；Writer、Impress、Sheet、首页及 Rust 零改动。
+
+## v0.314（借鉴 Weavon 的 PDF/A、PDF/UA 声明读取）
+
+Weavon 的 embedded PDF engine 会把 PDF/A-2u、PDF/UA-1 的标记与 XMP 当成输出侧
+的一等状态（[Weavon README](https://github.com/weavon/weavon)）。本项目此前的属性页
+只读信息字典与 `/MarkInfo`，能看到“标记了没有”，看不到文档自己声明的标准；本轮补
+一层**只读 XMP 声明**，让 PDF/A、PDF/UA 的自我声明可见，但仍不把声明当合规认证。
+
+- **改前**：一份由 Weavon 之类工具产出的 PDF/A-2u、PDF/UA-1 文件，属性页只显示
+  标题、作者、Producer、`/MarkInfo` 的 Marked/Suspects，标准声明藏在 XMP 里，
+  读者无从判断文件“自称”是什么标准。
+- **改后**：属性页的“可访问性基线”内新增“标准声明（XMP）”小节，分别显示
+  `PDF/A：PDF/A-2u`、`PDF/UA：PDF/UA-1`；缺项显示“未声明”，并明确写着
+  “只读 XMP 声明；不验证结构树、语言、替代文本、字体嵌入或一致性”。
+- **纯函数**：新增 `src/lib/pdf-standards.ts`。`pdfStandardClaimsFromXmp(xmp, raw?)` 读取
+  `pdfaid:part`、`pdfaid:conformance`、`pdfuaid:part`，键名统一转小写以兼容
+  `PDFAID:Part` 等写法；值只接受字符串或数字，先 trim，part 必须是 1–2 位正整数，
+  PDF/A 的兼容级别允许一字母并转小写。输出形如 `PDF/A-2u`、`PDF/A-1b`、
+  `PDF/UA-1`；缺项或无法识别时返回空串。函数不改写输入，也不产生任何 XMP。
+- **属性形式补读**：pdf.js 的 `Metadata.getAll()` 只收元素形式，遇到常见的
+  `<rdf:Description pdfaid:part="2" pdfaid:conformance="U"/>` 会返回空对象；本轮新增
+  `pdfStandardClaimsFromRawXmp(raw)`，从 `getRaw()` 的原文里补读属性形式，先去掉
+  注释、只认标签内的属性，避免正文里“仿写”的 `pdfaid:part="2"` 被误当声明；
+  对象已有声明时以对象为准，对象缺项才用原文补。
+- **接线**：`PdfViewer.tsx` 在 `loadPdfInfo` 里从 `getMetadata()` 的
+  `meta.metadata` 安全调用 `getAll()` 与 `getRaw()`；XMP 解析抛错只把状态置空，
+  不影响信息字典与 `/MarkInfo` 的展示。`infoStd` 用 `useMemo` 从 `pdfXmp`、
+  `pdfXmpRaw` 派生；换文档时两者一起复位，避免上一份文件的声明串到下一份。
+  XMP 不参与标题/作者写回，也不改变标注、属性保存或任何 PDF 字节。
+- **显示边界**：XMP 声明可能过时、复制而来或由非合规工具写入；本轮只展示“文件
+  自称什么”，不检查 `/StructTreeRoot`、语言标签、Alt 文本、字体嵌入、颜色空间或
+  PDF/A 一致性。只解析 PDF/A 与 PDF/UA 两组字段，不读 `dc:title`、`dc:language`
+  等 XMP；不生成、不修补、不删除 XMP，也不碰 `/MarkInfo`。原文补读只认常见的
+  `pdfaid:` / `pdfuaid:` 前缀，改用其他命名空间前缀的 XMP 不读。
+
+**守卫**：新增 `scripts/test-pdf-standards.mjs`，42 项——空/null/缺项、PDF/A-2u、
+PDF/A-1b、PDF/UA-1、双标准并存、键名大小写、值首尾空白、数字 part、缺 conformance、
+非数字 part、`part 0` 不冒充、数组值不冒充、输入不可变；属性形式、单引号、元素形式、
+原文空值、坏 part、注释仿写、正文仿写、对象缺项用原文补、对象声明优先；以及
+`PdfViewer` 的 XMP/原文状态、`getAll()` 与 `getRaw()` 安全取值、换文档复位、
+`infoStd` memo、两行标准文案、“未声明”回退、免责声明、XMP 不参与写回和
+`.pdf-info-std*` CSS。另用 pdf-lib 造了一份属性形式 XMP 的真 PDF，走 pdf.js
+`getMetadata()` 验过：`getAll()` 为空对象时，`getRaw()` 能补出 `PDF/A-2u` 与
+`PDF/UA-1`。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（14.14s，5625 modules）；PDF 定向回归
+**29 份 1403 项全过**——新增 `test-pdf-standards` 42 项，
+v0.313 的其余 28 份 1361 项未回退。本轮改 `src/lib/pdf-standards.ts`（新增）、
+`scripts/test-pdf-standards.mjs`（新增）、`src/components/PdfViewer.tsx`、
+`src/index.css` 与 README；Writer、Impress、Sheet、首页及 Rust 零改动。
+
+## v0.313（借鉴 Weavon 的未标记 PDF 输入侧：并排短块的表格启发式）
+
+Weavon 的 PDF 输入侧会把未标记页面的版面读成 headings、paragraphs、lists 和
+tables（[Weavon README](https://github.com/weavon/weavon)）。v0.312 补了前三类，
+表格仍会落成正文块；本轮给“并排短块”加一个保守的表格标签，仍不生成单元格、
+不还原合并区，也不声称结构树或 PDF/UA 阅读顺序。
+
+- **改前**：两列表格会被 v0.311 的版面算法拆成左右两个块，v0.312 再把它们标成
+  “正文”，读者能看见文字却看不出它们属于同一张表。
+- **改后**：同一纵向带、至少两行、每行都短的并排块统一标“表格”，并在计数行
+  增加表格数；标签 title 明确写“按并排短块与纵向对齐推断的疑似表格”。
+- **纯函数**：`pdf-layout-kinds.ts` 新增 `pdfLayoutTableIds(blocks)`。候选块至少
+  两行、每行不超过 28 字；同组块的顶部差不超过 `max(2, size*0.35)`、底部差不超过
+  `max(4, size*1.2)`、高度差不超过 `max(6, size*1.6)`、行数差不超过 1，且两两横向
+  不重叠；至少两块才成组。组内块全部标记，组外保持原标签。
+- **优先级**：标题仍优先于表格（表头若字号明显大于正文，会被当标题）；表格优先
+  于列表标记，避免单元格里的 `•`/`1.` 把整块拉回列表。
+- **接线**：沿用 `classifyPdfLayoutBlocks` 的 `counts` 与 `items`，只把 kind 扩为
+  `'heading' | 'list' | 'table' | 'paragraph'`；UI 仍是 `useMemo` 派生，不新增读取、
+  不新增页签，也不参与标注/属性写回。
+
+边界：没有单元格坐标、合并区或行级 y 坐标，所以**单行并排、宽单元格、多行单元格
+高度不一致的表会漏判**；两栏都短的两栏文本可能**误判**为表格，标签只是“疑似”。
+只处理当前页、当前显示的块；不生成表格结构、不写 `/StructTreeRoot`、不做 OCR，
+阅读顺序仍是 v0.311 的近似。
+
+**守卫**：`scripts/test-pdf-layout-kinds.mjs` 扩到 60 项——在 v0.312 的标题/列表/
+正文断言上，新增长短行表格、三列表格、两栏长文不判表、单行并排不判表、底边不
+对齐不判表、横向重叠不判表、表格优先于列表、表格计数与标签文案；以及 UI 的表格
+计数、疑似表格 title、误判边界文案和 `.pdf-layout-kind-table` CSS。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（22.46s，5624 modules）；PDF 定向回归
+**28 份 1361 项全过**——`test-pdf-layout-kinds` 60 项（较 v0.312 +16），其余 27 份
+1301 项未回退。本轮改 `src/lib/pdf-layout-kinds.ts`、`src/components/PdfViewer.tsx`、
+`src/index.css`、`scripts/test-pdf-layout-kinds.mjs` 与 README；Writer、Impress、
+Sheet、首页及 Rust 零改动。
+
+## v0.312（借鉴 Weavon 的未标记 PDF 输入侧：版面块的标题/列表/正文语义标签）
+
+Weavon 的 PDF 输入侧对未标记页面会从版面给出 headings、paragraphs、lists 和
+tables（[Weavon README](https://github.com/weavon/weavon)）。v0.311 只把文字项
+归成近似块，界面上只有序号、文字和项数；本轮补上**保守的标题/列表/正文标签**，
+让回退面板更像可读的版面摘录，而不是一堆无类型段落。
+
+- **改前**：未标记页的每个块只有 `N 项` 与原文，读者要自己从字号、缩进和行首
+  符号判断它是标题、列表项还是正文。
+- **改后**：属性页在块序号旁显示“标题 / 列表 / 正文”标签，并给出一行当前显示
+  块的计数；标题的 title 提示还会带“按字号推断的第 N 级”和“不是结构树”的边界。
+- **纯函数**：新增 `src/lib/pdf-layout-kinds.ts`。`pdfLayoutBodySize` 按文字长度
+  加权求字号中位数（单块最多计 200 字），避免短标题把正文基准带偏；
+  `classifyPdfLayoutBlocks` 只在 `size >= bodySize * 1.25`、正文不超过 160 字且
+  不超过 3 行时判标题；标题字号去重后按大小映射 1–3 级，更多字号归第 3 级。
+  列表看行首标记：项目符号、`- `、`1.`/`1)`/`(1)`、`a)`、`一、`、`（一）` 等；
+  首行带标记，或至少两行带标记且占一半以上，才判列表；其余落正文。
+- **误判边界**：`2024. 年度` 不会因为数字加点被当列表，`-5 度` 不会因为短横线
+  被当列表；标题优先于列表标记，所以 `1. 一级标题` 仍按字号判标题。反过来，
+  同字号的编号小节会被当列表，这是保守标签的已知代价。
+- **接线**：`PdfViewer.tsx` 用 `useMemo` 从当前 `layoutBlocks` 派生标签，不新增
+  异步读取、不新增侧栏页签，也不参与标注/属性写回。计数只覆盖“当前显示”的块；
+  版面被 `maxBlocks` 截断时，未显示的块不纳入统计。
+- **显示**：块行仍保留序号、三行截断的原文和项数；标签只是辅助阅读，不改原文、
+  不改块顺序。底部说明明确“标题/列表/正文按字号与前缀启发式判断，表格不单独
+  识别；扫描件无文字层不做 OCR，阅读顺序不保证”。
+
+边界：标签不是结构树，不是 PDF/UA 阅读顺序，也不生成标记；只处理当前页、只看
+当前显示的块；表格标签由 v0.313 补上（见上），多栏/表格的块顺序仍是 v0.311 的
+近似；不做 OCR、不做版面重建、不做语义段落合并。
+
+**守卫**：`scripts/test-pdf-layout-kinds.mjs` 当时 44 项（v0.313 扩到 60 项）——
+空输入与正文基准、单块正文、标题字号阈值与两级标题、同字号不硬造标题、过长大字块/
+超过三行不当标题、三行大字块可判标题、常见列表标记、日期/负数/无标记章节不误判、
+首行列表带续行、单条中间标记不硬判列表、标题优先于列表、输出顺序与输入不可变、
+未知标签回退；以及 `PdfViewer` 的 useMemo 接线、按 id 映射、计数行、标签 class、
+标题层级提示、“不是结构树”与当时的“表格不单独识别”、旧摘要/块文字项数保留、
+标签不参与写回和 CSS。
+
+**门禁**：`tsc --noEmit` 0；`pnpm build` ✓（18.95s，5624 modules）；PDF 定向回归
+**28 份 1345 项全过**——新增 `test-pdf-layout-kinds` 44，v0.311 的其余 27 份
+1301 项未回退。本轮改 `src/lib/pdf-layout-kinds.ts`（新增）、
+`scripts/test-pdf-layout-kinds.mjs`（新增）、`src/components/PdfViewer.tsx`、
+`src/index.css` 与 README；Writer、Impress、Sheet、首页及 Rust 零改动。
+
 ## v0.311（借鉴 Weavon 的未标记 PDF 输入侧：按版面抽块只读回退、当前页结构面板补空档）
 
 Weavon 的 PDF 输入侧对 tagged PDF 读 `/StructTreeRoot`，未标记页面按版式抽块
@@ -7880,8 +10711,9 @@ vite build ✓，尾部收尾清理被 turn 累计删除守卫拦 414 > 50，非
 - **挂载不走 Suspense**（v0.36）：外壳与四类编辑器都由 `src/lib/editors.ts` 自持已解析组件，
   绕开 React「兜底至少可见 ~300ms」的节流——表格冷开 1281→584ms、heavy.pdf 冷开 710→225ms
 - **空闲预热编辑器 chunk**（v0.26 起，v0.35/v0.36 两次收到实证边界）：`lib/prewarm.ts` 挂在 App
-  （首页才是免费的空闲窗口），与挂载点共用同一模块 promise，点击路径上只剩数据请求；
-  预热顺序为**外壳** + 按最近文件排部的四个编辑器。
+  （首页才是免费的空闲窗口），与挂载点共用同一模块 promise；默认预热**外壳 + 最近打开的一类 +
+  Writer/Impress/PDF**，表格由最近记录、首页悬停/聚焦或文件扩展名触发（v0.330）。
+  有意图预热时点击路径通常只剩数据请求；表格冷路径则要等一次 Univer chunk。
   **实测到此为止**——再往下（真建 Univer 实例、预取/预启 worker、拿空白 PDF 走一遍渲染、把公式 worker
   线程做成常驻池）发布包首开耗时一位数都不降甚至更慢，见上一节的 A/B
 - **大 PDF 分段读取**（v0.35）：≥4MB 走 `PDFDataRangeTransport` + Rust `read_range`（raw IPC），
@@ -7946,7 +10778,7 @@ cargo check        # Rust 后端检查（在 src-tauri 下）
 
 ## 路线图
 
-全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 462 枚、已勾 169 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；b52 前置实测轮勾 0 枚、收窄 3 枚、新开 9 枚、architecture 就地改口 1 处，上一轮 b51i 留下的是 453/169——**本轮落件时这一句与文档地图那一行吃同一把现量尺而不再停在上一轮的数**；这两枚底数一律按本轮现量而不沿用上一轮的数）。
+全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。
 
 ## License
 

@@ -2,7 +2,7 @@
   "measured": {
     "ref": "HEAD",
     "source": "git:HEAD",
-    "modules": 84,
+    "modules": 129,
     "injections": [
       "attr",
       "attrL",
