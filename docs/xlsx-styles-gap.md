@@ -283,11 +283,40 @@ R09 源件 `B2:H2` 是合并区：锚点 B2 四边 thin，C2..G2 各自只有上
 族级不动是**正确**的：那 23 格是"拿了另一格的样式"而不是"属性缺席"。
 这一笔只能靠单元格级证据，进不了账本——**记口径，不记分数**。
 
-剩下的单元格级差只有字体 `charset`/`scheme`（crate 有 `set_font_charset`/`set_font_scheme`
-但未接线，v0.211 已登记为架构限制）；6 份 1,516 个单元格其余语义全对。
+剩下的单元格级差只有字体 `charset`/`scheme`（~~crate 有 `set_font_charset`/`set_font_scheme`
+但未接线，v0.211 已登记为架构限制~~ **【v0.248 更正】已接线，见文末追加节**）；6 份 1,516 个单元格其余语义全对。
 
 ### 落地
 
 - 自包含 Rust 单测 `merged_non_anchor_cell_styles_kept`：crate 造合成件（锚点四边、
   非锚点只有底边）→ 读手 → 写手 → 再读，断言 C1 不长出左边框、底边还在、合并区没消失。
 - 撤掉修复该测试红在「C1 左边框必须没有」，恢复后绿——守卫证明过自己能红。
+
+---
+
+## 十、v0.248：charset/scheme 四链接线（2026-12-12 追加）
+
+上文「架构限制 / 未接线」是 v0.211 的历史快照，v0.248 已翻面。按四处取证法逐族查，
+确认 `charset`/`scheme` 两族（源里各 20 对）是**整条链缺**而非单点：
+
+| 处 | 取证前 | 取证后 |
+|---|---|---|
+| 读手 | `xlsx_style.rs` 不抽这两枚 | `("fonts","charset"/"scheme")` 两个 Empty 事件 + FontInfo 字段 |
+| 模型 | Rust `CellStyle` / TS `CellStyle` 都没字段 | 两侧同步加 `charset`/`scheme`，`has_any` 纳入 |
+| 包槽 | ✅ `set_font_charset(u8)` / `set_font_scheme(FontScheme)` 早有 | 不改 |
+| 写手 | 没接 | `Format` 构造处按 minor/major 映射 Body/Headings 接上 |
+
+**真件验证**（R09 逐件 dump → census，六份都跑）：保留数 33→34（R09）、六份合计
+204→210（33.2%→33.9%）、掉了合计 35→30；`charset|val` / `scheme|val` 从「掉了」
+变「值变」，写出值 134 / minor 都在——cellXf 全指 fontId=0，被引用字体的两枚确实
+写回。源里 `charset=0`（ANSI 缺省）在未被 cellXf 引用的孤儿字体上，写手只重建引用
+样式，**不追**——族级账本分子是去重值集合，停在「值变」是口径限制（房规⑳）。
+
+**主账本 `docs/sheet-roundtrip.*` md5 零改动**；守卫 `test-xlsx-charset-scheme.mjs`
+17 项 + Rust 两枚闭环测试 `charset_scheme_read` / `charset_scheme_write` 均过。
+**其余族仍是架构限制**：theme/tint（crate 离散 shade vs Excel 任意浮点）、
+tableStyle（无公共写 API）、x14 扩展（无承载位）——不硬补。
+
+**性质**：这是少数「真件缺口 → 四处取证 → 接线 → 真件数字变动」闭环的一族，
+但主账本 md5 不动——因为族级账本量的是去重属性集合，值变不算新 kept。记口径，
+不把它算成 33% 天花板的突破。

@@ -171,7 +171,9 @@ ODT 账本的夹具雏形与分母来源。
   守卫 `test-odt-list-geometry.mjs` 12 条，负控 8 红 / 4 绿（绿的 4 条全是反例）。
 - `text-transform`（1）：docx 有 caps/smallCaps 槽；ODT 的 `uppercase|lowercase|small-caps` 不读。
 - `table-properties|width`（1）：表宽；docx 有 `w:tblW` 账。列宽那条路是通的，表级宽不是。
-- `page-layout-properties|print-orientation`（1）：docx 页面设置有 orientation 槽。
+- ~~`page-layout-properties|print-orientation`（1）：docx 页面设置有 orientation 槽。~~
+  **【v0.351 已修】**：ODT 写手在 `fo:page-width/height` 之后补 `style:print-orientation`，
+  读手认 `portrait|landscape` 两档并补 A4/Letter 横版尺寸回预设；详见文末追加节。
 - `paragraph-properties|keep-together` / `|hyphenate`（2）、`table-cell|value-type`（1）、
   `a|style-name` / `|visited-style-name` / `|type`（3）、`text-properties|font-weight-asian` /
   `|font-size-asian`（2，docx 无 szEa 槽）、`text-shadow` / `font-relief`（2，docx 槽是布尔近似）。
@@ -182,3 +184,35 @@ ODT 账本的夹具雏形与分母来源。
 `font-face|name` / `|font-family` / `|font-family-generic` / `|font-pitch`（font-face-decls 壳，
 写手重建）、`master-page|name`、`table|name`、`page-number|select-page`（页码格式的判据已在
 footer 那一路按结构认，不认这枚枚举值）。
+
+---
+
+## 六、v0.350–v0.356：ODT 链随后接上的两族（2026-12-12 追加）
+
+本册是 v0.222–v0.228 的探针快照。v0.248–v0.356 的 109 轮里，绝大多数是外壳/
+交互/性能增量，与 ODT 属性链无关（五本账数字在 2026-12-10 复跑中一字未动）。
+真正动到本册清单的只有两族，均已在 README 发行说明节落盘：
+
+1. **`style:print-orientation`（B 类第 `page-layout-properties|print-orientation` 条，v0.351 已修）**。
+   v0.350 先把方向接进 Writer 页面设置与 docx（`w:pgSz/@w:orient`），ODT 那条链仍是
+   「有几何、没方向」：写手只发 `fo:page-width/height`，横版 A4 落成 29.7×21cm 却没有
+   方向声明；读手按宽高判纸张，重新导入把 297×210 认成 `custom`，`page.orient` 丢失。
+   v0.351 的改法：写手在宽高之后补 `style:print-orientation="landscape"`（判据与 docx
+   同：显式 landscape 优先，否则 w>h，显式纵版不写——ODF 缺省即纵向）；读手只认
+   `portrait|landscape` 两档字面，脏值不进 PageSetup，并补 A4/Letter 横版尺寸回预设
+   （显式 landscape 时 297×210 / 279.4×215.9 认回 A4/Letter，无方向声明的横版自定件
+   仍保持 custom）。守卫 `test-odt-page-orientation.mjs` 15 条。
+2. **首页另版页眉页脚（v0.352，ODT `-first`）**：Writer 接 `w:titlePg`，ODT 侧发
+   `-first` 样式的首/末页变体，与打印 `@page:first` 对齐；随后 v0.353 把页码槽从页脚
+   扩到页眉、v0.354 页眉/页脚各选页码格式、v0.355 多行段界从空格改 `\n`、
+   v0.356 页眉页码域不再误剥作者年份（ODT 侧同步去掉纯数字过滤）。这批是**页眉页脚
+   内容链**，不在本册「元素|属性查问面」清单里，故本册不新增对。
+
+**仍未做（本册原始结论不变）**：ODT 至今**没有立账**——仍是全仓唯一无保真账也无
+往返账的链；`fo:font-family` 读手不认（v0.224 已修，见第五节）、`style:width` 表宽
+仍不发、covered 占位格不带 `table:style-name`。第 174 行那条已划掉并就地改口，
+其余 B/C 类清单维持 v0.224–v0.228 的快照口径，不回填。
+
+**ODT 纸张方向守卫**（v0.351 附带的 `test-odt-page-orientation.mjs`）15 条，覆盖写侧属性、
+横版宽高、读侧 `orient`/`size` 回读、`resolvePage` 展示尺寸、纵向不发属性、自定义横版
+保持 custom。该测试随代码笔 `bdcd08c` 入库——属外壳/页面设置增量，五本账 md5 未动。
