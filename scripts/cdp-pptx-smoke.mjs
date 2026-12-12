@@ -43,7 +43,7 @@ const fake = `(() => {
       try {
         const args = JSON.parse(argsJson || '{}');
         window.__FAKE_CALLS__.push({ command, args });
-        if (command === 'app.version') data = '0.96.0';
+        if (command === 'app.version') data = '0.356.0';
         else if (command === 'fs.exists') data = args.path === PATH;
         else if (command === 'fs.readText') data = '';
         else if (command === 'fs.fileLen') data = args.path === PATH ? BYTES.length : 0;
