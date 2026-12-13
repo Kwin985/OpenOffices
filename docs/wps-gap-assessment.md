@@ -1506,3 +1506,19 @@ NETWORKDAYS 整周 14 天=10/周末区间=0/假日 5→3/负区间=-5 + WORKDAY 
 d2=31 差异/start>end #NUM!），全量 `cargo test --lib` 207 passed + 13 ignored（上轮 206→207）；
 `test-sheet-cli.mjs` 176/176（新增 15 条日期断言、函数计数 110）；`check-all --skip-slow` 13/13、
 五本账 md5 未动。版本四枚仍 0.356.0。
+## 四十五、对标 GridCraft 方向 18：统计函数族二期（v0.374）
+
+GridCraft 统计类 110 个；本项目统计侧此前只有 SUM/AVG/MIN/MAX/COUNT、MEDIAN/MODE/STDEV/VAR/LARGE/SMALL
+与 SUMIF/COUNTIFS/AVERAGEIF，缺分位、组合计数与相关回归的整段。这一轮补 10 枚，函数 110 → 120。
+
+**落地**：`sheet_cmd.rs` 新增 RANK（降序/升序、重复取最优、缺失 #N/A）；QUARTILE 与 PERCENTILE（共用
+`interp_sorted` 的 INC 线性插值，越界 #NUM!）；GEOMEAN/HARMEAN（非正值 #NUM!）；COMBIN/PERMUT（n/k
+取 floor、k>n #NUM!，逐项乘除避免阶乘溢出）；CORREL/SLOPE/INTERCEPT（皮尔逊与最小二乘，分母 0 #DIV/0!）。
+
+**诚实边界**：新函数只认 Val::Num 数字格，与老统计的 `as_num` 展平口径（文本按 0）不同；空格在本求值器
+里是 Num(0)，会参与相关/回归配对，未做 Excel 的空白跳过；QUARTILE.EXC/PERCENTILE.EXC、数组常量与
+动态数组未做。统计函数的深度差（真机 Excel 对撞）仍未做，本节只记命令层能力增量。
+
+**守卫**：Rust 单测新增 `eval_stats_functions_ext`，`cargo test --lib` 208 passed + 13 ignored（上轮
+207→208）；`test-sheet-cli.mjs` 187/187（新增 11 条断言、函数计数 120）；`check-all --skip-slow` 13/13、
+五本账 md5 未动。版本四枚仍 0.356.0。

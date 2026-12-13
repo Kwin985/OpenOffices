@@ -10983,6 +10983,26 @@ TODAY 与 chrono 现算对齐 + WEEKNUM 三口径/非法 type + NETWORKDAYS 整�
 207 passed + 13 ignored（上轮 206→207）；`test-sheet-cli.mjs` 176/176（新增 15 条日期断言、函数计数
 110）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
+## 发行说明：v0.374 —— 对标 GridCraft 方向 18：统计函数族二期（本轮不占版本号）
+
+GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COUNT、MEDIAN/MODE/STDEV/VAR/LARGE/SMALL
+与 SUMIF/COUNTIFS/AVERAGEIF 一族，缺分位、组合计数与相关回归的整段。这一轮补 10 枚，函数 110 → 120。
+
+- **排位与分位**：`RANK(x, ref, [order])`（省略/0 降序、最大 1；1 升序；重复取最优排位；x 不在列表 #N/A）；
+  `QUARTILE(range, quart)` 与 `PERCENTILE(range, k)` 共用 `interp_sorted` 的 INC 口径（位置 (n−1)·quart/4
+  与 (n−1)·k 线性插值，quart 不在 0..4 / k 不在 [0,1] 报 #NUM!）。
+- **均值与计数**：`GEOMEAN`/`HARMEAN`（非正值 #NUM!）；`COMBIN(n,k)`/`PERMUT(n,k)`（n/k 取 floor，
+  k<0 或 k>n 报 #NUM!；逐项乘除避免阶乘溢出）。
+- **相关与回归**：`CORREL(y, x)` 皮尔逊相关（有效对 <2 或分母 0 报 #DIV/0!）；
+  `SLOPE(y, x)`/`INTERCEPT(y, x)` 最小二乘（x 常数列分母 0 报 #DIV/0!）。
+- **诚实边界**：新函数只认 Val::Num 数字格，与老统计的 `as_num` 展平口径（文本按 0）不同；
+  空格在本求值器里是 Num(0)，会参与相关/回归配对，未做 Excel 的空白跳过；
+  QUARTILE.EXC / PERCENTILE.EXC、数组常量与动态数组未做。
+- **守卫**：Rust 单测新增 `eval_stats_functions_ext`（RANK 重复/升序/缺失、QUARTILE 五档与越界、
+  PERCENTILE 插值、GEOMEAN/HARMEAN 非正值、COMBIN/PERMUT floor 与越界、CORREL/SLOPE/INTERCEPT
+  完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
+  `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
+  五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。
