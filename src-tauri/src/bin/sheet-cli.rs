@@ -32,7 +32,7 @@ fn open(path: &str) -> cmd::Session {
 fn run_cli() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        fail("用法: sheet-cli <commands|functions|info|read|set|write|eval|sort|filter|flash|mcp> [参数]");
+        fail("用法: sheet-cli <commands|functions|info|recalc|read|set|write|eval|sort|filter|flash|mcp> [参数]");
     }
     let out: Result<Value, cmd::CmdError> = match args[0].as_str() {
         "commands" | "functions" => {
@@ -51,6 +51,17 @@ fn run_cli() {
         "info" if args.len() >= 2 => {
             let mut s = open(&args[1]);
             cmd::execute(&mut s, "workbook.info", &json!({}))
+        }
+        // recalc <文件>：全表重算并把公式结果写回缓存，随后存回文件
+        "recalc" if args.len() >= 2 => {
+            let mut s = open(&args[1]);
+            let r = cmd::execute(&mut s, "workbook.recalc", &json!({}));
+            if r.is_ok() {
+                if let Err(e) = s.save(None) {
+                    fail(&e.to_string());
+                }
+            }
+            r
         }
         "read" if args.len() >= 4 => {
             let mut s = open(&args[1]);

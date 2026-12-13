@@ -1915,6 +1915,43 @@ fn cell_from_json(val: &Value) -> (Option<Value>, Option<String>) {
     }
 }
 
+/// workbook.recalc：把整本工作簿所有公式格现算一遍，把数值结果写回缓存 v。
+/// 两阶段：先借 `&workbook` 收集 (表序, 格序, 公式, 算出的值)，再借 `&mut workbook` 写回——
+/// 避开「不可变借整本查公式 / 可变改写」的冲突。非数值结果（文本/布尔/错误）不写回缓存，
+/// 只统计数量——xlsx 写手的 `<v>` 缓存只认数字，写别的会被当成非公式格落盘。
+fn cmd_recalc(s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
+    // 阶段一：只读收集
+    let mut updates: Vec<(usize, usize, Val)> = Vec::new();
+    let mut formula_cells = 0usize;
+    for (si, sh) in s.workbook.sheets.iter().enumerate() {
+        let sheet_name = sh.name.clone();
+        for (ci, cell) in sh.cells.iter().enumerate() {
+            let Some(f) = cell.f.as_ref() else { continue };
+            formula_cells += 1;
+            // 逐格现算：eval_in_book 借 &s.workbook（与 sh 同为不可变，允许多重共享）
+            let v = eval_in_book(f.trim_start_matches('='), &s.workbook, &sheet_name, &mut HashSet::new())
+                .unwrap_or_else(|e| Val::Err(e.to_string()));
+            updates.push((si, ci, v));
+        }
+    }
+    // 阶段二：写回（仅数值）
+    let mut written = 0usize;
+    let mut errors = 0usize;
+    for (si, ci, v) in updates {
+        match v {
+            Val::Num(n) => {
+                s.workbook.sheets[si].cells[ci].v = Some(json!(n));
+                written += 1;
+            }
+            Val::Err(_) => errors += 1,
+            // 文本/布尔结果不写回（xlsx 缓存只认数字），计入 errors 之外单独忽略
+            _ => {}
+        }
+    }
+    s.dirty = true;
+    Ok(json!({ "formula_cells": formula_cells, "written": written, "errors": errors }))
+}
+
 fn cmd_eval(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
     let name = param_str(p, "sheet")?;
     let formula = param_str(p, "formula")?;
@@ -2107,6 +2144,7 @@ pub fn catalog() -> Vec<CommandSpec> {
         CommandSpec { id: "cell.set", label: "写单个单元格", run: cmd_set },
         CommandSpec { id: "range.write", label: "批量写区域（值/公式）", run: cmd_write_range },
         CommandSpec { id: "formula.eval", label: "求值公式", run: cmd_eval },
+        CommandSpec { id: "workbook.recalc", label: "全表重算（公式结果写回缓存）", run: cmd_recalc },
         CommandSpec { id: "flash.fill", label: "快速填充（从例子推断变换）", run: cmd_flash_fill },
         CommandSpec { id: "range.sort", label: "按列排序区域（返回结果矩阵）", run: cmd_sort },
         CommandSpec { id: "range.filter", label: "按条件筛选区域（返回命中行）", run: cmd_filter },
@@ -2672,6 +2710,30 @@ mod tests {
         assert_eq!(ev("AVERAGEIF(A1:A4,\"x\",B1:B4)").as_num(), 70.0 / 3.0);
         // AVERAGEIF 无命中 → #DIV/0!
         assert_eq!(ev("AVERAGEIF(A1:A4,\"z\",B1:B4)"), Val::Err("#DIV/0!".into()));
+    }
+
+    #[test]
+    fn recalc_writes_formula_cache() {
+        // A1=10, A2 公式 =A1*2（缓存 0 过时）, A3 公式 =A2+5（缓存 0 过时）
+        let mut s = session(vec![
+            (0, 0, json!(10), None),
+            (1, 0, json!(0), Some("=A1*2".into())),
+            (2, 0, json!(0), Some("=A2+5".into())),
+        ]);
+        let r = execute(&mut s, "workbook.recalc", &json!({})).unwrap();
+        assert_eq!(r["formula_cells"], 2);
+        assert_eq!(r["written"], 2);
+        assert_eq!(r["errors"], 0);
+        // 缓存已写回：A2 = 20、A3 = A2+5 = 25
+        assert_eq!(s.workbook.sheets[0].cells[1].v, Some(json!(20.0)));
+        assert_eq!(s.workbook.sheets[0].cells[2].v, Some(json!(25.0)));
+        assert!(s.dirty);
+        // 错误格不计入 written：A4 = "=1/0"
+        let mut s2 = session(vec![(0, 0, json!(0), Some("=1/0".into()))]);
+        let r2 = execute(&mut s2, "workbook.recalc", &json!({})).unwrap();
+        assert_eq!(r2["formula_cells"], 1);
+        assert_eq!(r2["errors"], 1);
+        assert_eq!(r2["written"], 0);
     }
 
     #[test]

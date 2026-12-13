@@ -123,9 +123,10 @@ if (binExists) {
   const cmds = run(['commands'])
   check('commands 子命令退出 0', cmds.status === 0, cmds.stderr?.slice(0, 120))
   const cmdList = JSON.parse(cmds.stdout || '[]')
-  check('commands 含 12 条命令', cmdList.length >= 12)
+  check('commands 含 13 条命令', cmdList.length >= 13)
   check('commands 含排序/筛选', ['range.sort', 'range.filter'].every((x) => cmdList.some((c) => c.id === x)))
   check('commands 含批量写 range.write', cmdList.some((c) => c.id === 'range.write'))
+  check('commands 含全表重算 workbook.recalc', cmdList.some((c) => c.id === 'workbook.recalc'))
   check('commands 自描述含 id/label', cmdList.every((c) => c.id && c.label))
 
   const fns = run(['functions'])
@@ -333,6 +334,17 @@ if (binExists) {
   run(['write', fixtures3, 'Sheet1', 'E1', JSON.stringify([['=C3+D3']])])
   const wrEval = JSON.parse(run(['eval', fixtures3, 'Sheet1', '=E1']).stdout || '{}')
   check('write 写公式后求值 =3', wrEval.result === 3)
+
+  // --- v0.370 全表重算 workbook.recalc ---
+  // fixtures3 有 E1 公式格（=C3+D3），recalc 后缓存写回，读格时无需现算即得 3
+  const recalc = run(['recalc', fixtures3])
+  check('recalc 退出 0', recalc.status === 0, recalc.stderr?.slice(0, 120))
+  const recalcObj = JSON.parse(recalc.stdout || '{}')
+  check('recalc 公式格 ≥1', recalcObj.formula_cells >= 1)
+  check('recalc 写回缓存格 ≥1', recalcObj.written >= 1)
+  // 读回 E1 应为 3（缓存已写）
+  const recalcRead = JSON.parse(run(['read', fixtures3, 'Sheet1', 'E1']).stdout || '{}')
+  check('recalc 后读回 E1=3', recalcRead.values?.[0]?.[0] === 3)
 
   // --- MCP stdio 协议 ---
   const rpc = (id, method, params) =>
