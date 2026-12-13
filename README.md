@@ -10825,6 +10825,16 @@ cargo check        # Rust 后端检查（在 src-tauri 下）
 - **实际落地：门禁缺口修复**：`scripts/check-all.mjs` 的 Rust 腿此前只跑 `cargo test --lib`，而方向 1–3 的核心能力（CLI 子命令 + MCP stdio + 快速填充 + 扩展函数）只有 `test-sheet-cli.mjs` 覆盖；它虽在 `run-tests` 里，但 `check-all --skip-slow` 会跳过全量单测、连它一起漏掉——**快速回路 12/12 全绿时，命令层可能根本没被测到**。本轮把它单列为快速回路独立项（自构建二进制、约 5 分钟、90 分钟超时），快速回路从 12 项增至 13 项。
 - **守卫**：新增项实跑 `test-sheet-cli.mjs` 42/42（CLI 全子命令 + MCP 6 请求 6 响应 + 快速填充三路径 + 7 条新函数断言）；`check-all --skip-slow` **13/13 全绿**（新增「表格命令层端到端」52.4s，五本账逐本复位 md5 未动）。版本四枚仍 0.356.0。
 - **四方向收官**：①Agent 命令注册表 + CLI/MCP、②快速填充、③函数集 11→27、④门禁收口——GridCraft 的三处可借鉴差距（agent-native / 分析 / 公式）与一处测试面 Gap 都落了实装，不可照搬的架构差异（engine-first 纯 Rust vs Tauri+Univer）与做不动的真机对撞如实留账。
+## 发行说明：v0.362 —— 对标 GridCraft 方向 6：排序与筛选命令 range.sort / range.filter（本轮不占版本号）
+
+GridCraft 的 MCP 工具面明确列出 `sort_range` 与 `filter` 两枚命令；本项目命令层此前只有读/写/求值/快速填充，没有排序筛选。这一轮补命令面最直接的两项——纯 Rust、返回结果矩阵不写回、保持命令正交、可测、不碰五本账。
+
+- **range.sort**：按区域第 `by` 列（1 基，可选 `desc` 升降）稳定排序，返回排序后的行矩阵。稳定排序（`sort_by`）保证等键行保持原相对顺序；跨类型混排按「数值 < 文本 < 布尔 < 错误」定序，不会因类型不同而无序。列号越界如实报错。
+- **range.filter**：按区域第 `col` 列（1 基）的条件筛行，条件语义**复用**求值器既有的 `criteria_matches`（支持 `> >= < <= <> =` 与裸值相等），返回命中的行矩阵与计数 `count`。不写回——写不写由调用方决定（与 `flash.fill` 同构）。
+- **命令正交设计**：两条命令都只读区域、算、返回 JSON，不修改工作表。`range.read` 顺手重构为复用同一个 `read_matrix`（公式格按重算口径取值，行为逐字不变）。命令层 9 → 11 条，`commands.list` 自描述同步。
+- **为什么是这一轮**：GridCraft 的差异能力里，「排序/筛选」是数据分析最常用的两枚、又恰好能在纯 Rust 命令层落地、不动编辑引擎与文件读写链；动态数组/LAMBDA/透视表仍顺延（需改 AST 与依赖图，风险最高）。
+- **守卫**：Rust 单测新增 `sort_and_filter_via_execute`（升/降序、按文本/数字列、筛选条件与计数、越界报错）与 `sort_is_stable_and_orders_mixed_types`（稳定排序、混排类型定序），全量 `cargo test --lib` 194 passed + 13 ignored、0 failed（上轮 192→194）；`test-sheet-cli.mjs` 61/61（新增 8 条排序/筛选 CLI 断言、命令计数 11、命令名含 range.sort/range.filter）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
+
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。

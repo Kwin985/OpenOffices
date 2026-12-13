@@ -1217,3 +1217,28 @@ INDEX 二维与省略维/MATCH），全量 `cargo test --lib` 192 passed + 13 ig
 `test-sheet-cli.mjs` 53/53（新增 10 条查找 CLI 断言、函数计数 31、带竖表/横表的 xlsx 夹具）；
 `check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占
 版本号），不碰属性级读写链。
+
+## 三十三、对标 GridCraft 方向 6：排序与筛选命令（v0.362）
+
+GridCraft 的 MCP 工具面明确列出 `sort_range` 与 `filter` 两枚命令（见其 `read_range`/
+`write_range`/`set_cell`/`evaluate_formula`/`format_range`/`insert_chart`/`create_table`/
+`sort_range`/`filter`/`execute_command` 的工具清单）。本项目命令层此前只有 commands/functions/
+workbook.info/sheet.list/range.read/cell.set/formula.eval/flash.fill/workbook.save 九条，缺
+排序筛选——这是命令面最直接、又能纯 Rust 落地、可测、不碰五本账的两项。
+
+**落地**：`sheet_cmd.rs` 新增 `range.sort`（按第 by 列 1 基、可选 desc 升降，稳定排序返回结果
+矩阵）与 `range.filter`（按第 col 列条件筛行，条件语义复用既有 `criteria_matches`，返回命中行
+与 count），命令层 9 → 11 条。两条命令都只读区域、算、返回 JSON，不写回工作表——写不写由调用
+方决定（与 flash.fill 同构），保持命令正交。`range.read` 顺手重构为复用同一 `read_matrix`
+（公式格按重算口径取值，行为逐字不变）。跨类型混排按「数值 < 文本 < 布尔 < 错误」定序，
+不会因类型不同而无序。
+
+**诚实边界**：排序/筛选只在内存矩阵上做、不写回表格、不做多键排序、不做自定义比较器；
+动态数组/LAMBDA、透视表、迷你图/切片器仍顺延（需改 AST 与依赖图，风险最高）。跨表引用
+`Sheet2!A1` 仍顺延（同方向 5）。
+
+**守卫**：Rust 单测新增 `sort_and_filter_via_execute`（升降序、文本/数字列、筛选条件与计数、
+越界报错）与 `sort_is_stable_and_orders_mixed_types`（稳定排序、混排类型定序），全量
+`cargo test --lib` 194 passed + 13 ignored（上轮 192→194）；`test-sheet-cli.mjs` 61/61
+（新增 8 条排序/筛选 CLI 断言、命令计数 11）；`check-all --skip-slow` 13/13、五本账 md5 未动。
+版本四枚仍 0.356.0（房规：新增能力轮不占版本号），不碰属性级读写链。
