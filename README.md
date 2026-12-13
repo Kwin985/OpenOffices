@@ -10903,6 +10903,17 @@ GridCraft 的 MCP 工具面有 `write_range`（批量写区域），本项目此
 - **为什么是这一轮**：批量写是 Agent 建表最高频的动作（一次铺标题行、一次灌数据块、一次放公式列），逐格 `cell.set` 既慢又易错；这也是 `sort`/`filter` 返回矩阵后真正能落回表格的那一步。
 - **守卫**：Rust 单测新增 `range_write_bulk_and_formula`（2×2 值矩阵写 B2 锚点、covered=B2:C3、读回、写公式 `=B2+C2` 求值、null 清空），全量 `cargo test --lib` 202 passed + 13 ignored、0 failed（上轮 201→202）；`test-sheet-cli.mjs` 114/114（新增 7 条 range.write CLI 断言、命令计数 12、命令名含 range.write）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
 
+## 发行说明：v0.369 —— 对标 GridCraft 方向 13：数学函数族扩展（本轮不占版本号）
+
+GridCraft 数学三角类有 80 个函数，本项目此前只有 ABS/ROUND/POWER/SQRT/MOD/INT 六枚，缺常用的一批。纯浮点、可测、零架构风险，这一轮补 15 枚，函数 66 → 81。
+
+- **指对数**：`PI()`（圆周率）、`EXP(x)`（e^x）、`LN(x)`（自然对数，非正报 `#NUM!`）、`LOG(x,[base])`（缺省底 10，底非法报 `#NUM!`）。注意 `LOG10` 这个名字会被 tokenizer 误判成 A1 引用（`LOG`+`10` 能被 parse_a1 解析），故用 `LOG(x,10)` 双参形式覆盖，`LOG10` 不入清单。
+- **取整族**：`CEILING/FLOOR(x,[significance])`（向上/向下取到倍数，significance=0 报 `#DIV/0!`）、`TRUNC(x,[digits])`（向零截断）、`ROUNDUP/ROUNDDOWN(x,[digits])`（远离零/向零舍入）。
+- **聚合/整数**：`SIGN(x)`（-1/0/1，**显式判零**——Rust 的 `signum` 把 +0.0 当正数返回 1.0，与 Excel SIGN(0)=0 不符）、`PRODUCT(...)`（连乘）、`SUMSQ(...)`（平方和）、`QUOTIENT(num,den)`（整数商，den=0 报 `#DIV/0!`）、`GCD/LCM(a,b,...)`（非负整数，负数报 `#NUM!`，空集返回 0）。
+- **诚实边界**：`CEILING/FLOOR` 的 significance 负数与小数语义未完全对齐 Excel（只处理正 significance 常规路径）；`GCD/LCM` 只认整数（对小数先 floor）；没做 BESSEL/ERF/COMPLEX/工程函数这类三角与工程长尾。
+- **为什么是这一轮**：数学是表格公式的地基，指对数/取整/连乘/最大公约数都是高频；全部纯标量或区域计算，不动 parser 主干、不碰文件读写链。
+- **守卫**：Rust 单测新增 `eval_math_functions_ext`（PI/EXP/LN/LOG/CEILING/FLOOR/TRUNC/ROUNDUP/ROUNDDOWN/SIGN/PRODUCT/SUMSQ/QUOTIENT/GCD/LCM 全路径 + 错误边界），全量 `cargo test --lib` 203 passed + 13 ignored、0 failed（上轮 202→203）；`test-sheet-cli.mjs` 131/131（新增 17 条数学 CLI 断言、函数计数 81、数学族函数名校验）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
+
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。

@@ -1381,3 +1381,26 @@ GridCraft 的 MCP 工具面有 `write_range`，本项目此前只有逐格 `cell
 （上轮 201→202）；`test-sheet-cli.mjs` 114/114（新增 7 条 range.write CLI 断言、命令计数 12、
 命令名含 range.write）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0
 （房规：新增能力轮不占版本号）。
+
+## 四十、对标 GridCraft 方向 13：数学函数族扩展（v0.369）
+
+GridCraft 数学三角类有 80 个函数，本项目此前只有 ABS/ROUND/POWER/SQRT/MOD/INT 六枚，缺
+常用的一批。纯浮点、可测、零架构风险，这一轮补 15 枚，函数 66 → 81。
+
+**落地**：`sheet_cmd.rs` 新增指对数 `PI()`/`EXP`/`LN`（非正 #NUM!）/`LOG(x,[base])`（缺省
+底 10）；取整族 `CEILING/FLOOR(x,[significance])`（significance=0 报 #DIV/0!）/`TRUNC`/
+`ROUNDUP`/`ROUNDDOWN`；聚合与整数 `SIGN`/`PRODUCT`/`SUMSQ`/`QUOTIENT`（den=0 #DIV/0!）/
+`GCD`/`LCM`（负数 #NUM!、空集 0）。注意 `LOG10` 这个名字会被 tokenizer 误判成 A1 引用
+（`LOG`+`10` 能被 parse_a1 解析），故用 `LOG(x,10)` 双参覆盖，`LOG10` 不入清单。
+
+**一处对齐修正**：`SIGN` 显式判零——Rust 的 `f64::signum` 把 +0.0 当正数返回 1.0，与
+Excel SIGN(0)=0 不符。
+
+**诚实边界**：`CEILING/FLOOR` 的 significance 负数与小数语义未完全对齐 Excel（只处理正
+significance 常规路径）；`GCD/LCM` 只认整数（对小数先 floor）；没做 BESSEL/ERF/COMPLEX 等
+工程长尾。
+
+**守卫**：Rust 单测新增 `eval_math_functions_ext`（15 枚全路径 + 错误边界），全量
+`cargo test --lib` 203 passed + 13 ignored（上轮 202→203）；`test-sheet-cli.mjs` 131/131
+（新增 17 条数学 CLI 断言、函数计数 81）；`check-all --skip-slow` 13/13、五本账 md5 未动。
+版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
