@@ -114,12 +114,13 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 50 枚', fnList.length >= 50, `实得 ${fnList.length}`)
+  check('functions 扩到 59 枚', fnList.length >= 59, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
   check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH'].every((x) => fnList.includes(x)))
   check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
   check('functions 含多条件聚合 COUNTIFS/SUMIFS/AVERAGEIF', ['COUNTIFS', 'SUMIFS', 'AVERAGEIF'].every((x) => fnList.includes(x)))
   check('functions 含文本族 FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T', ['FIND', 'SEARCH', 'SUBSTITUTE', 'REPLACE', 'REPT', 'EXACT', 'TEXTJOIN', 'T'].every((x) => fnList.includes(x)))
+  check('functions 含日期族 DATE/YEAR/MONTH/DAY/WEEKDAY/DATEDIF/EDATE/EOMONTH', ['DATE', 'YEAR', 'MONTH', 'DAY', 'WEEKDAY', 'DATEDIF', 'EDATE', 'EOMONTH'].every((x) => fnList.includes(x)))
 
   const info = run(['info', fixture])
   check('info 退出 0', info.status === 0, info.stderr?.slice(0, 120))
@@ -214,6 +215,18 @@ if (binExists) {
   check('EXACT 区分大小写', evalLf('=EXACT("a","A")') === false)
   check('TEXTJOIN 区域 a|c', evalLf('=TEXTJOIN("|",TRUE,A1:A3)') === 'Apple|Banana|Cherry')
   check('T 数字返回空串', evalLf('=T(42)') === '')
+
+  // --- v0.365 日期函数族 ---
+  check('DATE(2024,1,1) 序列号 =45292', evalLf('=DATE(2024,1,1)') === 45292)
+  check('YEAR(DATE(2024,1,15)) =2024', evalLf('=YEAR(DATE(2024,1,15))') === 2024)
+  check('MONTH(DATE(2024,1,15)) =1', evalLf('=MONTH(DATE(2024,1,15))') === 1)
+  check('DAY(DATE(2024,1,15)) =15', evalLf('=DAY(DATE(2024,1,15))') === 15)
+  check('DATE(1900,3,1) 虚构闰日 =61', evalLf('=DATE(1900,3,1)') === 61)
+  check('WEEKDAY(2024-01-15,2) 周一 =1', evalLf('=WEEKDAY(DATE(2024,1,15),2)') === 1)
+  check('DAYS 差 =14', evalLf('=DAYS(DATE(2024,1,15),DATE(2024,1,1))') === 14)
+  check('DATEDIF 整年 =4', evalLf('=DATEDIF(DATE(2020,1,1),DATE(2024,1,15),"Y")') === 4)
+  check('EDATE 1-31 加1月 =2/29', evalLf('=DAY(EDATE(DATE(2024,1,31),1))') === 29)
+  check('EOMONTH 2024-02 =29', evalLf('=DAY(EOMONTH(DATE(2024,2,1),0))') === 29)
 
   // --- 快速填充（v0.358）---
   const flashExamples = JSON.stringify([['Doe, John', 'John Doe'], ['Smith, Ann', 'Ann Smith']])

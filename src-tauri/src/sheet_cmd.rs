@@ -734,6 +734,111 @@ impl<'a> Parser<'a> {
                 _ => String::new(),
             })),
 
+            // --- v0.365 日期（Excel 1900 序列号，纯算法不读系统时钟）---
+            // DATE(year, month, day)：返回序列号；月份可越界（Excel 会把 13 月滚到次年）。
+            "DATE" => {
+                let y = args.first().map(|a| a.scalar().as_num()).unwrap_or(1900.0) as i32;
+                let m = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(1.0) as i64;
+                let d = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(1.0) as i64;
+                // 归一化月份（Excel 允许 month 超 12 或 <=0）
+                let (y2, m0) = (y as i64 + (m - 1).div_euclid(12), ((m - 1).rem_euclid(12) + 1) as u32);
+                // 日也可越界：从该月 1 号加 (d-1) 天
+                let dim = days_in_month(y2 as i32, m0) as i64;
+                let total_days = d - 1;
+                let (yy, mm, dd) = if total_days >= 0 && total_days < dim {
+                    (y2 as i32, m0, (total_days + 1) as u32)
+                } else {
+                    // 溢出到下/上个月：按日偏移换算
+                    let base = days_from_civil(y2 as i32, m0, 1);
+                    civil_from_days(base + total_days)
+                };
+                Ok(ymd_to_serial(yy, mm, dd).map(Val::Num).unwrap_or(Val::Err("#VALUE!".into())))
+            }
+            // YEAR/MONTH/DAY(serial)：拆序列号
+            "YEAR" | "MONTH" | "DAY" => {
+                let serial = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                Ok(match serial_to_ymd(serial) {
+                    Some((y, m, d)) => Val::Num(match u.as_str() {
+                        "YEAR" => y as f64,
+                        "MONTH" => m as f64,
+                        _ => d as f64,
+                    }),
+                    None => Val::Err("#NUM!".into()),
+                })
+            }
+            // WEEKDAY(serial, [type])：默认 1=周日..7=周六；type=2 时 1=周一..7=周日。
+            "WEEKDAY" => {
+                let serial = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let typ = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(1.0) as i32;
+                match serial_to_ymd(serial) {
+                    Some((y, m, d)) => {
+                        // 1970-01-01 是周四。计算该日距 1970-01-01 的天数，取 mod 7。
+                        let days = days_from_civil(y, m, d) - days_from_civil(1970, 1, 1);
+                        // 1970-01-01 周四 → Excel 默认口径（周日=1）是 5。
+                        let sun1 = ((days % 7 + 7) % 7 + 4) % 7 + 1; // 0..6 -> 1..7，周日=1
+                        let val = if typ == 2 {
+                            if sun1 == 1 { 7 } else { sun1 - 1 } // 周一=1..周日=7
+                        } else {
+                            sun1
+                        };
+                        Ok(Val::Num(val as f64))
+                    }
+                    None => Ok(Val::Err("#NUM!".into())),
+                }
+            }
+            // DAYS(end, start)：两日期相差天数（end - start）
+            "DAYS" => {
+                let end = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let start = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                Ok(Val::Num(end.floor() - start.floor()))
+            }
+            // DATEDIF(start, end, unit)：Y/M/D 整年/整月/整日差
+            "DATEDIF" => {
+                let start = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let end = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let unit = args.get(2).map(|a| a.scalar().text().to_uppercase()).unwrap_or_default();
+                let (s, e) = (serial_to_ymd(start), serial_to_ymd(end));
+                match (s, e) {
+                    (Some((sy, sm, sd)), Some((ey, em, ed))) if end.floor() >= start.floor() => {
+                        let total_days = (end.floor() - start.floor()) as f64;
+                        match unit.as_str() {
+                            "D" => Ok(Val::Num(total_days)),
+                            "Y" => {
+                                let mut yrs = ey - sy;
+                                if (em, ed) < (sm, sd) { yrs -= 1; }
+                                Ok(Val::Num(yrs.max(0) as f64))
+                            }
+                            "M" => {
+                                let mut months = (ey - sy) * 12 + em as i32 - sm as i32;
+                                if ed < sd { months -= 1; }
+                                Ok(Val::Num(months.max(0) as f64))
+                            }
+                            _ => Ok(Val::Err("#NUM!".into())),
+                        }
+                    }
+                    _ => Ok(Val::Err("#NUM!".into())),
+                }
+            }
+            // EDATE(serial, months)：加 N 个月（保留日，月末夹取）
+            "EDATE" | "EOMONTH" => {
+                let serial = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let months = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0) as i64;
+                match serial_to_ymd(serial) {
+                    Some((y, m, d)) => {
+                        let total = (y as i64) * 12 + (m as i64 - 1) + months;
+                        let ny = total.div_euclid(12) as i32;
+                        let nm = (total.rem_euclid(12) + 1) as u32;
+                        let nd = if u == "EOMONTH" {
+                            days_in_month(ny, nm)
+                        } else {
+                            d.min(days_in_month(ny, nm))
+                        };
+                        Ok(ymd_to_serial(ny, nm, nd).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
+                    }
+                    None => Ok(Val::Err("#NUM!".into())),
+                }
+            }
+
             // --- v0.358 逻辑（标量）---
             "AND" => Ok(Val::Bool(scalars.iter().all(|v| v.truthy()))),
             "OR" => Ok(Val::Bool(scalars.iter().any(|v| v.truthy()))),
@@ -1029,6 +1134,93 @@ fn kth_smallest(nums: &[f64], k: usize) -> Option<f64> {
 }
 
 // ---------------------------------------------------------------------------
+// 日期辅助（v0.365，对标 GridCraft 日期时间函数族）
+// ---------------------------------------------------------------------------
+//
+// 用 Excel 1900 日期系统：序列号 1 = 1900-01-01，但 Excel 保留了「1900 是闰年」
+// 的历史 bug（序列号 60 = 虚构的 1900-02-29）。这里实现的是**正确**的公历换算，
+// 并对 1900-03-01 之前的序列号按 Excel 口径偏移 +1（见 serial_to_ymd）。只做纯
+// 算法，不读系统时钟——TODAY/NOW 这类依赖运行时的函数不做（不猜时区）。
+
+/// 公历闰年判定。
+fn is_leap(y: i32) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+/// 月份天数（1-12）。
+fn days_in_month(y: i32, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap(y) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// 从 1970-01-01 起的天数（Howard Hinnant 的 days_from_civil），用于序列号互转。
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y } as i64;
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as i64; // [0, 399]
+    let mp = if m > 2 { m - 3 } else { m + 9 } as i64; // [0, 11]
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1; // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    era * 146097 + doe - 719468
+}
+
+/// 从 1970-01-01 起的天数反推 (年, 月, 日)。
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    ((if m <= 2 { y + 1 } else { y }) as i32, m as u32, d as u32)
+}
+
+/// Excel 序列号 → (年, 月, 日)。序列号 1 = 1900-01-01。
+/// 1899-12-31 对应序列号 0；1900-03-01 起 = 61（跳过虚构的 2-29，故 1..59 与
+/// 真实公历一致、60 之后偏移回 +1，这里用「序列号≤59 直接按 1899-12-31 加天数」实现）。
+fn serial_to_ymd(serial: f64) -> Option<(i32, u32, u32)> {
+    let n = serial.floor() as i64;
+    if n < 0 {
+        return None;
+    }
+    // Excel: 1900-01-01 = 1。以 1899-12-31 为序列 0 的基准。
+    // 对 n<=59 用真实日期（1900-01-01..1900-02-28 正好对应 n=1..59）；
+    // 对 n>=60 因为 Excel 多算了虚构的 1900-02-29，真实日期要减 1 天。
+    let real_days = if n <= 59 { n } else { n - 1 };
+    // 1899-12-31 的 days_from_civil 基准
+    let base = days_from_civil(1899, 12, 31);
+    Some(civil_from_days(base + real_days))
+}
+
+/// (年, 月, 日) → Excel 序列号；非法日期返回 None。
+fn ymd_to_serial(y: i32, m: u32, d: u32) -> Option<f64> {
+    if !(1..=12).contains(&m) || d == 0 || d > days_in_month(y, m) {
+        return None;
+    }
+    let base = days_from_civil(1899, 12, 31);
+    let mut serial = days_from_civil(y, m, d) - base;
+    // Excel 把 1900-03-01 记为 61（多算了虚构的 1900-02-29）；真实公历里它距
+    // 1899-12-31 是 60 天。故 >= 1900-03-01 的日期序列号要 +1 以对齐 Excel。
+    if days_from_civil(y, m, d) >= days_from_civil(1900, 3, 1) {
+        serial += 1;
+    }
+    Some(serial as f64)
+}
+
+// ---------------------------------------------------------------------------
 // 查找引用辅助（v0.361，对标 GridCraft 方向的查找函数族）
 // ---------------------------------------------------------------------------
 
@@ -1284,7 +1476,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "VLOOKUP", "HLOOKUP", "INDEX", "MATCH",
         "MEDIAN", "MODE", "STDEV", "STDEVP", "VAR", "VARP", "LARGE", "SMALL",
         "COUNTIFS", "SUMIFS", "AVERAGEIF",
-        "FIND", "SEARCH", "SUBSTITUTE", "REPLACE", "REPT", "EXACT", "TEXTJOIN", "T"
+        "FIND", "SEARCH", "SUBSTITUTE", "REPLACE", "REPT", "EXACT", "TEXTJOIN", "T",
+        "DATE", "YEAR", "MONTH", "DAY", "WEEKDAY", "DAYS", "DATEDIF", "EDATE", "EOMONTH"
     ]))
 }
 
@@ -1730,6 +1923,43 @@ mod tests {
         assert_eq!(r["rows"][0][0], 5.0); // 数值最前
         assert_eq!(r["rows"][1][0], "text");
         assert_eq!(r["rows"][2][0], true);
+    }
+
+    #[test]
+    fn eval_date_functions() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // Excel 基准：DATE(2024,1,15) 序列号 = 45306（2024-01-15）
+        // 先核对往返：DATE 造序列号，再拆 YEAR/MONTH/DAY
+        assert_eq!(ev("YEAR(DATE(2024,1,15))").as_num(), 2024.0);
+        assert_eq!(ev("MONTH(DATE(2024,1,15))").as_num(), 1.0);
+        assert_eq!(ev("DAY(DATE(2024,1,15))").as_num(), 15.0);
+        // 已知锚点：DATE(2024,1,1) 序列号 = 45292
+        assert_eq!(ev("DATE(2024,1,1)").as_num(), 45292.0);
+        // Excel 虚构闰日：DATE(1900,1,1)=1, DATE(1900,2,28)=59, DATE(1900,3,1)=61
+        assert_eq!(ev("DATE(1900,1,1)").as_num(), 1.0);
+        assert_eq!(ev("DATE(1900,2,28)").as_num(), 59.0);
+        assert_eq!(ev("DATE(1900,3,1)").as_num(), 61.0);
+        // 月份越界滚动：DATE(2024,13,1) = 2025-01-01
+        assert_eq!(ev("YEAR(DATE(2024,13,1))").as_num(), 2025.0);
+        assert_eq!(ev("MONTH(DATE(2024,13,1))").as_num(), 1.0);
+        // 非法日期：2023 不是闰年，2-29 越界 → 滚动到 3-1
+        assert_eq!(ev("MONTH(DATE(2023,2,29))").as_num(), 3.0);
+        assert_eq!(ev("DAY(DATE(2023,2,29))").as_num(), 1.0);
+        // WEEKDAY：2024-01-15 是周一 → type=2 得 1，type=1（默认）周日=1 得 2
+        assert_eq!(ev("WEEKDAY(DATE(2024,1,15),2)").as_num(), 1.0);
+        assert_eq!(ev("WEEKDAY(DATE(2024,1,15),1)").as_num(), 2.0);
+        // DAYS：2024-01-15 - 2024-01-01 = 14
+        assert_eq!(ev("DAYS(DATE(2024,1,15),DATE(2024,1,1))").as_num(), 14.0);
+        // DATEDIF：2020-01-01 到 2024-01-15 整 4 年
+        assert_eq!(ev("DATEDIF(DATE(2020,1,1),DATE(2024,1,15),\"Y\")").as_num(), 4.0);
+        // EDATE：2024-01-31 加 1 月 → 2024-02-29（闰年夹取）
+        assert_eq!(ev("DAY(EDATE(DATE(2024,1,31),1))").as_num(), 29.0);
+        assert_eq!(ev("MONTH(EDATE(DATE(2024,1,31),1))").as_num(), 2.0);
+        // EOMONTH：2024-02 月末 = 29
+        assert_eq!(ev("DAY(EOMONTH(DATE(2024,2,1),0))").as_num(), 29.0);
+        assert_eq!(ev("DAY(EOMONTH(DATE(2023,2,1),0))").as_num(), 28.0);
     }
 
     #[test]
