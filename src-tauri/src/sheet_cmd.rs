@@ -242,6 +242,28 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, CmdError> {
     Ok(out)
 }
 
+/// 函数实参：标量或展开的区域。保留边界，SUMIF/COUNTIF 才分得清「区域/条件/求和区域」。
+#[derive(Clone)]
+enum Arg {
+    Scalar(Val),
+    Range(Vec<Val>),
+}
+
+impl Arg {
+    fn vals(&self) -> Vec<Val> {
+        match self {
+            Arg::Scalar(v) => vec![v.clone()],
+            Arg::Range(vs) => vs.clone(),
+        }
+    }
+    fn scalar(&self) -> Val {
+        match self {
+            Arg::Scalar(v) => v.clone(),
+            Arg::Range(vs) => vs.first().cloned().unwrap_or(Val::Num(0.0)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Val {
     Num(f64),
@@ -469,15 +491,14 @@ impl<'a> Parser<'a> {
             _ => Err(CmdError::Eval("表达式不完整".into())),
         }
     }
-    fn args(&mut self) -> Result<Vec<Val>, CmdError> {
+    fn args(&mut self) -> Result<Vec<Arg>, CmdError> {
         let mut out = Vec::new();
         if self.eat(&Tok::RParen) {
             return Ok(out);
         }
         loop {
-            // 聚合函数的参数允许范围 A1:B2 —— 展开成多个值。
-            // 展开值与普通参数不区分类型：SUM/AVG/MIN/MAX/COUNT 消费全部数值，
-            // IF/ROUND 等只取前几位；范围出现在这些函数里本就没有语义。
+            // 范围 A1:B2 保留成一个 Arg::Range（SUMIF/COUNTIF 需要边界），
+            // 标量成一个 Arg::Scalar。旧聚合函数用 vals() 展平，行为不变。
             if let (Some(Tok::Ref(a)), Some(Tok::Colon)) = (self.peek(), self.toks.get(self.pos + 1))
             {
                 let a = a.clone();
@@ -490,13 +511,15 @@ impl<'a> Parser<'a> {
                     _ => return Err(CmdError::Eval("范围端点非法".into())),
                 };
                 let (r1, c1, r2, c2) = parse_range(&format!("{a}:{b}"))?;
+                let mut vals = Vec::new();
                 for r in r1..=r2 {
                     for c in c1..=c2 {
-                        out.push(cell_val(self.sheet, r, c, self.stack)?);
+                        vals.push(cell_val(self.sheet, r, c, self.stack)?);
                     }
                 }
+                out.push(Arg::Range(vals));
             } else {
-                out.push(self.expr()?);
+                out.push(Arg::Scalar(self.expr()?));
             }
             if self.eat(&Tok::Comma) {
                 continue;
@@ -520,34 +543,124 @@ impl<'a> Parser<'a> {
     }
     fn call(&mut self, name: &str) -> Result<Val, CmdError> {
         let args = self.args()?;
-        let nums: Vec<f64> = args.iter().map(|v| v.as_num()).collect();
+        let scalars: Vec<Val> = args.iter().map(|a| a.scalar()).collect();
+        let nums: Vec<f64> = args.iter().flat_map(|a| a.vals()).map(|v| v.as_num()).collect();
+        let n0 = || nums.first().copied().unwrap_or(0.0);
+        let s0 = || scalars.first().map(|v| v.text()).unwrap_or_default();
         let u = name.to_ascii_uppercase();
         match u.as_str() {
+            // --- 聚合（v0.357 原有，行为不变）---
             "SUM" => Ok(Val::Num(nums.iter().sum())),
             "AVG" | "AVERAGE" => Ok(Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().sum::<f64>() / nums.len() as f64 })),
             "MIN" => Ok(Val::Num(nums.iter().copied().fold(f64::INFINITY, f64::min))),
             "MAX" => Ok(Val::Num(nums.iter().copied().fold(f64::NEG_INFINITY, f64::max))),
             "COUNT" => Ok(Val::Num(nums.len() as f64)),
-            "ABS" => Ok(Val::Num(nums.first().copied().unwrap_or(0.0).abs())),
+            "ABS" => Ok(Val::Num(n0().abs())),
             "ROUND" => {
-                let n = nums.first().copied().unwrap_or(0.0);
-                let d = nums.get(1).copied().unwrap_or(0.0) as i32;
-                let f = 10f64.powi(d);
-                Ok(Val::Num((n * f).round() / f))
+                let f = 10f64.powi(nums.get(1).copied().unwrap_or(0.0) as i32);
+                Ok(Val::Num((n0() * f).round() / f))
             }
             "IF" => {
-                let cond = args.first().map(|v| v.truthy()).unwrap_or(false);
-                if cond {
-                    Ok(args.get(1).cloned().unwrap_or(Val::Num(0.0)))
-                } else {
-                    Ok(args.get(2).cloned().unwrap_or(Val::Num(0.0)))
-                }
+                let cond = scalars.first().map(|v| v.truthy()).unwrap_or(false);
+                Ok(scalars.get(if cond { 1 } else { 2 }).cloned().unwrap_or(Val::Num(0.0)))
             }
-            "LEN" => Ok(Val::Num(args.first().map(|v| v.text().chars().count() as f64).unwrap_or(0.0))),
-            "CONCAT" | "CONCATENATE" => Ok(Val::Str(args.iter().map(|v| v.text()).collect::<Vec<_>>().join(""))),
+            "LEN" => Ok(Val::Num(s0().chars().count() as f64)),
+            "CONCAT" | "CONCATENATE" => Ok(Val::Str(scalars.iter().map(|v| v.text()).collect::<Vec<_>>().join(""))),
+
+            // --- v0.358 数学（标量）---
+            "POWER" => Ok(Val::Num(n0().powf(nums.get(1).copied().unwrap_or(0.0)))),
+            "SQRT" => {
+                let x = n0();
+                Ok(if x < 0.0 { Val::Err("#NUM!".into()) } else { Val::Num(x.sqrt()) })
+            }
+            "MOD" => {
+                let d = nums.get(1).copied().unwrap_or(1.0);
+                Ok(if d == 0.0 { Val::Err("#DIV/0!".into()) } else { Val::Num(n0() % d) })
+            }
+            "INT" => Ok(Val::Num(n0().floor())),
+
+            // --- v0.358 文本（标量）---
+            "UPPER" => Ok(Val::Str(s0().to_uppercase())),
+            "LOWER" => Ok(Val::Str(s0().to_lowercase())),
+            "TRIM" => Ok(Val::Str(s0().split_whitespace().collect::<Vec<_>>().join(" "))),
+            "LEFT" => {
+                let n = nums.get(1).copied().unwrap_or(1.0).max(0.0) as usize;
+                Ok(Val::Str(s0().chars().take(n).collect()))
+            }
+            "RIGHT" => {
+                let n = nums.get(1).copied().unwrap_or(1.0).max(0.0) as usize;
+                let s = s0();
+                let len = s.chars().count();
+                Ok(Val::Str(s.chars().skip(len.saturating_sub(n)).collect()))
+            }
+            "MID" => {
+                // Excel MID 起点 1 基；这里按字符计
+                let start = nums.get(1).copied().unwrap_or(1.0).max(1.0) as usize - 1;
+                let len = nums.get(2).copied().unwrap_or(0.0).max(0.0) as usize;
+                Ok(Val::Str(s0().chars().skip(start).take(len).collect()))
+            }
+
+            // --- v0.358 逻辑（标量）---
+            "AND" => Ok(Val::Bool(scalars.iter().all(|v| v.truthy()))),
+            "OR" => Ok(Val::Bool(scalars.iter().any(|v| v.truthy()))),
+            "NOT" => Ok(Val::Bool(!scalars.first().map(|v| v.truthy()).unwrap_or(false))),
+            "IFERROR" => {
+                let v = scalars.first().cloned().unwrap_or(Val::Num(0.0));
+                Ok(if matches!(v, Val::Err(_)) {
+                    scalars.get(1).cloned().unwrap_or(Val::Num(0.0))
+                } else {
+                    v
+                })
+            }
+
+            // --- v0.358 条件统计（区域 + 条件）---
+            "SUMIF" | "COUNTIF" => {
+                let range = args.first().map(|a| a.vals()).unwrap_or_default();
+                let crit = scalars.get(1).map(|v| v.text()).unwrap_or_default();
+                let sum_range: Vec<Val> = if u == "SUMIF" {
+                    args.get(2).map(|a| a.vals()).unwrap_or_else(|| range.clone())
+                } else {
+                    range.clone()
+                };
+                let mut total = 0.0;
+                let mut count = 0.0;
+                for (i, v) in range.iter().enumerate() {
+                    if criteria_matches(v, &crit) {
+                        count += 1.0;
+                        total += sum_range.get(i).map(|x| x.as_num()).unwrap_or(0.0);
+                    }
+                }
+                Ok(Val::Num(if u == "COUNTIF" { count } else { total }))
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
+}
+
+/// SUMIF/COUNTIF 的条件判定：支持 > >= < <= <> = 与裸值相等。
+fn criteria_matches(v: &Val, crit: &str) -> bool {
+    let c = crit.trim();
+    for op in [">=", "<=", "<>", ">", "<", "="] {
+        if let Some(rest) = c.strip_prefix(op) {
+            let rhs = rest.trim();
+            return match op {
+                "<>" => v.text() != rhs,
+                "=" => v.text() == rhs,
+                _ => {
+                    let (a, b) = (v.as_num(), rhs.parse::<f64>());
+                    match (op, b) {
+                        (">=", Ok(b)) => a >= b,
+                        ("<=", Ok(b)) => a <= b,
+                        (">", Ok(b)) => a > b,
+                        ("<", Ok(b)) => a < b,
+                        _ => false,
+                    }
+                }
+            };
+        }
+    }
+    v.text() == c
 }
 
 fn eval_with(src: &str, sheet: &crate::xlsx::SheetPayload, stack: &mut HashSet<String>) -> Result<Val, CmdError> {
@@ -698,7 +811,9 @@ fn cmd_commands(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
 
 fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
     Ok(json!([
-        "SUM", "AVG", "AVERAGE", "MIN", "MAX", "COUNT", "ABS", "ROUND", "IF", "LEN", "CONCAT"
+        "SUM", "AVG", "AVERAGE", "MIN", "MAX", "COUNT", "ABS", "ROUND", "IF", "LEN", "CONCAT",
+        "POWER", "SQRT", "MOD", "INT", "UPPER", "LOWER", "TRIM", "LEFT", "RIGHT", "MID",
+        "AND", "OR", "NOT", "IFERROR", "SUMIF", "COUNTIF"
     ]))
 }
 
@@ -837,6 +952,51 @@ mod tests {
         assert_eq!(eval_with("MAX(A1:A3)", sh, &mut HashSet::new()).unwrap().as_num(), 3.0);
         assert_eq!(eval_with("IF(A1>0,100,200)", sh, &mut HashSet::new()).unwrap().as_num(), 100.0);
         assert_eq!(eval_with("ROUND(1.45,1)", sh, &mut HashSet::new()).unwrap().as_num(), 1.5);
+    }
+
+    #[test]
+    fn eval_extended_functions() {
+        let s = session(vec![
+            (0, 0, json!(5), None),
+            (1, 0, json!("Hello World"), None),
+            (2, 0, json!(0), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // 数学
+        assert_eq!(ev("POWER(A1,2)").as_num(), 25.0);
+        assert_eq!(ev("SQRT(A1)").as_num(), 5f64.sqrt());
+        assert_eq!(ev("MOD(A1,3)").as_num(), 2.0);
+        assert_eq!(ev("INT(-1.2)").as_num(), -2.0);
+        // 文本
+        assert_eq!(ev("UPPER(A2)"), Val::Str("HELLO WORLD".into()));
+        assert_eq!(ev("LEFT(A2,5)"), Val::Str("Hello".into()));
+        assert_eq!(ev("RIGHT(A2,5)"), Val::Str("World".into()));
+        assert_eq!(ev("MID(A2,7,5)"), Val::Str("World".into()));
+        assert_eq!(ev("TRIM(\"  a   b \")"), Val::Str("a b".into()));
+        // 逻辑
+        assert_eq!(ev("AND(A1>0,A1<10)"), Val::Bool(true));
+        assert_eq!(ev("OR(A1<0,A1>10)"), Val::Bool(false));
+        assert_eq!(ev("NOT(A1>0)"), Val::Bool(false));
+        assert_eq!(ev("IFERROR(1/C3,99)").as_num(), 99.0, "除零被 IFERROR 兜住");
+    }
+
+    #[test]
+    fn eval_conditional_stats() {
+        let s = session(vec![
+            (0, 0, json!(10), None),
+            (1, 0, json!(20), None),
+            (2, 0, json!(30), None),
+            (0, 1, json!(1), None),
+            (1, 1, json!(2), None),
+            (2, 1, json!(3), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        assert_eq!(ev("COUNTIF(A1:A3,\">15\")").as_num(), 2.0);
+        assert_eq!(ev("SUMIF(A1:A3,\">15\")").as_num(), 50.0);
+        assert_eq!(ev("SUMIF(A1:A3,\">15\",B1:B3)").as_num(), 5.0);
+        assert_eq!(ev("COUNTIF(A1:A3,\"=20\")").as_num(), 1.0);
     }
 
     #[test]

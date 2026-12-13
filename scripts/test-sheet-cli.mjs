@@ -87,6 +87,9 @@ if (binExists) {
 
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
+  const fnList = JSON.parse(fns.stdout || '[]')
+  check('functions 扩到 27 枚', fnList.length >= 27, `实得 ${fnList.length}`)
+  check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
 
   const info = run(['info', fixture])
   check('info 退出 0', info.status === 0, info.stderr?.slice(0, 120))
@@ -111,6 +114,16 @@ if (binExists) {
   // 公式格 B1 有缓存值 5、公式 =A1+A2 也算 5 —— 重算口径一致
   const evB = run(['eval', fixture, 'Sheet1', '=B1*2'])
   check('eval 依赖公式格重算 =10', JSON.parse(evB.stdout || '{}').result === 10)
+
+  // --- v0.359 扩展函数（数学/文本/逻辑/条件统计）---
+  const evalOf = (f) => JSON.parse(run(['eval', fixture, 'Sheet1', f]).stdout || '{}').result
+  check('POWER =4', evalOf('=POWER(A1,2)') === 4)
+  check('LEFT 文本 =He', evalOf('=LEFT("Hello",2)') === 'He')
+  check('UPPER =HELLO', evalOf('=UPPER("hello")') === 'HELLO')
+  check('AND 逻辑 =true', evalOf('=AND(A1>0,A2>0)') === true)
+  check('IFERROR 兜住除零 =9', evalOf('=IFERROR(1/0,9)') === 9)
+  check('COUNTIF 条件计数 =1', evalOf('=COUNTIF(A1:A2,">2")') === 1)
+  check('SUMIF 条件求和 =3', evalOf('=SUMIF(A1:A2,">2")') === 3)
 
   // --- 快速填充（v0.358）---
   const flashExamples = JSON.stringify([['Doe, John', 'John Doe'], ['Smith, Ann', 'Ann Smith']])
