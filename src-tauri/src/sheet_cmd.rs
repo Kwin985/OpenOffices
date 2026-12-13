@@ -839,6 +839,110 @@ impl<'a> Parser<'a> {
                 }
             }
 
+            // --- v0.366 财务（Excel 符号：支出为负、收入为正；type=0 期末，type=1 期初）---
+            // FV(rate, nper, pmt, [pv], [type])：到期终值
+            "FV" => {
+                let rate = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let nper = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let pmt = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let pv = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
+                let typ = scalars.get(4).map(|v| v.as_num()).unwrap_or(0.0);
+                let fv = -(pv * (1.0 + rate).powf(nper) + pmt * annuity_factor(rate, nper, typ));
+                Ok(Val::Num(fv))
+            }
+            // PV(rate, nper, pmt, [fv], [type])：现值
+            "PV" => {
+                let rate = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let nper = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let pmt = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let fv = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
+                let typ = scalars.get(4).map(|v| v.as_num()).unwrap_or(0.0);
+                let pv = -(fv + pmt * annuity_factor(rate, nper, typ)) / (1.0 + rate).powf(nper);
+                Ok(Val::Num(pv))
+            }
+            // PMT(rate, nper, pv, [fv], [type])：每期付款额
+            "PMT" => {
+                let rate = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let nper = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let pv = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let fv = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
+                let typ = scalars.get(4).map(|v| v.as_num()).unwrap_or(0.0);
+                if nper == 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let pmt = -(pv * (1.0 + rate).powf(nper) + fv) / annuity_factor(rate, nper, typ);
+                Ok(Val::Num(pmt))
+            }
+            // NPER(rate, pmt, pv, [fv], [type])：期数
+            "NPER" => {
+                let rate = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let pmt = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let pv = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let fv = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
+                let typ = scalars.get(4).map(|v| v.as_num()).unwrap_or(0.0);
+                if rate.abs() < 1e-12 {
+                    if pmt == 0.0 {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    return Ok(Val::Num(-(pv + fv) / pmt));
+                }
+                if pmt * (1.0 + rate * typ) - fv * rate == 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let n = ((pmt * (1.0 + rate * typ) - fv * rate) / (pv * rate + pmt * (1.0 + rate * typ))).ln()
+                    / (1.0 + rate).ln();
+                Ok(Val::Num(n))
+            }
+            // RATE(nper, pmt, pv, [fv], [type], [guess])：每期利率（求根）
+            "RATE" => {
+                let nper = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let pmt = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let pv = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let fv = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
+                let typ = scalars.get(4).map(|v| v.as_num()).unwrap_or(0.0);
+                let guess = scalars.get(5).map(|v| v.as_num()).unwrap_or(0.1);
+                // f(rate) = pv*(1+r)^n + pmt*AF(r,n,typ) + fv = 0
+                let f = |r: f64| pv * (1.0 + r).powf(nper) + pmt * annuity_factor(r, nper, typ) + fv;
+                Ok(solve_root(f, guess).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
+            }
+            // NPV(rate, v1, v2, ...)：净现值，现金流从第 1 期起算
+            "NPV" => {
+                let rate = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                if rate <= -1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                // 第一个参数是 rate，其余展平金额；NPV 按期末贴现
+                let flows: Vec<f64> = args
+                    .iter()
+                    .skip(1)
+                    .flat_map(|a| a.vals())
+                    .map(|v| v.as_num())
+                    .collect();
+                let mut npv = 0.0;
+                for (i, cf) in flows.iter().enumerate() {
+                    npv += cf / (1.0 + rate).powi((i + 1) as i32);
+                }
+                Ok(Val::Num(npv))
+            }
+            // IRR(values, [guess])：内部收益率（求根，现金流含第 0 期）
+            "IRR" => {
+                let flows: Vec<f64> = args
+                    .first()
+                    .map(|a| a.vals().iter().map(|v| v.as_num()).collect())
+                    .unwrap_or_default();
+                let guess = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.1);
+                if flows.is_empty() {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let f = |r: f64| {
+                    if r <= -1.0 {
+                        return f64::NAN;
+                    }
+                    flows.iter().enumerate().map(|(i, cf)| cf / (1.0 + r).powi(i as i32)).sum()
+                };
+                Ok(solve_root(f, guess).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
+            }
+
             // --- v0.358 逻辑（标量）---
             "AND" => Ok(Val::Bool(scalars.iter().all(|v| v.truthy()))),
             "OR" => Ok(Val::Bool(scalars.iter().any(|v| v.truthy()))),
@@ -1221,6 +1325,74 @@ fn ymd_to_serial(y: i32, m: u32, d: u32) -> Option<f64> {
 }
 
 // ---------------------------------------------------------------------------
+// 财务辅助（v0.366，对标 GridCraft 财务函数族）
+// ---------------------------------------------------------------------------
+//
+// Excel 财务函数符号约定：现金流出为负、流入为正。PV/FV/PMT 的公式按 Excel 的
+// 统一 annuity 形式，type=0 期末（默认）、type=1 期初。RATE/IRR 用 Newton 迭代
+// + 二分兜底求根，不收敛返回 None（调用侧报 #NUM!），不做「猜一个近似值」。
+
+/// 年金现值系数：((1+r)^n - 1) / r；r=0 时退化为 n。带上 type（1 期初）乘 (1+r)。
+fn annuity_factor(rate: f64, nper: f64, typ: f64) -> f64 {
+    let base = if rate.abs() < 1e-12 {
+        nper
+    } else {
+        ((1.0 + rate).powf(nper) - 1.0) / rate
+    };
+    base * (1.0 + rate * typ)
+}
+
+/// 求根：Newton 迭代，失败退二分；区间默认 [-0.999999, 10]。不收敛返回 None。
+fn solve_root(f: impl Fn(f64) -> f64, initial: f64) -> Option<f64> {
+    // Newton（数值导数）
+    let mut x = initial;
+    for _ in 0..60 {
+        let fx = f(x);
+        if fx.abs() < 1e-9 {
+            return Some(x);
+        }
+        let h = 1e-6_f64.max(x.abs() * 1e-6);
+        let d = (f(x + h) - f(x - h)) / (2.0 * h);
+        if !d.is_finite() || d.abs() < 1e-12 {
+            break;
+        }
+        let next = x - fx / d;
+        if !next.is_finite() {
+            break;
+        }
+        // 收敛判据
+        if (next - x).abs() < 1e-10 {
+            return Some(next);
+        }
+        x = next;
+        if x <= -1.0 {
+            break;
+        }
+    }
+    // 二分兜底：在 (-0.999999, 10) 内找符号变化
+    let (mut lo, mut hi) = (-0.999999_f64, 10.0_f64);
+    let mut flo = f(lo);
+    let fhi = f(hi);
+    if !flo.is_finite() || !fhi.is_finite() || flo * fhi > 0.0 {
+        return None;
+    }
+    for _ in 0..200 {
+        let mid = (lo + hi) / 2.0;
+        let fm = f(mid);
+        if fm.abs() < 1e-9 {
+            return Some(mid);
+        }
+        if flo * fm <= 0.0 {
+            hi = mid;
+        } else {
+            lo = mid;
+            flo = fm;
+        }
+    }
+    Some((lo + hi) / 2.0)
+}
+
+// ---------------------------------------------------------------------------
 // 查找引用辅助（v0.361，对标 GridCraft 方向的查找函数族）
 // ---------------------------------------------------------------------------
 
@@ -1477,7 +1649,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "MEDIAN", "MODE", "STDEV", "STDEVP", "VAR", "VARP", "LARGE", "SMALL",
         "COUNTIFS", "SUMIFS", "AVERAGEIF",
         "FIND", "SEARCH", "SUBSTITUTE", "REPLACE", "REPT", "EXACT", "TEXTJOIN", "T",
-        "DATE", "YEAR", "MONTH", "DAY", "WEEKDAY", "DAYS", "DATEDIF", "EDATE", "EOMONTH"
+        "DATE", "YEAR", "MONTH", "DAY", "WEEKDAY", "DAYS", "DATEDIF", "EDATE", "EOMONTH",
+        "FV", "PV", "PMT", "NPER", "RATE", "NPV", "IRR"
     ]))
 }
 
@@ -1923,6 +2096,48 @@ mod tests {
         assert_eq!(r["rows"][0][0], 5.0); // 数值最前
         assert_eq!(r["rows"][1][0], "text");
         assert_eq!(r["rows"][2][0], true);
+    }
+
+    #[test]
+    fn eval_financial_functions() {
+        // A 列放现金流：-1000, 500, 500, 500（供 IRR 用区域引用）
+        let s = session(vec![
+            (0, 0, json!(-1000), None),
+            (1, 0, json!(500), None),
+            (2, 0, json!(500), None),
+            (3, 0, json!(500), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-4;
+
+        // FV(0.05, 10, -100, -1000)：期末付款 100、初值 1000，10 期 5%
+        // 手算：1000*1.05^10 + 100*((1.05^10-1)/0.05)
+        let fv_expect = 1000.0 * 1.05_f64.powi(10) + 100.0 * ((1.05_f64.powi(10) - 1.0) / 0.05);
+        assert!(close(ev("FV(0.05,10,-100,-1000)").as_num(), fv_expect), "FV");
+        // 分期付款终值应为正（付款方向为负，终值为正）
+        assert!(ev("FV(0.05,10,-100)").as_num() > 0.0);
+        // PV：FV 的逆运算，PV(0.05,10,-100,0) 应约等于 772.17（年金现值）
+        let pv = ev("PV(0.05,10,-100)").as_num();
+        let pv_expect = 100.0 * ((1.0 - 1.05_f64.powi(-10)) / 0.05);
+        assert!(close(pv, pv_expect), "PV: got {pv} expect {pv_expect}");
+        // PMT：10000 本金、10 期、5% 的年金付款（负数）
+        let pmt = ev("PMT(0.05,10,10000)").as_num();
+        assert!(pmt < 0.0, "PMT 应为负");
+        // PMT 与 PV 互逆：PV(0.05,10,PMT) ≈ 10000
+        let back = ev(&format!("PV(0.05,10,{})", pmt)).as_num();
+        assert!(close(back, 10000.0), "PV(PMT) 回不到本金: {back}");
+        // NPER：rate=0 时 1000/100=10 期
+        assert!(close(ev("NPER(0,100,-1000)").as_num(), 10.0), "NPER 零利率");
+        // RATE：已知 PMT 反解回 5%
+        let rate = ev(&format!("RATE(10,{},10000)", pmt)).as_num();
+        assert!(close(rate, 0.05), "RATE 应约 5%: {rate}");
+        // NPV：rate=0 时等于各期求和
+        assert!(close(ev("NPV(0,100,200,300)").as_num(), 600.0), "NPV 零利率");
+        assert!(close(ev("NPV(0.1,110)").as_num(), 100.0), "NPV 单期折现");
+        // IRR：初始 -1000、后续 500,500,500 → 约 23.375%
+        let irr = ev("IRR(A1:A4)").as_num();
+        assert!(close(irr, 0.23375), "IRR: {irr}");
     }
 
     #[test]
