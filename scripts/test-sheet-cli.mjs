@@ -123,8 +123,9 @@ if (binExists) {
   const cmds = run(['commands'])
   check('commands 子命令退出 0', cmds.status === 0, cmds.stderr?.slice(0, 120))
   const cmdList = JSON.parse(cmds.stdout || '[]')
-  check('commands 含 11 条命令', cmdList.length >= 11)
+  check('commands 含 12 条命令', cmdList.length >= 12)
   check('commands 含排序/筛选', ['range.sort', 'range.filter'].every((x) => cmdList.some((c) => c.id === x)))
+  check('commands 含批量写 range.write', cmdList.some((c) => c.id === 'range.write'))
   check('commands 自描述含 id/label', cmdList.every((c) => c.id && c.label))
 
   const fns = run(['functions'])
@@ -296,6 +297,22 @@ if (binExists) {
   check('set 退出 0', set.status === 0, set.stderr?.slice(0, 120))
   const readAfter = JSON.parse(run(['read', fixture2, 'Sheet1', 'C1']).stdout || '{}')
   check('set 后读回 42', readAfter.values?.[0]?.[0] === 42)
+
+  // --- v0.368 批量写 range.write ---
+  // 在 fixture2 的 C3 起写 2x2 值矩阵，再写一处公式，读回核对
+  const fixtures3 = await makeXlsx()
+  const wr = run(['write', fixtures3, 'Sheet1', 'C3', JSON.stringify([[1, 2], [3, 4]])])
+  check('write 退出 0', wr.status === 0, wr.stderr?.slice(0, 120))
+  const wrObj = JSON.parse(wr.stdout || '{}')
+  check('write 写 4 格', wrObj.written === 4)
+  check('write 覆盖 C3:D4', wrObj.covered === 'C3:D4')
+  const wrRead = JSON.parse(run(['read', fixtures3, 'Sheet1', 'C3:D4']).stdout || '{}')
+  check('write 后读回 C3=1', wrRead.values?.[0]?.[0] === 1)
+  check('write 后读回 D4=4', wrRead.values?.[1]?.[1] === 4)
+  // 批量写公式：E1 = "=C3+D3"，值应现算为 1+2=3
+  run(['write', fixtures3, 'Sheet1', 'E1', JSON.stringify([['=C3+D3']])])
+  const wrEval = JSON.parse(run(['eval', fixtures3, 'Sheet1', '=E1']).stdout || '{}')
+  check('write 写公式后求值 =3', wrEval.result === 3)
 
   // --- MCP stdio 协议 ---
   const rpc = (id, method, params) =>

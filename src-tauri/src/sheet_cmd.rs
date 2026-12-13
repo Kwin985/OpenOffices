@@ -1758,6 +1758,57 @@ fn cmd_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
     Ok(json!({ "sheet": name, "cell": a1, "value": value }))
 }
 
+/// range.write：以区域左上角为锚点，把二维 values 批量铺开写入。
+/// 字符串以 `=` 开头写成公式（f 字段、清空 v）；其余写值；null 清空该格。
+/// 只改内存工作簿（与 cell.set 同构），写不写回文件由 workbook.save 决定。
+fn cmd_write_range(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "range")?.to_string();
+    let (r0, c0, _r1, _c1) = parse_range(&a1)?;
+    let values = param(p, "values")?
+        .as_array()
+        .ok_or_else(|| CmdError::BadArgs("values 必须是二维数组".into()))?;
+    let sh = s.sheet_mut(&name)?;
+    let mut written = 0usize;
+    let mut max_r = r0;
+    let mut max_c = c0;
+    for (i, row) in values.iter().enumerate() {
+        let row = row
+            .as_array()
+            .ok_or_else(|| CmdError::BadArgs("values 每行必须是数组".into()))?;
+        for (j, val) in row.iter().enumerate() {
+            let r = r0 + i as u32;
+            let c = c0 + j as u32;
+            max_r = max_r.max(r);
+            max_c = max_c.max(c);
+            // 目标格已存在就复用（避免重复 push），保持与 cell.set 一致的写入位置语义
+            let idx = sh.cells.iter().position(|x| x.r == r && x.c == c);
+            let (v, f) = cell_from_json(val);
+            match idx {
+                Some(k) => {
+                    sh.cells[k].v = v;
+                    sh.cells[k].f = f;
+                }
+                None => sh.cells.push(CellPayload { r, c, v, f, s: None }),
+            }
+            written += 1;
+        }
+    }
+    s.dirty = true;
+    let covered = format!("{}:{}", a1_of(r0, c0), a1_of(max_r, max_c));
+    Ok(json!({ "sheet": name, "range": a1, "covered": covered, "written": written }))
+}
+
+/// 把 JSON 值拆成 (缓存值 v, 公式 f)：字符串以 `=` 开头视为公式（v 清空交求值器现算），
+/// null 视为清空，其余作为字面值。
+fn cell_from_json(val: &Value) -> (Option<Value>, Option<String>) {
+    match val {
+        Value::Null => (None, None),
+        Value::String(s) if s.starts_with('=') => (None, Some(s.clone())),
+        other => (Some(other.clone()), None),
+    }
+}
+
 fn cmd_eval(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
     let name = param_str(p, "sheet")?;
     let formula = param_str(p, "formula")?;
@@ -1946,6 +1997,7 @@ pub fn catalog() -> Vec<CommandSpec> {
         CommandSpec { id: "sheet.list", label: "列举工作表", run: cmd_sheet_list },
         CommandSpec { id: "range.read", label: "读单元格区域", run: cmd_read },
         CommandSpec { id: "cell.set", label: "写单个单元格", run: cmd_set },
+        CommandSpec { id: "range.write", label: "批量写区域（值/公式）", run: cmd_write_range },
         CommandSpec { id: "formula.eval", label: "求值公式", run: cmd_eval },
         CommandSpec { id: "flash.fill", label: "快速填充（从例子推断变换）", run: cmd_flash_fill },
         CommandSpec { id: "range.sort", label: "按列排序区域（返回结果矩阵）", run: cmd_sort },
@@ -2467,6 +2519,43 @@ mod tests {
         assert_eq!(ev("AVERAGEIF(A1:A4,\"x\",B1:B4)").as_num(), 70.0 / 3.0);
         // AVERAGEIF 无命中 → #DIV/0!
         assert_eq!(ev("AVERAGEIF(A1:A4,\"z\",B1:B4)"), Val::Err("#DIV/0!".into()));
+    }
+
+    #[test]
+    fn range_write_bulk_and_formula() {
+        let mut s = session(vec![]);
+        // 批量写 2x2 值矩阵到 B2 锚点
+        let r = execute(
+            &mut s,
+            "range.write",
+            &json!({"sheet":"Sheet1","range":"B2","values":[[1,2],[3,4]]}),
+        )
+        .unwrap();
+        assert_eq!(r["written"], 4);
+        assert_eq!(r["covered"], "B2:C3");
+        assert!(s.dirty);
+        // 读回：B2=1, C3=4
+        let got = execute(&mut s, "range.read", &json!({"sheet":"Sheet1","range":"B2:C3"})).unwrap();
+        assert_eq!(got["values"][0][0], json!(1.0));
+        assert_eq!(got["values"][1][1], json!(4.0));
+        // 写公式：字符串以 = 开头 → 存 f，求值时现算
+        execute(
+            &mut s,
+            "range.write",
+            &json!({"sheet":"Sheet1","range":"D1","values":[["=B2+C2"]]}),
+        )
+        .unwrap();
+        let ev = execute(&mut s, "formula.eval", &json!({"sheet":"Sheet1","formula":"=D1"})).unwrap();
+        assert_eq!(ev["result"], json!(3.0)); // B2=1 + C2=2 → 3
+        // null 清空：把 B2 清空后读回为 0
+        execute(
+            &mut s,
+            "range.write",
+            &json!({"sheet":"Sheet1","range":"B2","values":[[null]]}),
+        )
+        .unwrap();
+        let got2 = execute(&mut s, "range.read", &json!({"sheet":"Sheet1","range":"B2"})).unwrap();
+        assert_eq!(got2["values"][0][0], json!(0.0));
     }
 
     #[test]

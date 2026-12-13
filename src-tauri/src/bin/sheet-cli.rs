@@ -32,7 +32,7 @@ fn open(path: &str) -> cmd::Session {
 fn run_cli() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        fail("用法: sheet-cli <commands|functions|info|read|set|eval|sort|filter|flash|mcp> [参数]");
+        fail("用法: sheet-cli <commands|functions|info|read|set|write|eval|sort|filter|flash|mcp> [参数]");
     }
     let out: Result<Value, cmd::CmdError> = match args[0].as_str() {
         "commands" | "functions" => {
@@ -84,6 +84,24 @@ fn run_cli() {
                 "formula.eval",
                 &json!({ "sheet": args[2], "formula": args[3] }),
             )
+        }
+        // write <文件> <sheet> <range> <valuesJSON>：批量写区域二维数组，写后存回文件
+        "write" if args.len() >= 5 => {
+            let mut s = open(&args[1]);
+            let values: Value = serde_json::from_str(&args[4]).unwrap_or_else(|e| {
+                fail(&format!("values 不是合法 JSON: {e}"));
+            });
+            let r = cmd::execute(
+                &mut s,
+                "range.write",
+                &json!({ "sheet": args[2], "range": args[3], "values": values }),
+            );
+            if r.is_ok() {
+                if let Err(e) = s.save(None) {
+                    fail(&e.to_string());
+                }
+            }
+            r
         }
         // sort <文件> <sheet> <range> <by> [desc]：按第 by 列（1 基）排序，desc 传 1/true 为降序
         "sort" if args.len() >= 5 => {
