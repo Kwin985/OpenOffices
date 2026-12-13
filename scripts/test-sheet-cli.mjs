@@ -82,7 +82,7 @@ if (binExists) {
   const cmds = run(['commands'])
   check('commands 子命令退出 0', cmds.status === 0, cmds.stderr?.slice(0, 120))
   const cmdList = JSON.parse(cmds.stdout || '[]')
-  check('commands 含 8 条命令', cmdList.length >= 8)
+  check('commands 含 9 条命令', cmdList.length >= 9)
   check('commands 自描述含 id/label', cmdList.every((c) => c.id && c.label))
 
   const fns = run(['functions'])
@@ -111,6 +111,22 @@ if (binExists) {
   // 公式格 B1 有缓存值 5、公式 =A1+A2 也算 5 —— 重算口径一致
   const evB = run(['eval', fixture, 'Sheet1', '=B1*2'])
   check('eval 依赖公式格重算 =10', JSON.parse(evB.stdout || '{}').result === 10)
+
+  // --- 快速填充（v0.358）---
+  const flashExamples = JSON.stringify([['Doe, John', 'John Doe'], ['Smith, Ann', 'Ann Smith']])
+  const flashSources = JSON.stringify(['Lee, Bruce', 'King, Martin'])
+  const flash = run(['flash', flashExamples, flashSources])
+  check('flash 退出 0', flash.status === 0, flash.stderr?.slice(0, 120))
+  const flashObj = JSON.parse(flash.stdout || '{}')
+  check('flash 反推重排规则', (flashObj.rule || '').includes('重排'))
+  check('flash 填充第 1 行 =Bruce Lee', flashObj.filled?.[0] === 'Bruce Lee')
+  check('flash 填充第 2 行 =Martin King', flashObj.filled?.[1] === 'Martin King')
+  const flashCase = JSON.parse(
+    run(['flash', JSON.stringify([['abc', 'ABC']]), JSON.stringify(['hello']) ]).stdout || '{}'
+  )
+  check('flash 大小写规则 =HELLO', flashCase.filled?.[0] === 'HELLO')
+  const flashBad = run(['flash', JSON.stringify([['a', 'X'], ['b', '?']]), JSON.stringify(['c'])])
+  check('flash 例子矛盾时报错（status≠0）', flashBad.status !== 0)
 
   // set 会写回同一文件，做一次独立夹具
   const fixture2 = await makeXlsx()

@@ -702,6 +702,45 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
     ]))
 }
 
+/// 快速填充（v0.358）：从若干 (源, 例子) 对推断变换，应用到一批源值。
+/// 与 UI 无关——Agent 传值进来、拿值回去，写不写表由调用方决定（也可接 cell.set）。
+fn cmd_flash_fill(_s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let examples = param(p, "examples")?
+        .as_array()
+        .ok_or_else(|| CmdError::BadArgs("examples 必须是 [[源,例子],...] 数组".into()))?;
+    let mut pairs = Vec::new();
+    for pair in examples {
+        let arr = pair
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .ok_or_else(|| CmdError::BadArgs("每条例子必须是 [源,例子] 两元数组".into()))?;
+        let to_text = |v: &Value| match v {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            x => x.to_string(),
+        };
+        pairs.push((to_text(&arr[0]), to_text(&arr[1])));
+    }
+    let transform = crate::flash_fill::infer(&pairs)
+        .ok_or_else(|| CmdError::BadArgs("例子不足以确定唯一规则，请多给几组".into()))?;
+    let sources: Vec<String> = param(p, "sources")?
+        .as_array()
+        .ok_or_else(|| CmdError::BadArgs("sources 必须是数组".into()))?
+        .iter()
+        .map(|v| match v {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            x => x.to_string(),
+        })
+        .collect();
+    let filled = crate::flash_fill::apply_all(&transform, &sources);
+    Ok(json!({
+        "rule": transform.describe(),
+        "sources": sources,
+        "filled": filled
+    }))
+}
+
 pub fn catalog() -> Vec<CommandSpec> {
     vec![
         CommandSpec { id: "commands.list", label: "列举所有命令", run: cmd_commands },
@@ -711,6 +750,7 @@ pub fn catalog() -> Vec<CommandSpec> {
         CommandSpec { id: "range.read", label: "读单元格区域", run: cmd_read },
         CommandSpec { id: "cell.set", label: "写单个单元格", run: cmd_set },
         CommandSpec { id: "formula.eval", label: "求值公式", run: cmd_eval },
+        CommandSpec { id: "flash.fill", label: "快速填充（从例子推断变换）", run: cmd_flash_fill },
         CommandSpec { id: "workbook.save", label: "保存工作簿", run: cmd_save },
     ]
 }
@@ -835,6 +875,30 @@ mod tests {
         let mut s = session(vec![]);
         let list = execute(&mut s, "commands.list", &json!({})).unwrap();
         assert!(list.as_array().unwrap().len() >= 8);
+    }
+
+    #[test]
+    fn flash_fill_via_execute() {
+        let mut s = session(vec![]);
+        let r = execute(
+            &mut s,
+            "flash.fill",
+            &json!({
+                "examples": [["Doe, John", "John Doe"], ["Smith, Ann", "Ann Smith"]],
+                "sources": ["Lee, Bruce", "King, Martin"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(r["filled"][0], "Bruce Lee");
+        assert_eq!(r["filled"][1], "Martin King");
+        assert!(r["rule"].as_str().unwrap().contains("重排"));
+        // 例子矛盾时如实报错，不猜
+        assert!(execute(
+            &mut s,
+            "flash.fill",
+            &json!({"examples": [["a", "X"], ["b", "?"]], "sources": ["c"]}),
+        )
+        .is_err());
     }
 
     #[test]

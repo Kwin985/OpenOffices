@@ -14,6 +14,8 @@ mod xlsx_rules;
 mod xlsx_style;
 // v0.357：表格命令注册表（CLI/MCP 用的纯 Rust 命令层，不进安装包）
 pub mod sheet_cmd;
+// v0.358：快速填充（Flash Fill）纯函数推断引擎
+pub mod flash_fill;
 
 // v0.200：只在测试时编译的 xlsx 往返账 dump，不进生产包
 #[cfg(test)]

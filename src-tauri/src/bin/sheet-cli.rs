@@ -85,6 +85,21 @@ fn run_cli() {
                 &json!({ "sheet": args[2], "formula": args[3] }),
             )
         }
+        // flash <例子JSON> <源JSON>：例子 [[源, 填充],...]，源数组 ["...",...]
+        "flash" if args.len() >= 3 => {
+            let examples: Value = serde_json::from_str(&args[1]).unwrap_or_else(|e| {
+                fail(&format!("examples 不是合法 JSON: {e}"));
+            });
+            let sources: Value = serde_json::from_str(&args[2]).unwrap_or_else(|e| {
+                fail(&format!("sources 不是合法 JSON: {e}"));
+            });
+            let mut s = cmd::Session {
+                workbook: Default::default(),
+                path: None,
+                dirty: false,
+            };
+            cmd::execute(&mut s, "flash.fill", &json!({ "examples": examples, "sources": sources }))
+        }
         other => Err(cmd::CmdError::BadArgs(format!("未知子命令或参数不足: {other}"))),
     };
     match out {
@@ -148,6 +163,7 @@ fn run_mcp() {
                             "range.read" => vec!["sheet", "range"],
                             "cell.set" => vec!["sheet", "cell", "value"],
                             "formula.eval" => vec!["sheet", "formula"],
+                            "flash.fill" => vec!["examples", "sources"],
                             "workbook.save" => vec![],
                             _ => vec![],
                         };
