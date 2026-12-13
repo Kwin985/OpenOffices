@@ -60,6 +60,10 @@ run('xlsx 往返账', 'npx', ['vite-node', 'scripts/sheet-roundtrip.mjs', '--no-
 run('ODS 往返账', 'npx', ['vite-node', 'scripts/sheet-roundtrip.mjs', '--format', 'ods', '--no-dump'], { ledger: true })
 // 3. Rust lib 测试
 run('Rust lib 测试', 'cargo', ['test', '--lib'], { cwd: `${root}src-tauri` })
+// 3b. 表格命令层端到端（v0.360）：CLI 子命令 + MCP stdio + 快速填充 + 扩展函数。
+//     它虽在 run-tests 里，但 --skip-slow 会跳过全量单测、连它一起漏掉——而命令层
+//     的 CLI/MCP 两入口只有这份守卫覆盖，cargo test --lib 测不到。故单列快速回路。
+run('表格命令层端到端', 'npx', ['vite-node', 'scripts/test-sheet-cli.mjs'], { slow: true })
 // 4. 全量单测（最慢，放最后）
 if (!skipSlow) run('全量单测', 'pnpm', ['test'], { slow: true })
 
