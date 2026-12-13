@@ -132,10 +132,11 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 110 枚', fnList.length >= 110, `实得 ${fnList.length}`)
+  check('functions 扩到 120 枚', fnList.length >= 120, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
   check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH/XLOOKUP', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH', 'XLOOKUP'].every((x) => fnList.includes(x)))
   check('functions 含日期时间补全 TIME/HOUR/MINUTE/SECOND/TODAY/NOW/WEEKNUM/NETWORKDAYS/WORKDAY/YEARFRAC', ['TIME', 'HOUR', 'MINUTE', 'SECOND', 'TODAY', 'NOW', 'WEEKNUM', 'NETWORKDAYS', 'WORKDAY', 'YEARFRAC'].every((x) => fnList.includes(x)))
+  check('functions 含统计二期 RANK/QUARTILE/PERCENTILE/GEOMEAN/HARMEAN/COMBIN/PERMUT/CORREL/SLOPE/INTERCEPT', ['RANK', 'QUARTILE', 'PERCENTILE', 'GEOMEAN', 'HARMEAN', 'COMBIN', 'PERMUT', 'CORREL', 'SLOPE', 'INTERCEPT'].every((x) => fnList.includes(x)))
   check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
   check('functions 含多条件聚合 COUNTIFS/SUMIFS/AVERAGEIF', ['COUNTIFS', 'SUMIFS', 'AVERAGEIF'].every((x) => fnList.includes(x)))
   check('functions 含文本族 FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T', ['FIND', 'SEARCH', 'SUBSTITUTE', 'REPLACE', 'REPT', 'EXACT', 'TEXTJOIN', 'T'].every((x) => fnList.includes(x)))
@@ -330,6 +331,18 @@ if (binExists) {
   check('YEARFRAC basis3 =181/365', closeM(evalLf('=YEARFRAC(DATE(2026,1,1),DATE(2026,7,1),3)'), 181 / 365))
   check('TODAY 不早于 2026', evalLf('=TODAY()') >= evalLf('=DATE(2026,1,1)'))
   check('NOW ≥ TODAY', evalLf('=NOW()') >= evalLf('=TODAY()'))
+
+  // --- v0.374 统计族二期 ---
+  check('RANK(20,B1:B3) =2', closeM(evalLf('=RANK(20,B1:B3)'), 2))
+  check('QUARTILE(B1:B3,1) 插值 =15', closeM(evalLf('=QUARTILE(B1:B3,1)'), 15))
+  check('PERCENTILE(B1:B3,0.5) =20', closeM(evalLf('=PERCENTILE(B1:B3,0.5)'), 20))
+  check('GEOMEAN(1,4,16) =4', closeM(evalLf('=GEOMEAN(1,4,16)'), 4))
+  check('HARMEAN(1,2,4) =12/7', closeM(evalLf('=HARMEAN(1,2,4)'), 12 / 7))
+  check('COMBIN(5,2) =10', closeM(evalLf('=COMBIN(5,2)'), 10))
+  check('PERMUT(5,2) =20', closeM(evalLf('=PERMUT(5,2)'), 20))
+  check('CORREL 自相关 =1', closeM(evalLf('=CORREL(B1:B3,B1:B3)'), 1))
+  check('SLOPE 自回归 =1', closeM(evalLf('=SLOPE(B1:B3,B1:B3)'), 1))
+  check('INTERCEPT 自回归 =0', closeM(evalLf('=INTERCEPT(B1:B3,B1:B3)'), 0))
 
   // --- v0.367 跨表引用 ---
   const xbook = await makeCrossSheetXlsx()

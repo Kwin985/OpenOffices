@@ -1269,6 +1269,186 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(frac))
             }
 
+            // --- v0.374 统计族二期（新函数只认数字格——filter Val::Num，与老统计的 as_num 展平语义不同）---
+            // RANK(x, ref, [order])：x 在数字格列表中的排位。省略 order/0 = 降序（最大 1），
+            // 1 = 升序；重复取最优（更靠前的）排位。x 不在列表 #N/A。
+            "RANK" => {
+                let x = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let list: Vec<f64> = args
+                    .get(1)
+                    .map(|a| a.vals())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|v| match v {
+                        Val::Num(n) => Some(n),
+                        _ => None,
+                    })
+                    .collect();
+                let order = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                if !list.iter().any(|&v| (v - x).abs() < 1e-9) {
+                    return Ok(Val::Err("#N/A".into()));
+                }
+                let rank = if order == 0.0 {
+                    list.iter().filter(|&&v| v > x + 1e-9).count() + 1
+                } else {
+                    list.iter().filter(|&&v| v < x - 1e-9).count() + 1
+                };
+                Ok(Val::Num(rank as f64))
+            }
+            // QUARTILE(range, quart)（INC 口径）：0=min、2=中位、4=max，其余线性插值
+            // 位置 (n-1)*quart/4。quart ∉ 0..4 或空集 #NUM!。
+            "QUARTILE" => {
+                let q = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                if !(0.0..=4.0).contains(&q) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let mut list: Vec<f64> = args
+                    .first()
+                    .map(|a| a.vals())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|v| match v {
+                        Val::Num(n) => Some(n),
+                        _ => None,
+                    })
+                    .collect();
+                list.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let n = list.len();
+                if n == 0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(interp_sorted(&list, (n - 1) as f64 * q / 4.0)))
+            }
+            // PERCENTILE(range, k)（INC 口径）：位置 (n-1)*k 线性插值，k ∉ [0,1] #NUM!。
+            "PERCENTILE" => {
+                let k = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                if !(0.0..=1.0).contains(&k) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let mut list: Vec<f64> = args
+                    .first()
+                    .map(|a| a.vals())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|v| match v {
+                        Val::Num(n) => Some(n),
+                        _ => None,
+                    })
+                    .collect();
+                list.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let n = list.len();
+                if n == 0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(interp_sorted(&list, (n - 1) as f64 * k)))
+            }
+            // GEOMEAN：exp(avg(ln x))；任一值 ≤ 0 #NUM!（Excel 口径）。
+            "GEOMEAN" => {
+                let nums2: Vec<f64> = args
+                    .iter()
+                    .flat_map(|a| a.vals())
+                    .filter_map(|v| match v {
+                        Val::Num(n) => Some(n),
+                        _ => None,
+                    })
+                    .collect();
+                if nums2.is_empty() || nums2.iter().any(|&x| x <= 0.0) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let s: f64 = nums2.iter().map(|x| x.ln()).sum();
+                Ok(Val::Num((s / nums2.len() as f64).exp()))
+            }
+            // HARMEAN：n / Σ(1/x)；任一值 ≤ 0 #NUM!（Excel 口径）。
+            "HARMEAN" => {
+                let nums2: Vec<f64> = args
+                    .iter()
+                    .flat_map(|a| a.vals())
+                    .filter_map(|v| match v {
+                        Val::Num(n) => Some(n),
+                        _ => None,
+                    })
+                    .collect();
+                if nums2.is_empty() || nums2.iter().any(|&x| x <= 0.0) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let s: f64 = nums2.iter().map(|x| 1.0 / x).sum();
+                Ok(Val::Num(nums2.len() as f64 / s))
+            }
+            // COMBIN(n, k)：组合数，迭代乘避免阶乘溢出；k<0 或 k>n #NUM!（n/k 取整）。
+            "COMBIN" => {
+                let n = n0().floor();
+                let k = nums.get(1).copied().unwrap_or(0.0).floor();
+                if k < 0.0 || k > n {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let mut c = 1.0f64;
+                for i in 1..=(k as i64) {
+                    c *= (n - k as f64 + i as f64) / i as f64;
+                }
+                Ok(Val::Num(c))
+            }
+            // PERMUT(n, k)：排列数 Π(n-i)；k<0 或 k>n #NUM!。
+            "PERMUT" => {
+                let n = n0().floor();
+                let k = nums.get(1).copied().unwrap_or(0.0).floor();
+                if k < 0.0 || k > n {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let mut p = 1.0f64;
+                for i in 0..(k as i64) {
+                    p *= n - i as f64;
+                }
+                Ok(Val::Num(p))
+            }
+            // CORREL(array1, array2)：皮尔逊相关。按位配对，双方同为数字格才计；
+            // 有效对 <2 或分母 0 #DIV/0!。
+            "CORREL" => {
+                let pairs = paired_vals(
+                    args.first().ok_or_else(|| CmdError::Eval("CORREL 缺少第 1 区域".into()))?,
+                    args.get(1).ok_or_else(|| CmdError::Eval("CORREL 缺少第 2 区域".into()))?,
+                );
+                let n = pairs.len() as f64;
+                if n < 2.0 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                let (mx, my) = (pairs.iter().map(|p| p.0).sum::<f64>() / n, pairs.iter().map(|p| p.1).sum::<f64>() / n);
+                let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+                for (x, y) in &pairs {
+                    sxy += (x - mx) * (y - my);
+                    sxx += (x - mx) * (x - mx);
+                    syy += (y - my) * (y - my);
+                }
+                let denom = (sxx * syy).sqrt();
+                if denom.abs() < 1e-12 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                Ok(Val::Num(sxy / denom))
+            }
+            // SLOPE(known_y, known_x) / INTERCEPT(known_y, known_x)：最小二乘回归。
+            // SLOPE = Σ(dx·dy)/Σ(dx²)；INTERCEPT = ȳ − SLOPE·x̄；分母 0 #DIV/0!。
+            "SLOPE" | "INTERCEPT" => {
+                let pairs = paired_vals(
+                    args.get(1).ok_or_else(|| CmdError::Eval(format!("{u} 缺少 x 区域")))?,
+                    args.first().ok_or_else(|| CmdError::Eval(format!("{u} 缺少 y 区域")))?,
+                );
+                let n = pairs.len() as f64;
+                if n < 1.0 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                let (mx, my) = (pairs.iter().map(|p| p.0).sum::<f64>() / n, pairs.iter().map(|p| p.1).sum::<f64>() / n);
+                let mut sxy = 0.0;
+                let mut sxx = 0.0;
+                for (x, y) in &pairs {
+                    sxy += (x - mx) * (y - my);
+                    sxx += (x - mx) * (x - mx);
+                }
+                if sxx.abs() < 1e-12 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                let slope = sxy / sxx;
+                Ok(Val::Num(if u == "SLOPE" { slope } else { my - slope * mx }))
+            }
+
             // --- v0.366 财务（Excel 符号：支出为负、收入为正；type=0 期末，type=1 期初）---
             // FV(rate, nper, pmt, [pv], [type])：到期终值
             "FV" => {
@@ -1765,6 +1945,29 @@ fn sorted_nums(nums: &[f64]) -> Vec<f64> {
 }
 
 /// 中位数：偶数个取中间两数平均；空集返回 None。
+/// 排序数组上按小数位置线性插值（QUARTILE/PERCENTILE 的 INC 口径共用）。
+/// pos 落在整数位取该值，否则在相邻两值间按小数部分插值。
+fn interp_sorted(sorted: &[f64], pos: f64) -> f64 {
+    let i = pos.floor() as usize;
+    let frac = pos - i as f64;
+    let lo = sorted[i.min(sorted.len() - 1)];
+    let hi = sorted[(i + 1).min(sorted.len() - 1)];
+    lo + (hi - lo) * frac
+}
+
+/// 双区域按位配对取数（CORREL/SLOPE/INTERCEPT）：双方同为 Val::Num 的对才计入
+/// （Excel 对文本/空格配对跳过；本求值器空格是 Num(0)，会参与配对——如实记边界）。
+fn paired_vals(a: &Arg, b: &Arg) -> Vec<(f64, f64)> {
+    let (va, vb) = (a.vals(), b.vals());
+    va.iter()
+        .zip(vb.iter())
+        .filter_map(|(x, y)| match (x, y) {
+            (Val::Num(x), Val::Num(y)) => Some((*x, *y)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn median(nums: &[f64]) -> Option<f64> {
     if nums.is_empty() {
         return None;
@@ -2393,7 +2596,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "IFS", "IFNA", "SWITCH", "CHOOSE", "XOR",
         "ISBLANK", "ISNUMBER", "ISTEXT", "ISLOGICAL", "ISERROR", "ISEVEN", "ISODD", "N", "NA",
         "XLOOKUP", "ROW", "COLUMN", "ROWS", "COLUMNS",
-        "TIME", "HOUR", "MINUTE", "SECOND", "TODAY", "NOW", "WEEKNUM", "NETWORKDAYS", "WORKDAY", "YEARFRAC"
+        "TIME", "HOUR", "MINUTE", "SECOND", "TODAY", "NOW", "WEEKNUM", "NETWORKDAYS", "WORKDAY", "YEARFRAC",
+        "RANK", "QUARTILE", "PERCENTILE", "GEOMEAN", "HARMEAN", "COMBIN", "PERMUT", "CORREL", "SLOPE", "INTERCEPT"
     ]))
 }
 
@@ -2845,6 +3049,61 @@ mod tests {
         assert_eq!(ev("YEARFRAC(DATE(2026,3,29),DATE(2026,3,31),4)").as_num(), 1.0 / 360.0);
         // start>end 报 #NUM!
         assert_eq!(ev("YEARFRAC(DATE(2026,7,1),DATE(2026,1,1))"), Val::Err("#NUM!".into()));
+    }
+
+    #[test]
+    fn eval_stats_functions_ext() {
+        // A1:A5 = 5x+3 对 x=C1:C5（完美线性供 CORREL/SLOPE/INTERCEPT）
+        // E1:E5 含重复 90 供 RANK 重复取最优；G1:G3 常数列供分母 0 路径
+        let s = session(vec![
+            (0, 0, json!(8), None),  (0, 2, json!(1), None), (0, 4, json!(90), None), (0, 6, json!(7), None),
+            (1, 0, json!(13), None), (1, 2, json!(2), None), (1, 4, json!(70), None), (1, 6, json!(7), None),
+            (2, 0, json!(18), None), (2, 2, json!(3), None), (2, 4, json!(90), None), (2, 6, json!(7), None),
+            (3, 0, json!(23), None), (3, 2, json!(4), None), (3, 4, json!(80), None),
+            (4, 0, json!(28), None), (4, 2, json!(5), None), (4, 4, json!(50), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // RANK：降序（省略 order）最大 1；重复取最优；order=1 升序；不在列表 #N/A
+        assert_eq!(ev("RANK(90,E1:E5)").as_num(), 1.0);
+        assert_eq!(ev("RANK(70,E1:E5)").as_num(), 4.0, "90,90,80 三个大于 70 → 第 4");
+        assert_eq!(ev("RANK(70,E1:E5,1)").as_num(), 2.0);
+        assert_eq!(ev("RANK(99,E1:E5)"), Val::Err("#N/A".into()));
+        // QUARTILE（INC 口径）：min/中位/max + 插值；越界 #NUM!
+        assert_eq!(ev("QUARTILE(E1:E5,0)").as_num(), 50.0);
+        assert_eq!(ev("QUARTILE(E1:E5,2)").as_num(), 80.0);
+        assert_eq!(ev("QUARTILE(E1:E5,4)").as_num(), 90.0);
+        assert_eq!(ev("QUARTILE(E1:E5,1)").as_num(), 70.0);
+        assert_eq!(ev("QUARTILE(E1:E5,3)").as_num(), 90.0);
+        assert_eq!(ev("QUARTILE(E1:E5,5)"), Val::Err("#NUM!".into()));
+        // PERCENTILE：pos=(n-1)*k 线性插值（0.125 → pos 0.5 → (50+70)/2）
+        assert_eq!(ev("PERCENTILE(E1:E5,0.25)").as_num(), 70.0);
+        assert_eq!(ev("PERCENTILE(E1:E5,0.5)").as_num(), 80.0);
+        assert_eq!(ev("PERCENTILE(E1:E5,0.125)").as_num(), 60.0);
+        assert_eq!(ev("PERCENTILE(E1:E5,1.5)"), Val::Err("#NUM!".into()));
+        // GEOMEAN/HARMEAN：任一值 ≤0 #NUM!
+        assert_eq!(ev("GEOMEAN(1,4,16)").as_num(), 4.0);
+        assert_eq!(ev("GEOMEAN(-1,2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("HARMEAN(1,2,4)").as_num(), 12.0 / 7.0);
+        assert_eq!(ev("HARMEAN(1,0,2)"), Val::Err("#NUM!".into()));
+        // COMBIN/PERMUT：小数 floor、k>n #NUM!
+        assert_eq!(ev("COMBIN(5,2)").as_num(), 10.0);
+        assert_eq!(ev("COMBIN(5.9,2.9)").as_num(), 10.0, "Excel 对小数取 floor");
+        assert_eq!(ev("COMBIN(2,5)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("PERMUT(5,2)").as_num(), 20.0);
+        assert_eq!(ev("PERMUT(5,6)"), Val::Err("#NUM!".into()));
+        // CORREL：完美线性 =1；常数列分母 0 #DIV/0!
+        assert_eq!(ev("CORREL(A1:A5,C1:C5)").as_num(), 1.0);
+        assert_eq!(ev("CORREL(C1:C5,C1:C5)").as_num(), 1.0);
+        assert_eq!(ev("CORREL(G1:G3,C1:C3)"), Val::Err("#DIV/0!".into()));
+        // SLOPE/INTERCEPT：y=5x+3；x 常数 #DIV/0!
+        assert_eq!(ev("SLOPE(A1:A5,C1:C5)").as_num(), 5.0);
+        assert_eq!(ev("INTERCEPT(A1:A5,C1:C5)").as_num(), 3.0);
+        assert_eq!(ev("SLOPE(C1:C5,C1:C5)").as_num(), 1.0);
+        // y 常数（水平线）：SLOPE=0、INTERCEPT=7；x 常数（竖直线）分母 0 #DIV/0!
+        assert_eq!(ev("SLOPE(G1:G3,C1:C3)").as_num(), 0.0);
+        assert_eq!(ev("INTERCEPT(G1:G3,C1:C3)").as_num(), 7.0);
+        assert_eq!(ev("SLOPE(C1:C3,G1:G3)"), Val::Err("#DIV/0!".into()));
     }
 
     #[test]
