@@ -1475,3 +1475,34 @@ GridCraft 查找引用族覆盖 XLOOKUP 等现代查找；本项目此前只有 
 类型感知/水平/从尾扫/形状不符 + ROW/COLUMN/ROWS/COLUMNS 全路径），全量 `cargo test --lib`
 206 passed + 13 ignored（上轮 205→206）；`test-sheet-cli.mjs` 161/161（新增 9 条查找/坐标断言、
 函数计数 100）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0。
+
+## 四十四、对标 GridCraft 方向 17：日期时间族补全（v0.373）
+
+GridCraft 日期类 25 个；本项目此前只有 DATE/YEAR/MONTH/DAY/WEEKDAY/DAYS/DATEDIF/EDATE/
+EOMONTH 九枚，时间维度（时分秒、周数、工作日、年比例）零覆盖。这一轮补 10 枚，函数
+100 → 110。
+
+**落地**：`sheet_cmd.rs` 新增 `TIME(h,m,s)`（日内小数，总秒数对 86400 取模，TIME(27,0,0)=3 点，
+负值 #NUM!）；`HOUR/MINUTE/SECOND(serial)`（拆日内小数，秒数先取整对齐 Excel 舍入口径）；
+`TODAY()/NOW()`（读本地时钟——chrono Local，易变函数按调用时刻现算无缓存语义；日期部分口径
+与 DATE 一致）；`WEEKNUM(serial,[type])`（type 1=周日起算默认、2=周一起算、11..17=周一..周日；
+week = floor((doy + dow_jan1)/7) + 1，第 1 周 = 1/1 所在周，2026 年 1 月样例对齐 Excel）；
+`NETWORKDAYS(start,end,[holidays])`（整周 ×5 + 余数逐日判，假日只减区间内非周末的，start>end
+返回负数）；`WORKDAY(start,days,[holidays])`（逐日跳周末与假日，days=0 原样返回）；`YEARFRAC`
+（basis 0=US 30/360、1=实际/实际、2=实际/360、3=实际/365、4=欧洲 30/360，start>end #NUM!）。
+
+**依赖侧**：TODAY/NOW 需要本地时钟，chrono 0.4.45 已在依赖树（serde_with 传递），提为直接
+依赖**零体积增量**（default-features=false + features=["clock"]，不引 oldtime/serde/wasm 绑定）。
+
+**诚实边界**：YEARFRAC basis=1 分母取区间所跨年份平均年长（365/366），与 Excel 的逐段精确
+口径在跨闰年边界处有微差；30/360 的 2 月末 NASD 特判未做；虚构序列号 60 落到前一真实日；
+NETWORKDAYS/WORKDAY 只排除周六/周日（WORKDAY.INTL 自定义周末参数不做）；NOW 的纳秒精度
+经浮点序列号表达后只剩微秒级有效位。
+
+**守卫**：Rust 单测新增 `eval_datetime_functions_ext`（TIME 拆组/24h 取模/负值 + HOUR/MINUTE/
+SECOND + TODAY 与 chrono 现算对齐 + NOW≥TODAY + WEEKNUM 三口径/非法 type/负序列号 +
+NETWORKDAYS 整周 14 天=10/周末区间=0/假日 5→3/负区间=-5 + WORKDAY 周一+5=下周一/周五+1
+跳周末/负向回退/假日跳过/零偏移 + YEARFRAC 半年=0.5/整年=1.0/d1=31→30/五 basis 与 US-欧洲
+d2=31 差异/start>end #NUM!），全量 `cargo test --lib` 207 passed + 13 ignored（上轮 206→207）；
+`test-sheet-cli.mjs` 176/176（新增 15 条日期断言、函数计数 110）；`check-all --skip-slow` 13/13、
+五本账 md5 未动。版本四枚仍 0.356.0。
