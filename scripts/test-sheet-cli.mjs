@@ -64,6 +64,31 @@ async function makeXlsx() {
   return path
 }
 
+// 查找函数夹具：A1:C3 竖表（首列名字键）+ D1:F3 横表（首行名字键）。
+// 字符串格用 inlineStr，数字格用 <v>。
+async function makeLookupXlsx() {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const z = new JSZip()
+  z.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`)
+  z.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  z.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+  z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  const sc = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`
+  const nc = (ref, n) => `<c r="${ref}"><v>${n}</v></c>`
+  const row = (r, inner) => `<row r="${r}">${inner}</row>`
+  const cells = [
+    row(1, sc('A1', 'Apple') + nc('B1', 10) + sc('C1', 'red') + sc('D1', 'Apple') + sc('E1', 'Banana') + sc('F1', 'Cherry')),
+    row(2, sc('A2', 'Banana') + nc('B2', 20) + sc('C2', 'yellow') + nc('D2', 10) + nc('E2', 20) + nc('F2', 30)),
+    row(3, sc('A3', 'Cherry') + nc('B3', 30) + sc('C3', 'red') + sc('D3', 'red') + sc('E3', 'yellow') + sc('F3', 'red')),
+  ].join('')
+  z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>${cells}</sheetData></worksheet>`)
+  const dir = mkdtempSync(join(tmpdir(), 'sheetcli-lookup-'))
+  const path = join(dir, 'book.xlsx')
+  writeFileSync(path, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+  return path
+}
+
 const binExists = existsSync(BIN)
 check('sheet-cli 二进制已就绪', binExists, BIN)
 
@@ -88,8 +113,9 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 27 枚', fnList.length >= 27, `实得 ${fnList.length}`)
+  check('functions 扩到 31 枚', fnList.length >= 31, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
+  check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH'].every((x) => fnList.includes(x)))
 
   const info = run(['info', fixture])
   check('info 退出 0', info.status === 0, info.stderr?.slice(0, 120))
@@ -124,6 +150,23 @@ if (binExists) {
   check('IFERROR 兜住除零 =9', evalOf('=IFERROR(1/0,9)') === 9)
   check('COUNTIF 条件计数 =1', evalOf('=COUNTIF(A1:A2,">2")') === 1)
   check('SUMIF 条件求和 =3', evalOf('=SUMIF(A1:A2,">2")') === 3)
+
+  // --- v0.361 查找引用函数（VLOOKUP/HLOOKUP/INDEX/MATCH）---
+  const lf = await makeLookupXlsx()
+  const evalLookup = (f) => {
+    const r = run(['eval', lf, 'Sheet1', f])
+    return { status: r.status, val: JSON.parse(r.stdout || '{}').result }
+  }
+  check('VLOOKUP 精确 =20', evalLookup('=VLOOKUP("Banana",A1:C3,2)').val === 20)
+  check('VLOOKUP 文本列 =red', evalLookup('=VLOOKUP("Cherry",A1:C3,3)').val === 'red')
+  check('VLOOKUP 近似 =20', evalLookup('=VLOOKUP("Blueberry",A1:C3,2,TRUE)').val === 20)
+  check('VLOOKUP 找不到报 #N/A', evalLookup('=VLOOKUP("Durian",A1:C3,2)').val?.error === '#N/A')
+  check('VLOOKUP 越界报 #REF!', evalLookup('=VLOOKUP("Apple",A1:C3,9)').val?.error === '#REF!')
+  check('HLOOKUP 横表 =yellow', evalLookup('=HLOOKUP("Banana",D1:F3,3,FALSE)').val === 'yellow')
+  check('INDEX 二维 =20', evalLookup('=INDEX(A1:C3,2,2)').val === 20)
+  check('INDEX 单列省略列号 =20', evalLookup('=INDEX(B1:B3,2)').val === 20)
+  check('MATCH 精确 =3', evalLookup('=MATCH("Cherry",A1:A3,0)').val === 3)
+  check('MATCH 找不到报 #N/A', evalLookup('=MATCH("Durian",A1:A3,0)').val?.error === '#N/A')
 
   // --- 快速填充（v0.358）---
   const flashExamples = JSON.stringify([['Doe, John', 'John Doe'], ['Smith, Ann', 'Ann Smith']])

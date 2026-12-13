@@ -242,24 +242,47 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, CmdError> {
     Ok(out)
 }
 
-/// 函数实参：标量或展开的区域。保留边界，SUMIF/COUNTIF 才分得清「区域/条件/求和区域」。
+/// 区域实参的形状：起始行列 + 行数列数 + 行优先展平的值。
+/// SUMIF/COUNTIF 只用 vals()（展平，行为不变）；查找函数需要形状才知道
+/// 「第一列在哪、第 N 行/列是哪一行/列」。
+#[derive(Clone)]
+struct RangeVal {
+    r1: u32,
+    c1: u32,
+    rows: usize,
+    cols: usize,
+    vals: Vec<Val>,
+}
+
+impl RangeVal {
+    /// 区域内 (row, col) 的 0 基位置取值，越界返回 None。
+    fn at(&self, row: usize, col: usize) -> Option<&Val> {
+        if row < self.rows && col < self.cols {
+            self.vals.get(row * self.cols + col)
+        } else {
+            None
+        }
+    }
+}
+
+/// 函数实参：标量或带形状的区域。保留边界，SUMIF/COUNTIF 才分得清「区域/条件/求和区域」。
 #[derive(Clone)]
 enum Arg {
     Scalar(Val),
-    Range(Vec<Val>),
+    Range(RangeVal),
 }
 
 impl Arg {
     fn vals(&self) -> Vec<Val> {
         match self {
             Arg::Scalar(v) => vec![v.clone()],
-            Arg::Range(vs) => vs.clone(),
+            Arg::Range(r) => r.vals.clone(),
         }
     }
     fn scalar(&self) -> Val {
         match self {
             Arg::Scalar(v) => v.clone(),
-            Arg::Range(vs) => vs.first().cloned().unwrap_or(Val::Num(0.0)),
+            Arg::Range(r) => r.vals.first().cloned().unwrap_or(Val::Num(0.0)),
         }
     }
 }
@@ -517,7 +540,13 @@ impl<'a> Parser<'a> {
                         vals.push(cell_val(self.sheet, r, c, self.stack)?);
                     }
                 }
-                out.push(Arg::Range(vals));
+                out.push(Arg::Range(RangeVal {
+                    r1,
+                    c1,
+                    rows: (r2 - r1 + 1) as usize,
+                    cols: (c2 - c1 + 1) as usize,
+                    vals,
+                }));
             } else {
                 out.push(Arg::Scalar(self.expr()?));
             }
@@ -633,6 +662,67 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(if u == "COUNTIF" { count } else { total }))
             }
 
+            // --- v0.361 查找引用 ---
+            "VLOOKUP" | "HLOOKUP" => {
+                let table = arg_range(args.get(1).ok_or_else(|| CmdError::Eval(format!("{u} 缺少区域参数")))?, &u)?;
+                let lookup = scalars.first().cloned().unwrap_or(Val::Num(0.0));
+                // Excel 的 col_index_num / row_index_num 是 1 基，lookup_scan 内部按 1 基处理
+                let raw = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                if raw.fract() != 0.0 || raw < 1.0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let index = raw as usize;
+                let approx = lookup_approx(&args, 3, false); // 省略 = 精确（Excel 默认 TRUE，此处收窄如实记边界）
+                Ok(lookup_scan(&table, &lookup, index, u == "HLOOKUP", approx))
+            }
+            "INDEX" => {
+                let table = arg_range(args.first().ok_or_else(|| CmdError::Eval("INDEX 缺少区域参数".into()))?, "INDEX")?;
+                // INDEX(array, row_num, [col_num])：行列都是 1 基；单列/单行可只给一个序号。
+                let row_n = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let col_n = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let (r, c) = if args.len() >= 3 {
+                    ((row_n - 1.0) as isize, (col_n - 1.0) as isize)
+                } else if table.cols == 1 {
+                    ((row_n - 1.0) as isize, 0)
+                } else if table.rows == 1 {
+                    (0, (row_n - 1.0) as isize)
+                } else {
+                    return Ok(Val::Err("#REF!".into()));
+                };
+                if r < 0 || c < 0 {
+                    return Ok(Val::Err("#REF!".into()));
+                }
+                Ok(table.at(r as usize, c as usize).cloned().unwrap_or(Val::Err("#REF!".into())))
+            }
+            "MATCH" => {
+                let table = arg_range(args.get(1).ok_or_else(|| CmdError::Eval("MATCH 缺少查找区域".into()))?, "MATCH")?;
+                let lookup = scalars.first().cloned().unwrap_or(Val::Num(0.0));
+                let approx = lookup_approx(&args, 2, true); // MATCH 第 3 参省略 = 近似（Excel 默认 1）
+                // 只支持单行或单列的一维查找，返回 1 基位置；二维报 #REF!
+                let pos = if table.rows == 1 {
+                    (0..table.cols).find(|&c| table.at(0, c).map(|v| lookup_eq(v, &lookup)).unwrap_or(false))
+                } else if table.cols == 1 {
+                    (0..table.rows).find(|&r| table.at(r, 0).map(|v| lookup_eq(v, &lookup)).unwrap_or(false))
+                } else {
+                    return Ok(Val::Err("#REF!".into()));
+                };
+                // 精确分支：找不到再试近似（首行/首列升序，取最后 <= 的位置）
+                let found = if approx && pos.is_none() {
+                    if table.rows == 1 {
+                        (0..table.cols)
+                            .filter(|&c| table.at(0, c).map(|v| v.text() <= lookup.text()).unwrap_or(false))
+                            .last()
+                    } else {
+                        (0..table.rows)
+                            .filter(|&r| table.at(r, 0).map(|v| v.text() <= lookup.text()).unwrap_or(false))
+                            .last()
+                    }
+                } else {
+                    pos
+                };
+                Ok(found.map(|p| Val::Num((p + 1) as f64)).unwrap_or(Val::Err("#N/A".into())))
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -661,6 +751,113 @@ fn criteria_matches(v: &Val, crit: &str) -> bool {
         }
     }
     v.text() == c
+}
+
+// ---------------------------------------------------------------------------
+// 查找引用辅助（v0.361，对标 GridCraft 方向的查找函数族）
+// ---------------------------------------------------------------------------
+
+/// 查找用的值相等：数值按数值比（容差 1e-9），其余按文本比。
+/// 与 criteria_matches 的条件语义分开——查找只认「完全相等」，不解析比较符。
+fn lookup_eq(a: &Val, b: &Val) -> bool {
+    match (a, b) {
+        (Val::Num(x), Val::Num(y)) => (x - y).abs() < 1e-9,
+        (Val::Bool(x), Val::Bool(y)) => x == y,
+        (Val::Err(_), _) | (_, Val::Err(_)) => false,
+        _ => a.text() == b.text(),
+    }
+}
+
+/// 从区域实参里取出形状；不是区域（标量）就报错。
+fn arg_range(a: &Arg, fname: &str) -> Result<RangeVal, CmdError> {
+    match a {
+        Arg::Range(r) => Ok(r.clone()),
+        Arg::Scalar(_) => Err(CmdError::Eval(format!("{fname} 需要区域参数"))),
+    }
+}
+
+/// 匹配模式：FALSE / 0 / "FALSE" / 省略 → 精确；TRUE / 1 / "TRUE" → 近似。
+/// 查找函数的第 4 参数（VLOOKUP/HLOOKUP）与 MATCH 的第 3 参数共用。
+fn lookup_approx(args: &[Arg], idx: usize, default: bool) -> bool {
+    match args.get(idx) {
+        None => default,
+        Some(a) => match &a.scalar() {
+            Val::Bool(b) => *b,
+            Val::Num(n) => *n != 0.0,
+            Val::Str(s) => s.eq_ignore_ascii_case("TRUE") || s == "1",
+            _ => default,
+        },
+    }
+}
+
+/// VLOOKUP / HLOOKUP 共用：在首列（或首行）扫描找 lookup，返回第 index 列（或行）的格。
+/// approx=true 时要求首列/首行升序——与 Excel 一致，不校验有序性（诚实边界）。
+fn lookup_scan(table: &RangeVal, lookup: &Val, index: usize, horizontal: bool, approx: bool) -> Val {
+    let not_found = Val::Err("#N/A".into());
+    if horizontal {
+        // 在首行（row 0）逐列找
+        if index == 0 || index > table.rows {
+            return Val::Err("#REF!".into());
+        }
+        if !approx {
+            for c in 0..table.cols {
+                if let Some(v) = table.at(0, c) {
+                    if lookup_eq(v, lookup) {
+                        return table.at(index - 1, c).cloned().unwrap_or(not_found);
+                    }
+                }
+            }
+            return not_found;
+        }
+        // 近似：首行升序，取「<= lookup 的最后一列」，首列即默认兜底
+        let mut best: Option<usize> = None;
+        for c in 0..table.cols {
+            if let Some(v) = table.at(0, c) {
+                let le = match (v, lookup) {
+                    (Val::Num(x), Val::Num(y)) => x <= y,
+                    _ => v.text() <= lookup.text(),
+                };
+                if le {
+                    best = Some(c);
+                }
+            }
+        }
+        match best {
+            Some(c) => table.at(index - 1, c).cloned().unwrap_or(not_found),
+            None => not_found,
+        }
+    } else {
+        // 在首列（col 0）逐行找
+        if index == 0 || index > table.cols {
+            return Val::Err("#REF!".into());
+        }
+        if !approx {
+            for r in 0..table.rows {
+                if let Some(v) = table.at(r, 0) {
+                    if lookup_eq(v, lookup) {
+                        return table.at(r, index - 1).cloned().unwrap_or(not_found);
+                    }
+                }
+            }
+            return not_found;
+        }
+        let mut best: Option<usize> = None;
+        for r in 0..table.rows {
+            if let Some(v) = table.at(r, 0) {
+                let le = match (v, lookup) {
+                    (Val::Num(x), Val::Num(y)) => x <= y,
+                    _ => v.text() <= lookup.text(),
+                };
+                if le {
+                    best = Some(r);
+                }
+            }
+        }
+        match best {
+            Some(r) => table.at(r, index - 1).cloned().unwrap_or(not_found),
+            None => not_found,
+        }
+    }
 }
 
 fn eval_with(src: &str, sheet: &crate::xlsx::SheetPayload, stack: &mut HashSet<String>) -> Result<Val, CmdError> {
@@ -813,7 +1010,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
     Ok(json!([
         "SUM", "AVG", "AVERAGE", "MIN", "MAX", "COUNT", "ABS", "ROUND", "IF", "LEN", "CONCAT",
         "POWER", "SQRT", "MOD", "INT", "UPPER", "LOWER", "TRIM", "LEFT", "RIGHT", "MID",
-        "AND", "OR", "NOT", "IFERROR", "SUMIF", "COUNTIF"
+        "AND", "OR", "NOT", "IFERROR", "SUMIF", "COUNTIF",
+        "VLOOKUP", "HLOOKUP", "INDEX", "MATCH"
     ]))
 }
 
@@ -997,6 +1195,47 @@ mod tests {
         assert_eq!(ev("SUMIF(A1:A3,\">15\")").as_num(), 50.0);
         assert_eq!(ev("SUMIF(A1:A3,\">15\",B1:B3)").as_num(), 5.0);
         assert_eq!(ev("COUNTIF(A1:A3,\"=20\")").as_num(), 1.0);
+    }
+
+    #[test]
+    fn eval_lookup_functions() {
+        // A 列是升序键（名字），B 列是值，C 列是附加文本
+        let s = session(vec![
+            (0, 0, json!("Apple"), None),  (0, 1, json!(10), None), (0, 2, json!("red"), None),
+            (1, 0, json!("Banana"), None), (1, 1, json!(20), None), (1, 2, json!("yellow"), None),
+            (2, 0, json!("Cherry"), None), (2, 1, json!(30), None), (2, 2, json!("red"), None),
+            // D1:F3 横向表：首行是键，供 HLOOKUP
+            (0, 3, json!("Apple"), None),  (0, 4, json!("Banana"), None), (0, 5, json!("Cherry"), None),
+            (1, 3, json!(10), None),       (1, 4, json!(20), None),       (1, 5, json!(30), None),
+            (2, 3, json!("red"), None),    (2, 4, json!("yellow"), None), (2, 5, json!("red"), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // VLOOKUP 精确：省略第 4 参即精确
+        assert_eq!(ev("VLOOKUP(\"Banana\",A1:C3,2)").as_num(), 20.0);
+        assert_eq!(ev("VLOOKUP(\"Cherry\",A1:C3,3)"), Val::Str("red".into()));
+        assert_eq!(ev("VLOOKUP(\"Banana\",A1:C3,2,FALSE)").as_num(), 20.0);
+        // VLOOKUP 近似：升序，取 <= lookup 的最后一行
+        assert_eq!(ev("VLOOKUP(\"Blueberry\",A1:C3,2,TRUE)").as_num(), 20.0);
+        // 找不到 → #N/A
+        assert_eq!(ev("VLOOKUP(\"Durian\",A1:C3,2)"), Val::Err("#N/A".into()));
+        // 索引越界 → #REF!
+        assert_eq!(ev("VLOOKUP(\"Apple\",A1:C3,9)"), Val::Err("#REF!".into()));
+        // HLOOKUP：在 D1:F3 首行找键，返回第 2/3 行
+        assert_eq!(ev("HLOOKUP(\"Banana\",D1:F3,3,FALSE)"), Val::Str("yellow".into()));
+        assert_eq!(ev("HLOOKUP(\"Apple\",D1:F3,2,FALSE)").as_num(), 10.0);
+        assert_eq!(ev("HLOOKUP(\"Zebra\",D1:F3,2,FALSE)"), Val::Err("#N/A".into()));
+        // INDEX：二维行列 + 单行/单列省略
+        assert_eq!(ev("INDEX(A1:C3,2,2)").as_num(), 20.0);
+        assert_eq!(ev("INDEX(A1:C3,3,3)"), Val::Str("red".into()));
+        assert_eq!(ev("INDEX(B1:B3,2)").as_num(), 20.0); // 单列省略列号
+        assert_eq!(ev("INDEX(D1:F1,3)"), Val::Str("Cherry".into())); // 单行省略行号
+        assert_eq!(ev("INDEX(A1:C3,9,9)"), Val::Err("#REF!".into()));
+        // MATCH：精确 + 近似 + 找不到
+        assert_eq!(ev("MATCH(\"Cherry\",A1:A3,0)").as_num(), 3.0);
+        assert_eq!(ev("MATCH(\"Banana\",A1:A3,0)").as_num(), 2.0);
+        assert_eq!(ev("MATCH(\"Blue\",A1:A3,1)").as_num(), 2.0); // 近似取 <= 最后位置
+        assert_eq!(ev("MATCH(\"Durian\",A1:A3,0)"), Val::Err("#N/A".into()));
     }
 
     #[test]
