@@ -171,8 +171,17 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, CmdError> {
                 if b[i] == b'\\' && i + 1 < b.len() {
                     i += 1;
                 }
-                s.push(b[i] as char);
-                i += 1;
+                // v0.372：按 UTF-8 码点整体取。此前逐字节 `b[i] as char` 会把中文拆成
+                // latin-1 乱码（「无」→ "æ"）；ASCII 单字节路径行为不变。
+                let len = match b[i] {
+                    0xC0..=0xDF => 2,
+                    0xE0..=0xEF => 3,
+                    0xF0..=0xF7 => 4,
+                    _ => 1,
+                };
+                let end = (i + len).min(b.len());
+                s.push_str(&src[i..end]);
+                i = end;
             }
             if i >= b.len() {
                 return Err(CmdError::Eval("字符串未闭合".into()));
@@ -660,6 +669,21 @@ impl<'a> Parser<'a> {
                     cols: (c2 - c1 + 1) as usize,
                     vals,
                 }));
+            } else if matches!(self.peek(), Some(Tok::Ref(_)))
+                && matches!(
+                    self.toks.get(self.pos + 1),
+                    None | Some(Tok::Comma) | Some(Tok::RParen)
+                )
+            {
+                // v0.372：独立的单格引用（后跟 , 或 ) 收尾）收成 1×1 Arg::Range——
+                // ROW/COLUMN 需要坐标，scalar()/vals() 取 first 与 Arg::Scalar 等价
+                // （老函数不受影响）。A1>0 这类带后续运算符的仍走 expr() 整体解析。
+                if let Some(Tok::Ref(a)) = self.peek().cloned() {
+                    self.pos += 1;
+                    let (r, c) = parse_a1(&a)?;
+                    let v = cell_val(self.book, self.sheet, r, c, self.stack)?;
+                    out.push(Arg::Range(RangeVal { r1: r, c1: c, rows: 1, cols: 1, vals: vec![v] }));
+                }
             } else {
                 out.push(Arg::Scalar(self.expr()?));
             }
@@ -1413,6 +1437,105 @@ impl<'a> Parser<'a> {
                 Ok(found.map(|p| Val::Num((p + 1) as f64)).unwrap_or(Val::Err("#N/A".into())))
             }
 
+            // --- v0.372 查找引用二期：XLOOKUP / ROW / COLUMN / ROWS / COLUMNS ---
+            // XLOOKUP(lookup, lookup_array, return_array, [if_not_found], [match_mode], [search_mode])
+            "XLOOKUP" => {
+                let lookup = scalars.first().cloned().unwrap_or(Val::Num(0.0));
+                if let Val::Err(e) = &lookup {
+                    return Ok(Val::Err(e.clone()));
+                }
+                let la = arg_range(args.get(1).ok_or_else(|| CmdError::Eval("XLOOKUP 缺少查找数组".into()))?, "XLOOKUP")?;
+                let ra = arg_range(args.get(2).ok_or_else(|| CmdError::Eval("XLOOKUP 缺少返回数组".into()))?, "XLOOKUP")?;
+                // 垂直：查找数组单列；水平：查找数组单行。返回数组须等长（多列/多行取首列/首行，
+                // 与 Excel 单值返回语义最接近——本求值器无动态数组，不返回整行）。
+                let vertical = la.cols == 1;
+                let horizontal = !vertical && la.rows == 1;
+                let len = if vertical { la.rows } else if horizontal { la.cols } else { 0 };
+                let len_ok = if vertical {
+                    ra.rows == la.rows
+                } else if horizontal {
+                    ra.cols == la.cols
+                } else {
+                    false
+                };
+                if !len_ok || len == 0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let match_mode = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0) as i64;
+                let search_mode = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(1.0) as i64;
+                let nth = |p: usize| -> Val {
+                    if vertical { la.at(p, 0) } else { la.at(0, p) }
+                        .cloned()
+                        .unwrap_or(Val::Num(0.0))
+                };
+                let get = |p: usize| -> Val {
+                    if vertical { ra.at(p, 0) } else { ra.at(0, p) }
+                        .cloned()
+                        .unwrap_or(Val::Err("#REF!".into()))
+                };
+                // search_mode：-1 从尾扫；1/-2/2 按线性（二分要求数据有序，线性结果对有序数据等价——诚实边界）
+                let order: Vec<usize> = if search_mode == -1 {
+                    (0..len).rev().collect()
+                } else {
+                    (0..len).collect()
+                };
+                let mut pos = order.iter().copied().find(|&p| lookup_eq(&nth(p), &lookup));
+                // 近似：match_mode=-1 找 ≤ lookup 的最大值；1 找 ≥ lookup 的最小值；并列取沿搜索方向先到的。
+                // match_mode=2（通配符）本轮按精确处理，如实记边界。
+                if pos.is_none() && (match_mode == -1 || match_mode == 1) {
+                    let mut best: Option<(usize, Val)> = None;
+                    for &p in &order {
+                        let v = nth(p);
+                        if matches!(v, Val::Err(_)) {
+                            continue;
+                        }
+                        let cmp = val_cmp(&v, &lookup);
+                        let ok = if match_mode == -1 {
+                            cmp != std::cmp::Ordering::Greater
+                        } else {
+                            cmp != std::cmp::Ordering::Less
+                        };
+                        let better = match &best {
+                            None => ok,
+                            Some((_, bv)) => {
+                                let c2 = val_cmp(&v, bv);
+                                ok && (if match_mode == -1 {
+                                    c2 == std::cmp::Ordering::Greater
+                                } else {
+                                    c2 == std::cmp::Ordering::Less
+                                })
+                            }
+                        };
+                        if better {
+                            best = Some((p, v));
+                        }
+                    }
+                    pos = best.map(|(p, _)| p);
+                }
+                match pos {
+                    Some(p) => Ok(get(p)),
+                    None => Ok(args
+                        .get(3)
+                        .map(|a| a.scalar())
+                        .unwrap_or_else(|| Val::Err("#N/A".into()))),
+                }
+            }
+            // ROW(ref)/COLUMN(ref)：引用的行号/列号（1 基，parse_a1 返回 0 基故 +1）。
+            // 无参形式需要当前格坐标，求值器不感知——不支持，如实记边界。
+            "ROW" | "COLUMN" => match args.first() {
+                Some(Arg::Range(r)) => {
+                    let n = if u == "ROW" { r.r1 + 1 } else { r.c1 + 1 };
+                    Ok(Val::Num(n as f64))
+                }
+                _ => Ok(Val::Err("#VALUE!".into())),
+            },
+            // ROWS(ref)/COLUMNS(ref)：区域的行数/列数；标量宽容按 1 计。
+            "ROWS" | "COLUMNS" => match args.first() {
+                Some(Arg::Range(r)) => Ok(Val::Num(if u == "ROWS" { r.rows } else { r.cols } as f64)),
+                Some(Arg::Scalar(_)) => Ok(Val::Num(1.0)),
+                None => Ok(Val::Err("#VALUE!".into())),
+            },
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -1701,7 +1824,19 @@ fn lookup_eq(a: &Val, b: &Val) -> bool {
     }
 }
 
-/// 从区域实参里取出形状；不是区域（标量）就报错。
+/// 类型感知比较（v0.372 XLOOKUP 近似匹配用）：同为数字按数值比，否则按文本比。
+/// 老查找（VLOOKUP/MATCH）的近似是纯文本比较，数字 9 vs 10 会比错——新函数用类型感知版。
+fn val_cmp(a: &Val, b: &Val) -> std::cmp::Ordering {
+    if let (Val::Num(x), Val::Num(y)) = (a, b) {
+        x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
+    } else {
+        a.text().cmp(&b.text())
+    }
+}
+
+/// 从区域实参里取出形状；不是区域（纯字面标量）就报错。
+/// v0.372 起单格引用也是 1×1 区域（此前单格引用被标量化，ROW/COLUMN 拿不到坐标）——
+/// 副作用：VLOOKUP 等把单格当查找表时从「整条命令报错」变成 Excel 语义 #N/A。
 fn arg_range(a: &Arg, fname: &str) -> Result<RangeVal, CmdError> {
     match a {
         Arg::Range(r) => Ok(r.clone()),
@@ -2063,7 +2198,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "PI", "EXP", "LN", "LOG", "CEILING", "FLOOR", "TRUNC", "ROUNDUP", "ROUNDDOWN",
         "SIGN", "PRODUCT", "SUMSQ", "QUOTIENT", "GCD", "LCM",
         "IFS", "IFNA", "SWITCH", "CHOOSE", "XOR",
-        "ISBLANK", "ISNUMBER", "ISTEXT", "ISLOGICAL", "ISERROR", "ISEVEN", "ISODD", "N", "NA"
+        "ISBLANK", "ISNUMBER", "ISTEXT", "ISLOGICAL", "ISERROR", "ISEVEN", "ISODD", "N", "NA",
+        "XLOOKUP", "ROW", "COLUMN", "ROWS", "COLUMNS"
     ]))
 }
 
@@ -2397,6 +2533,53 @@ mod tests {
         assert_eq!(ev("MATCH(\"Banana\",A1:A3,0)").as_num(), 2.0);
         assert_eq!(ev("MATCH(\"Blue\",A1:A3,1)").as_num(), 2.0); // 近似取 <= 最后位置
         assert_eq!(ev("MATCH(\"Durian\",A1:A3,0)"), Val::Err("#N/A".into()));
+    }
+
+    #[test]
+    fn eval_xlookup_and_ref_functions() {
+        // A 列升序键 + B 列值；A4/B4 放重复键验证 search_mode=-1
+        let s = session(vec![
+            (0, 0, json!("Apple"), None),  (0, 1, json!(10), None),
+            (1, 0, json!("Banana"), None), (1, 1, json!(20), None),
+            (2, 0, json!("Cherry"), None), (2, 1, json!(30), None),
+            (3, 0, json!("Banana"), None), (3, 1, json!(40), None),
+            // D1:F2 横向表：首行键、次行值
+            (0, 3, json!("Apple"), None),  (0, 4, json!("Banana"), None), (0, 5, json!("Cherry"), None),
+            (1, 3, json!(10), None),       (1, 4, json!(20), None),       (1, 5, json!(30), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // XLOOKUP 精确（垂直，默认从头扫）
+        assert_eq!(ev("XLOOKUP(\"Banana\",A1:A3,B1:B3)").as_num(), 20.0);
+        assert_eq!(ev("XLOOKUP(\"Cherry\",A1:A3,B1:B3)").as_num(), 30.0);
+        // 找不到：省略 not_found → #N/A；给了 → 原样返回
+        assert_eq!(ev("XLOOKUP(\"Durian\",A1:A3,B1:B3)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("XLOOKUP(\"Durian\",A1:A3,B1:B3,\"无\")"), Val::Str("无".into()));
+        // 近似 match_mode=-1：≤ lookup 的最大值
+        assert_eq!(ev("XLOOKUP(\"Blueberry\",A1:A3,B1:B3,\"x\",-1)").as_num(), 20.0);
+        // 近似 match_mode=1：≥ lookup 的最小值（Apricot 介于 Apple/Banana 之间）
+        assert_eq!(ev("XLOOKUP(\"Apricot\",A1:A3,B1:B3,\"x\",1)").as_num(), 20.0);
+        // 数值键类型感知比较：9.5 按数值比 10 大 → 无 ≤ 候选（纯文本比较会误命中 10）
+        assert_eq!(ev("XLOOKUP(9.5,B1:B3,A1:A3,\"x\",-1,1)"), Val::Str("x".into()));
+        assert_eq!(ev("XLOOKUP(15,B1:B3,A1:A3,\"x\",-1,1)"), Val::Str("Apple".into()));
+        // 水平查找：首行键、次行值
+        assert_eq!(ev("XLOOKUP(\"Banana\",D1:F1,D2:F2)").as_num(), 20.0);
+        // search_mode=-1 从尾扫：重复键取最后一个
+        assert_eq!(ev("XLOOKUP(\"Banana\",A1:A4,B1:B4)").as_num(), 20.0);
+        assert_eq!(ev("XLOOKUP(\"Banana\",A1:A4,B1:B4,\"x\",0,-1)").as_num(), 40.0);
+        // 形状不符 → #VALUE!
+        assert_eq!(ev("XLOOKUP(\"Banana\",A1:A2,A1:A3)"), Val::Err("#VALUE!".into()));
+        // ROW / COLUMN（1 基，parse_a1 返回 0 基故 +1；多格引用取左上）
+        assert_eq!(ev("ROW(A5)"), Val::Num(5.0), "ROW(A5) 应为 5");
+        assert_eq!(ev("COLUMN(B1)").as_num(), 2.0);
+        assert_eq!(ev("ROW(A3:B5)").as_num(), 3.0);
+        assert_eq!(ev("COLUMN(B1:C2)").as_num(), 2.0);
+        assert_eq!(ev("ROW(5)"), Val::Err("#VALUE!".into()), "无参形式不支持（无当前格坐标），标量也报 #VALUE!");
+        // ROWS / COLUMNS
+        assert_eq!(ev("ROWS(A1:C3)").as_num(), 3.0);
+        assert_eq!(ev("COLUMNS(A1:C3)").as_num(), 3.0);
+        assert_eq!(ev("ROWS(B1:B10)").as_num(), 10.0);
+        assert_eq!(ev("COLUMNS(B10)").as_num(), 1.0);
     }
 
     #[test]

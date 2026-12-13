@@ -132,9 +132,9 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 95 枚', fnList.length >= 95, `实得 ${fnList.length}`)
+  check('functions 扩到 100 枚', fnList.length >= 100, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
-  check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH'].every((x) => fnList.includes(x)))
+  check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH/XLOOKUP', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH', 'XLOOKUP'].every((x) => fnList.includes(x)))
   check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
   check('functions 含多条件聚合 COUNTIFS/SUMIFS/AVERAGEIF', ['COUNTIFS', 'SUMIFS', 'AVERAGEIF'].every((x) => fnList.includes(x)))
   check('functions 含文本族 FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T', ['FIND', 'SEARCH', 'SUBSTITUTE', 'REPLACE', 'REPT', 'EXACT', 'TEXTJOIN', 'T'].every((x) => fnList.includes(x)))
@@ -302,6 +302,17 @@ if (binExists) {
   check('ISEVEN(4) =true', evalLf('=ISEVEN(4)') === true)
   check('ISODD(3) =true', evalLf('=ISODD(3)') === true)
   check('N(TRUE) =1', closeM(evalLf('=N(TRUE)'), 1))
+
+  // --- v0.372 查找引用二期：XLOOKUP / ROW / COLUMN / ROWS / COLUMNS ---
+  check('XLOOKUP 精确 =20', closeM(evalLf('=XLOOKUP("Banana",A1:A3,B1:B3)'), 20))
+  check('XLOOKUP 找不到报 #N/A', evalLf('=XLOOKUP("Durian",A1:A3,B1:B3)')?.error === '#N/A')
+  check('XLOOKUP not_found 原样返回「无」', evalLf('=XLOOKUP("Durian",A1:A3,B1:B3,"无")') === '无')
+  check('XLOOKUP 近似 ≤ =20', closeM(evalLf('=XLOOKUP("Blueberry",A1:A3,B1:B3,"x",-1)'), 20))
+  check('XLOOKUP 水平查找 =20', closeM(evalLf('=XLOOKUP("Banana",D1:F1,D2:F2)'), 20))
+  check('ROW(A5) =5', closeM(evalLf('=ROW(A5)'), 5))
+  check('COLUMN(B1) =2', closeM(evalLf('=COLUMN(B1)'), 2))
+  check('ROWS(B1:B3) =3', closeM(evalLf('=ROWS(B1:B3)'), 3))
+  check('COLUMNS(A1:C1) =3', closeM(evalLf('=COLUMNS(A1:C1)'), 3))
 
   // --- v0.367 跨表引用 ---
   const xbook = await makeCrossSheetXlsx()
