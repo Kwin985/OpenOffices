@@ -1151,3 +1151,22 @@ pptx 账 `d06e404b…` / `b7e4d706…`。**v0.178 又动了 10 对**（图片壳
 `xlsx-styles-gap.md`）与 ODT 纸张方向 / 首页另版（v0.351/352，修正
 `odt-chain-gaps.md`），均已在各自专册追加节记录。菜单/Ribbon 那行 D 档
 （第三节）本轮仍未动。真机 WPS 对撞与 20–50 份跨来源真件语料仍是最大空白。
+
+## 三十一、对标 GridCraft 的 agent-native（v0.357，方向 1）
+
+用户点名「对标 CraftGrid 完善电子表格」，核实即 `storytold/gridcraft`（纯 Rust
+Excel 替代）。架构对照后确认不可照搬：GridCraft 是 engine-first 纯 Rust、把 313 条
+命令 + MCP/CLI 当招牌；本项目是 Tauri + Univer 编辑 UI + Rust 文件读写层。挑它的
+差异能力做增量，四方向按 1→2→3→4 依次落地，本节记方向 1。
+
+**落地**：Rust 侧 `src-tauri/src/sheet_cmd.rs` 命令注册表（8 条业务命令、统一
+`execute` 入口、自描述 `commands.list`）+ 轻量公式求值器（A1 引用 / 区域 / 四则 /
+11 枚函数 / 公式格重算优先 / 循环检测）+ `src-tauri/src/bin/sheet-cli.rs` 独立
+CLI/MCP stdio（JSON-RPC 2.0，先 advertise `session.open`/`session.save`）。这是
+第三节里「CLI / 自动化接口」那一行此前挂账的缺口第一次有实装落点——但只到
+「Agent 能读写单元格、求值、列举命令」这一档，不是完整命令生态。
+
+**没有改口的地方**：第三节能力评分、D 档清单、第三节「深度差在写回去」总判断
+一字未动。这批是新增命令面，不碰属性级读写链，五本账 md5 未动。方向 2（图表与
+分析：迷你图/快速填充/切片器/透视日期分组）、方向 3（公式引擎：动态数组等）、
+方向 4（真件扩样/真机对撞）顺延。

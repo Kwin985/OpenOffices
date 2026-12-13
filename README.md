@@ -10783,6 +10783,15 @@ cargo check        # Rust 后端检查（在 src-tauri 下）
 - **两套编号到此合一**：路线图那枚「发行号与账目编号两套并存」（原 @1720–1721）就地改口——发行号已追到 `0.356.0` 而轮次名也在 `v0.356`，两套编号不再有号差；但「一次发行 / 一轮账」字面仍同形（`v0.356.0` 与 `v0.356` 差一枚 patch 位），这是命名层的既成事实，本轮只消号差、不改名。
 - **本轮的产品增量从哪来（范围现量而不凭回忆）**：`git rev-list --count v0.96.0..HEAD` 与 `git diff --shortstat v0.96.0..HEAD` 在提交前现量落账；这 260 轮按 README 各节标题分五组——docx 保真长尾（D16–D30 边框/主题/页眉页脚）、ODT 列表符面与页面（b49–b52 专字通道、纸张方向、首页另版）、四组件深化（v0.312–v0.356 借鉴 Weavon 的 PDF/表格/页眉页脚能力）、CSS 按需加载（入口 291KB → 169KB）、性能与账本工程（五本账 provenance `modules` 同步到 HEAD 实数 129）。五本账数字在 2026-12-10 重跑后一字未动（99.0/98.4 · 70.1/74.3 · 94.2 · 100 · 100）——增量在外壳/交互/性能面而非属性级读写。
 - **验证与收尾口径**：bump 后本机复跑 `pnpm exec tsc --noEmit`、`cargo check`（或 `cargo test --lib`）与 `pnpm build` 三腿；更新器从 `tauri.conf.json` 读 `version`、tag 名取 `v${version}`，故 `v0.356.0` 与清单版本天然同致。本轮按用户点名只打本地附注 tag `v0.356.0` 并推 `main`，**不推 tag、不触发 CI**——推 tag 会命中 `release.yml` 建公开 Release 并耗 Actions 分钟，用户选「对齐版本但不触发 CI」；GitHub 对 tag push 的 `[skip ci]` 支持不可靠，不推是唯一确定的不触发方式。远端 tag 仍停 `v0.96.0`，真发版时再推 `v0.356.0`。
+## 发行说明：v0.357 —— 对标 GridCraft 的 agent-native：Rust 侧表格命令注册表 + CLI + MCP stdio（本轮不占版本号）
+
+对标请求里的 “CraftGrid” 经核实即 `storytold/gridcraft`（ArtCraft 三件套里的纯 Rust 表格，8.1k star）。它是 engine-first 纯 Rust 架构（313 条命令 + MCP/CLI 控制通道），本项目是 Tauri + Univer 编辑 UI + Rust 文件读写层——架构哲学不同，不照搬，只挑它的差异能力做增量。四个方向按 1→2→3→4 依次落地，本节是方向 1。
+
+- **落点：纯 Rust 命令层**：本项目 `read_xlsx_sync` / `write_xlsx_sync` 是同步纯函数，零依赖复用包装成一套“命令 → JSON”可调面。新增 `src-tauri/src/sheet_cmd.rs`：`CommandSpec { id, label, run }` 命令注册表 + 统一入口 `execute(session, id, params)`，8 条业务命令（`commands.list` / `functions.list` / `workbook.info` / `sheet.list` / `range.read` / `cell.set` / `formula.eval` / `workbook.save`）自描述，Agent 可先列举再调用。CLI 与 MCP 都调同一个 `execute`，GUI 与 CLI 同构。
+- **`formula.eval` 是轻量求值器**：从零建词法器 + 递归下降 parser，支持 A1 / `$A$1` 引用、区域、四则与比较、十一枚常用函数（SUM/AVG/MIN/MAX/COUNT/ABS/ROUND/IF/LEN/CONCAT）。公式格“重算优先、缓存兜底”：有公式就现算不读 xlsx 里过时的 `v`，函数不认识时才回落缓存；循环引用用栈检测如实上报（对标 GridCraft 依赖图的最小版）。
+- **两个入口**：`src-tauri/src/bin/sheet-cli.rs` 独立 bin（不进安装包）——CLI 子命令 commands/functions/info/read/set/eval，以及 `sheet-cli mcp` 手写 JSON-RPC 2.0 的 MCP stdio server（initialize / tools/list / tools/call，先 advertise `session.open`/`session.save` 两枚会话工具）。Agent 先 open 再调业务命令，全程无外部依赖。
+- **守卫**：Rust 单测 `cargo test --lib sheet_cmd` 9/9（A1 双向、区域规范化、四则、函数与区域、依赖格重算、循环检测、除零、命令自描述、execute 读写回路）；`scripts/test-sheet-cli.mjs` 27 项（CLI 全子命令 + 真实 xlsx 夹具读写回路 + MCP 6 请求 6 响应），干净 clone 上自行 `cargo build --bin sheet-cli`，已登记 runner 超时 660s。
+- **诚实边界**：不是 313 条命令（现 8 条）、不是 500+ 函数（现 11 枚）；不做动态数组 spilling、不做数据透视表与切片器（属方向 2/3）。五本账 md5 一字未动——本轮新增的是命令面，不碰属性级读写链。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。
