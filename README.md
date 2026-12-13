@@ -10881,6 +10881,17 @@ GridCraft 财务类有 55 个函数，本项目此前**一枚都没有**——�
 - **为什么是这一轮**：财务是记账/预算/贷款类表格的刚需，且纯数学可完全离线验算；补齐后「聚合/数学/文本/逻辑/条件/统计/查找/日期/财务」九类里财务从 0 到 1。
 - **守卫**：Rust 单测新增 `eval_financial_functions`（FV 手算核对、PV 年金现值、PMT 负号、PV(PMT) 回本金、NPER 零利率、RATE 反解 5%、NPV 零利率与单期折现、IRR=23.375%），全量 `cargo test --lib` 200 passed + 13 ignored、0 failed（上轮 199→200）；`test-sheet-cli.mjs` 103/103（新增 8 条财务 CLI 断言、函数计数 66、财务族七函数名校验）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
 
+## 发行说明：v0.367 —— 对标 GridCraft 方向 11：跨表引用 Sheet2!A1（本轮不占版本号）
+
+跨表引用是前面几轮反复顺延的架构级缺口——多表汇总在真实表格里高频，GridCraft 也支持。它要动三处：tokenizer 支持 `!`、求值器能访问整本 workbook、cell_val 支持跨 sheet 取值与循环检测。这一轮把它落地（本轮不新增函数，是引用语法与求值器上下文的扩展）。
+
+- **tokenizer**：新增 `Tok::SheetName`——词后紧跟 `!` 时认成表名前缀（`Sheet2!A1`），避开 `Sheet2` 被误判成 A1 引用（`Sheet` 会被解析成列名）。同时支持带引号的表名 `'Sheet 1'!A1` 与内部双写单引号转义。
+- **求值器**：`Parser` 增 `book: Option<&WorkbookPayload>` 字段；`cell_val` 增 `book` 参数、循环检测 key 改成 `表名!A1`（`Sheet1!A1` 与 `Sheet2!A1` 不再混为一格）。新增 `eval_opt`（带可选 book）与 `eval_in_book`（整本 book + 目标表名）；`eval_with` 保持单表签名不变，既有 20 余处测试行为逐字不变。
+- **引用形态**：单格 `Sheet2!A1`、区域 `SUM(Sheet1!A1:A3)`、与本地运算混用 `Sheet1!A2*2`、被引用格自身是公式（递归求值带跨表上下文）都支持；区域端点可省略表名（`Sheet2!A1:B2`）。
+- **命令层接入**：`formula.eval` 走 `eval_in_book`；`range.read`/`range.sort`/`range.filter` 的读矩阵带整本 book，公式格里引用其他表也能正确重算。
+- **诚实边界**：不做 `[Book2]Sheet1!A1` 跨文件引用（外部工作簿）；表名匹配区分大小写；不做 3D 引用 `Sheet1:Sheet3!A1`（多表区间汇总）。缺表如实报 `NoSheet`、无工作簿上下文遇跨表如实报错——不静默返回 0。
+- **守卫**：Rust 单测新增 `eval_cross_sheet_reference`（单格/区域求和/跨表+本地运算/被引用公式递归/缺表 NoSheet/无上下文报错），全量 `cargo test --lib` 201 passed + 13 ignored、0 failed（上轮 200→201）；`test-sheet-cli.mjs` 107/107（新增 4 条跨表 CLI 断言、两表 xlsx 夹具，函数计数仍 66）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
+
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。

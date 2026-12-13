@@ -1333,3 +1333,28 @@ PV(PMT) 回本金交叉校验、NPER 零利率、RATE 反解 5%、NPV 零利率�
 全量 `cargo test --lib` 200 passed + 13 ignored（上轮 199→200）；`test-sheet-cli.mjs` 103/103
 （新增 8 条财务 CLI 断言、函数计数 66）；`check-all --skip-slow` 13/13、五本账 md5 未动。
 版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 三十八、对标 GridCraft 方向 11：跨表引用 Sheet2!A1（v0.367）
+
+跨表引用是前几轮反复顺延的架构级缺口——多表汇总在真实表格里高频，GridCraft 也支持。
+它要动三处：tokenizer 支持 `!`、求值器能访问整本 workbook、cell_val 支持跨 sheet 取值与
+循环检测。这一轮把它落地（不新增函数，是引用语法与求值器上下文的扩展）。
+
+**落地**：`sheet_cmd.rs` tokenizer 新增 `Tok::SheetName`——词后紧跟 `!` 时认成表名前缀，
+避开 `Sheet2` 被误判成 A1 引用（`Sheet` 会被解析成列名）；支持带引号表名 `\'Sheet 1\'!A1`
+与内部双写单引号转义。`Parser` 增 `book: Option<&WorkbookPayload>`；`cell_val` 增 `book`
+参数、循环检测 key 改成 `表名!A1`（`Sheet1!A1` 与 `Sheet2!A1` 不再混为一格）。新增
+`eval_opt`（带可选 book）与 `eval_in_book`（整本 book + 目标表名）；`eval_with` 保持单表
+签名不变，既有 20 余处测试行为逐字不变。支持单格 `Sheet2!A1`、区域 `SUM(Sheet1!A1:A3)`、
+与本地运算混用、被引用格自身是公式的递归求值。命令层 `formula.eval` 走 `eval_in_book`，
+`range.read`/`range.sort`/`range.filter` 的读矩阵带整本 book。
+
+**诚实边界**：不做 `[Book2]Sheet1!A1` 跨文件引用（外部工作簿）；表名匹配区分大小写；
+不做 3D 引用 `Sheet1:Sheet3!A1`。缺表如实报 `NoSheet`、无工作簿上下文遇跨表如实报错，
+不静默返回 0。
+
+**守卫**：Rust 单测新增 `eval_cross_sheet_reference`（单格/区域求和/跨表+本地运算/被引用
+公式递归/缺表 NoSheet/无上下文报错），全量 `cargo test --lib` 201 passed + 13 ignored
+（上轮 200→201）；`test-sheet-cli.mjs` 107/107（新增 4 条跨表 CLI 断言、两表 xlsx 夹具，
+函数计数仍 66）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0
+（房规：新增能力轮不占版本号）。
