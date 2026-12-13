@@ -1358,3 +1358,26 @@ PV(PMT) 回本金交叉校验、NPER 零利率、RATE 反解 5%、NPV 零利率�
 （上轮 200→201）；`test-sheet-cli.mjs` 107/107（新增 4 条跨表 CLI 断言、两表 xlsx 夹具，
 函数计数仍 66）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0
 （房规：新增能力轮不占版本号）。
+
+## 三十九、对标 GridCraft 方向 12：批量写区域 range.write（v0.368）
+
+GridCraft 的 MCP 工具面有 `write_range`，本项目此前只有逐格 `cell.set`。这正好补上前几轮
+`range.sort`/`range.filter`「返回矩阵不写回、写不写由调用方决定」缺的半个闭环——之前调用方
+只能逐格 `cell.set`，现在能一次写一片。命令 11 → 12。
+
+**落地**：`sheet_cmd.rs` 新增 `range.write`——以给定区域左上角为锚点，把二维 `values`
+铺开写入；`written` 返回写入格数、`covered` 返回实际覆盖范围（如 `C3:D4`）。值/公式分流：
+字符串以 `=` 开头写成公式（存 `f` 字段、清空 `v` 交求值器现算），`null` 清空该格，其余
+作为字面值。目标格已存在就复用、不重复 push，与 `cell.set` 写入位置语义一致。只改内存
+工作簿、置 dirty，写不写回文件由 `workbook.save` 决定（命令正交）。CLI 加 `write` 子命令，
+写完即存回文件（与 `set` 一致）。
+
+**诚实边界**：不做样式/数字格式（只写值或公式，样式仍归前端 Univer 与文件保真层）；不做
+二维数组溢出检测（值超出区域照写、按实际铺开的 covered 返回）；`v` 一律清空、读时现算，
+与既有「重算优先」口径一致。
+
+**守卫**：Rust 单测新增 `range_write_bulk_and_formula`（2×2 值矩阵写 B2 锚点、covered=B2:C3、
+读回、写公式 `=B2+C2` 求值、null 清空），全量 `cargo test --lib` 202 passed + 13 ignored
+（上轮 201→202）；`test-sheet-cli.mjs` 114/114（新增 7 条 range.write CLI 断言、命令计数 12、
+命令名含 range.write）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0
+（房规：新增能力轮不占版本号）。

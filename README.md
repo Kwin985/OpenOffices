@@ -10892,6 +10892,17 @@ GridCraft 财务类有 55 个函数，本项目此前**一枚都没有**——�
 - **诚实边界**：不做 `[Book2]Sheet1!A1` 跨文件引用（外部工作簿）；表名匹配区分大小写；不做 3D 引用 `Sheet1:Sheet3!A1`（多表区间汇总）。缺表如实报 `NoSheet`、无工作簿上下文遇跨表如实报错——不静默返回 0。
 - **守卫**：Rust 单测新增 `eval_cross_sheet_reference`（单格/区域求和/跨表+本地运算/被引用公式递归/缺表 NoSheet/无上下文报错），全量 `cargo test --lib` 201 passed + 13 ignored、0 failed（上轮 200→201）；`test-sheet-cli.mjs` 107/107（新增 4 条跨表 CLI 断言、两表 xlsx 夹具，函数计数仍 66）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
 
+## 发行说明：v0.368 —— 对标 GridCraft 方向 12：批量写区域 range.write（本轮不占版本号）
+
+GridCraft 的 MCP 工具面有 `write_range`（批量写区域），本项目此前只有逐格 `cell.set`。这正好补上前几轮 `range.sort`/`range.filter`「返回矩阵不写回、写不写由调用方决定」缺的半个闭环——之前调用方只能逐格 `cell.set`，现在能一次写一片。命令 11 → 12。
+
+- **range.write**：以给定区域左上角为锚点，把二维 `values` 铺开写入。`written` 返回写入格数、`covered` 返回实际覆盖范围（如 `C3:D4`）。目标格已存在就复用、不重复 push，与 `cell.set` 的写入位置语义一致。
+- **值/公式分流**：字符串以 `=` 开头写成公式（存 `f` 字段、清空 `v`，交求值器现算）；`null` 清空该格（`v`/`f` 都置 None）；其余作为字面值。这样 Agent 能一次写「表头 + 数值区 + 公式列」，不必逐格判断。
+- **只改内存**：与 `cell.set` 同构，只改内存工作簿、置 dirty；写不写回文件由 `workbook.save` 决定（命令正交）。CLI 加了 `write` 子命令，写完即存回文件（与 `set` 一致）。
+- **诚实边界**：不做样式/数字格式（只写值或公式，样式仍归前端 Univer 与文件保真层）；不做二维数组的溢出检测（值超出区域也照写、按实际铺开的 covered 返回）；不做只写公式不重算的缓存填充——`v` 一律清空，读时现算，与既有「重算优先」口径一致。
+- **为什么是这一轮**：批量写是 Agent 建表最高频的动作（一次铺标题行、一次灌数据块、一次放公式列），逐格 `cell.set` 既慢又易错；这也是 `sort`/`filter` 返回矩阵后真正能落回表格的那一步。
+- **守卫**：Rust 单测新增 `range_write_bulk_and_formula`（2×2 值矩阵写 B2 锚点、covered=B2:C3、读回、写公式 `=B2+C2` 求值、null 清空），全量 `cargo test --lib` 202 passed + 13 ignored、0 failed（上轮 201→202）；`test-sheet-cli.mjs` 114/114（新增 7 条 range.write CLI 断言、命令计数 12、命令名含 range.write）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
+
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。
