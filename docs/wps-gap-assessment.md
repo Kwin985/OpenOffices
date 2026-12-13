@@ -1267,3 +1267,25 @@ SUMIF/COUNTIF，是函数库最大的一类缺口。这一轮补统计聚合与�
 全量 `cargo test --lib` 196 passed + 13 ignored（上轮 194→196）；`test-sheet-cli.mjs` 73/73
 （新增 12 条统计/多条件 CLI 断言、函数计数 42）；`check-all --skip-slow` 13/13、五本账 md5
 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 三十五、对标 GridCraft 方向 8：文本函数族扩展（v0.364）
+
+GridCraft 文本类有 48 个函数，本项目此前只有 LEN/CONCAT/UPPER/LOWER/TRIM/LEFT/RIGHT/
+MID 八枚，缺最常用的查找/替换/拼接一批。这一轮补 8 枚，函数 42 → 50——纯字符串操作、
+零依赖、好测、不碰五本账。
+
+**落地**：`sheet_cmd.rs` 新增 `FIND`（区分大小写、1 基、找不到 #VALUE!）/`SEARCH`
+（不区分大小写）/`SUBSTITUTE`（给 instance 只换第 N 个否则全换）/`REPLACE`（1 基起点按
+字符替换指定长度）/`REPT`（重复 n 次，n<0 报 #VALUE!，结果按 32767 字符上限截断防 OOM）/
+`EXACT`（区分大小写相等）/`TEXTJOIN`（可接区域，展平按分隔符连接、ignore_empty 控空）/
+`T`（文本返回本身、数字返回空串）。FIND/SEARCH/MID 的 start 都按字符计，同口径。
+
+**诚实边界**：`SEARCH` 的大小写处理仅 ASCII 可靠（Unicode 大小写折叠可能改变字符数）；
+`REPT` 超上限截断而非报错；没做 `TEXT/DOLLAR/VALUE` 这类格式转换（需数字格式语言）与
+正则——留作后续。日期时间族、动态数组/LAMBDA、透视表、跨表引用仍顺延。
+
+**守卫**：Rust 单测新增 `eval_text_functions`（FIND/SEARCH/SUBSTITUTE 全换与第 N 个/
+REPLACE/REPT 负数/EXACT/T）与 `eval_textjoin_and_region`（TEXTJOIN 忽略/不忽略空、多参），
+全量 `cargo test --lib` 198 passed + 13 ignored（上轮 196→198）；`test-sheet-cli.mjs` 84/84
+（新增 11 条文本 CLI 断言、函数计数 50）；`check-all --skip-slow` 13/13、五本账 md5 未动。
+版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。

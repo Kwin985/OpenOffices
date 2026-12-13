@@ -10846,6 +10846,18 @@ GridCraft 的 MCP 工具面明确列出 `sort_range` 与 `filter` 两枚命令�
 - **守卫**：Rust 单测新增 `eval_statistical_functions`（中位数/众数/方差/标准差/第k值/越界）与 `eval_multi_criteria_aggregate`（COUNTIFS 单/多条件、SUMIFS、AVERAGEIF、无命中 #DIV/0!），全量 `cargo test --lib` 196 passed + 13 ignored、0 failed（上轮 194→196）；`test-sheet-cli.mjs` 73/73（新增 12 条统计/多条件 CLI 断言、函数计数 42、统计族与多条件函数名校验）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
 - **已补函数全景**（42 枚）：聚合 SUM/AVG/AVERAGE/MIN/MAX/COUNT；数学 ABS/ROUND/POWER/SQRT/MOD/INT；文本 LEN/CONCAT/UPPER/LOWER/TRIM/LEFT/RIGHT/MID；逻辑 IF/AND/OR/NOT/IFERROR；条件 SUMIF/COUNTIF/SUMIFS/COUNTIFS/AVERAGEIF；统计 MEDIAN/MODE/STDEV/STDEVP/VAR/VARP/LARGE/SMALL；查找 VLOOKUP/HLOOKUP/INDEX/MATCH。
 
+## 发行说明：v0.364 —— 对标 GridCraft 方向 8：文本函数族扩展（本轮不占版本号）
+
+GridCraft 文本类有 48 个函数，本项目此前只有 LEN/CONCAT/UPPER/LOWER/TRIM/LEFT/RIGHT/MID 八枚，缺最常用的查找/替换/拼接一批。这一轮补 FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T 八枚，函数 42 → 50——纯字符串操作、零依赖、好测、不碰五本账。
+
+- **查找定位**：`FIND(needle, haystack, [start])` 区分大小写、返回 1 基位置、找不到报 `#VALUE!`；`SEARCH` 不区分大小写（ASCII 场景两边同时小写化再找，已记边界）；两者都支持从第 start 个字符起找。
+- **替换改写**：`SUBSTITUTE(text, old, new, [instance])` 给 instance 只换第 N 个、否则全换；`REPLACE(text, start, nchars, new)` 按字符 1 基起点替换指定长度。
+- **重复与比较**：`REPT(text, n)` 重复 n 次（n<0 报 `#VALUE!`，结果按 Excel 上限 32767 字符截断防 OOM）；`EXACT(a, b)` 区分大小写的相等比较。
+- **拼接与取值**：`TEXTJOIN(delimiter, ignore_empty, text1, ...)` 可接区域，展平后按分隔符连接、ignore_empty 控制跳过空串；`T(value)` 值是文本返回本身、数字返回空串（Excel T 语义）。
+- **诚实边界**：`SEARCH` 的大小写处理仅 ASCII 可靠（Unicode 大小写折叠可能改变字符数，已记）；`REPT` 超上限截断而非报错；`FIND/SEARCH` 的 start 按字符计、与 MID 同口径。没做 `TEXT/DOLLAR/VALUE` 这类格式转换（需数字格式语言）与正则——留作后续。
+- **为什么是这一轮**：文本拼接/提取/替换是表格日常最高频的一批，纯字符串操作最稳、最好测；不动 parser 主干、不动依赖图、不碰文件读写链。动态数组/LAMBDA、透视表、跨表引用、日期时间族仍顺延。
+- **守卫**：Rust 单测新增 `eval_text_functions`（FIND/SEARCH/SUBSTITUTE 全换与第 N 个/REPLACE/REPT 负数/EXACT/T）与 `eval_textjoin_and_region`（TEXTJOIN 忽略/不忽略空、多参），全量 `cargo test --lib` 198 passed + 13 ignored、0 failed（上轮 196→198）；`test-sheet-cli.mjs` 84/84（新增 11 条文本 CLI 断言、函数计数 50、文本族八函数名校验）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
+
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。
