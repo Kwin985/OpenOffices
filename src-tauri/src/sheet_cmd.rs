@@ -629,6 +629,111 @@ impl<'a> Parser<'a> {
                 Ok(Val::Str(s0().chars().skip(start).take(len).collect()))
             }
 
+            // --- v0.364 文本（查找/替换/拼接）---
+            // FIND(needle, haystack, [start])：区分大小写，1 基位置，找不到 #VALUE!
+            "FIND" | "SEARCH" => {
+                let needle = scalars.first().map(|v| v.text()).unwrap_or_default();
+                let hay = scalars.get(1).map(|v| v.text()).unwrap_or_default();
+                let start = scalars.get(2).map(|v| v.as_num()).unwrap_or(1.0).max(1.0) as usize;
+                // 跳过 start-1 个字符再找，偏移量按字符回算成 1 基
+                let tail: String = hay.chars().skip(start - 1).collect();
+                let found = if u == "FIND" {
+                    tail.find(&needle)
+                } else {
+                    // SEARCH 不区分大小写：两边同时小写化再找（ASCII 场景成立，已记边界）
+                    tail.to_lowercase().find(&needle.to_lowercase())
+                };
+                Ok(match found {
+                    Some(byte_off) => Val::Num((start - 1 + tail[..byte_off].chars().count() + 1) as f64),
+                    None => Val::Err("#VALUE!".into()),
+                })
+            }
+            // SUBSTITUTE(text, old, new, [instance])：给 instance 只换第 N 个，否则全换
+            "SUBSTITUTE" => {
+                let text = scalars.first().map(|v| v.text()).unwrap_or_default();
+                let old = scalars.get(1).map(|v| v.text()).unwrap_or_default();
+                let new = scalars.get(2).map(|v| v.text()).unwrap_or_default();
+                if old.is_empty() {
+                    return Ok(Val::Str(text));
+                }
+                let instance = scalars.get(3).map(|v| v.as_num()).filter(|n| *n >= 1.0);
+                let out = match instance {
+                    None => text.replace(&old, &new),
+                    Some(n) => {
+                        // 只替换第 n 个匹配：逐个扫描替换
+                        let mut count = 0usize;
+                        let target = n as usize;
+                        let mut result = String::new();
+                        let mut rest = text.as_str();
+                        loop {
+                            if let Some(pos) = rest.find(&old) {
+                                count += 1;
+                                result.push_str(&rest[..pos]);
+                                if count == target {
+                                    result.push_str(&new);
+                                } else {
+                                    result.push_str(&old);
+                                }
+                                rest = &rest[pos + old.len()..];
+                            } else {
+                                result.push_str(rest);
+                                break;
+                            }
+                        }
+                        result
+                    }
+                };
+                Ok(Val::Str(out))
+            }
+            // REPLACE(old_text, start_num, num_chars, new_text)：1 基起点按字符替换
+            "REPLACE" => {
+                let text = scalars.first().map(|v| v.text()).unwrap_or_default();
+                let start = scalars.get(1).map(|v| v.as_num()).unwrap_or(1.0).max(1.0) as usize;
+                let nchars = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0).max(0.0) as usize;
+                let new = scalars.get(3).map(|v| v.text()).unwrap_or_default();
+                let head: String = text.chars().take(start - 1).collect();
+                let tail: String = text.chars().skip(start - 1 + nchars).collect();
+                Ok(Val::Str(format!("{head}{new}{tail}")))
+            }
+            // REPT(text, n)：重复 n 次；n<0 报 #VALUE!，结果超 32767 字符按 Excel 上限截断
+            "REPT" => {
+                let text = s0();
+                let n = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                if n < 0.0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let n = n as usize;
+                if text.is_empty() || n == 0 {
+                    return Ok(Val::Str(String::new()));
+                }
+                let times = n.min(32767 / text.chars().count().max(1));
+                Ok(Val::Str(text.repeat(times)))
+            }
+            // EXACT(text1, text2)：区分大小写的相等比较
+            "EXACT" => {
+                let a = scalars.first().map(|v| v.text()).unwrap_or_default();
+                let b = scalars.get(1).map(|v| v.text()).unwrap_or_default();
+                Ok(Val::Bool(a == b))
+            }
+            // TEXTJOIN(delimiter, ignore_empty, text1, [text2], ...)：可接区域，展平后按分隔符连接
+            "TEXTJOIN" => {
+                let delim = scalars.first().map(|v| v.text()).unwrap_or_default();
+                let ignore_empty = scalars.get(1).map(|v| v.truthy()).unwrap_or(true);
+                let parts: Vec<String> = args
+                    .iter()
+                    .skip(2)
+                    .flat_map(|a| a.vals())
+                    .map(|v| v.text())
+                    .filter(|s| !(ignore_empty && s.is_empty()))
+                    .collect();
+                Ok(Val::Str(parts.join(&delim)))
+            }
+            // T(value)：值是文本则返回它，否则返回空串（Excel T 语义）
+            "T" => Ok(Val::Str(match scalars.first() {
+                Some(Val::Str(s)) => s.clone(),
+                _ => String::new(),
+            })),
+
             // --- v0.358 逻辑（标量）---
             "AND" => Ok(Val::Bool(scalars.iter().all(|v| v.truthy()))),
             "OR" => Ok(Val::Bool(scalars.iter().any(|v| v.truthy()))),
@@ -1178,7 +1283,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "AND", "OR", "NOT", "IFERROR", "SUMIF", "COUNTIF",
         "VLOOKUP", "HLOOKUP", "INDEX", "MATCH",
         "MEDIAN", "MODE", "STDEV", "STDEVP", "VAR", "VARP", "LARGE", "SMALL",
-        "COUNTIFS", "SUMIFS", "AVERAGEIF"
+        "COUNTIFS", "SUMIFS", "AVERAGEIF",
+        "FIND", "SEARCH", "SUBSTITUTE", "REPLACE", "REPT", "EXACT", "TEXTJOIN", "T"
     ]))
 }
 
@@ -1624,6 +1730,56 @@ mod tests {
         assert_eq!(r["rows"][0][0], 5.0); // 数值最前
         assert_eq!(r["rows"][1][0], "text");
         assert_eq!(r["rows"][2][0], true);
+    }
+
+    #[test]
+    fn eval_text_functions() {
+        let s = session(vec![
+            (0, 0, json!("Hello World"), None),
+            (1, 0, json!("hello"), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // FIND 区分大小写：W 在 "Hello World" 第 7 位
+        assert_eq!(ev("FIND(\"W\",A1)").as_num(), 7.0);
+        // FIND 找不到 → #VALUE!
+        assert_eq!(ev("FIND(\"z\",A1)"), Val::Err("#VALUE!".into()));
+        // SEARCH 不区分大小写：小写 w 也命中第 7 位
+        assert_eq!(ev("SEARCH(\"w\",A1)").as_num(), 7.0);
+        // FIND 带起点：从第 8 位起找不到 W（W 在第 7）
+        assert_eq!(ev("FIND(\"W\",A1,8)"), Val::Err("#VALUE!".into()));
+        // SUBSTITUTE 全换 / 只换第 2 个
+        assert_eq!(ev("SUBSTITUTE(A1,\"l\",\"L\")"), Val::Str("HeLLo WorLd".into()));
+        assert_eq!(ev("SUBSTITUTE(A1,\"l\",\"L\",2)"), Val::Str("HelLo World".into()));
+        // REPLACE：把第 1~5 字换成 "Bye"
+        assert_eq!(ev("REPLACE(A1,1,5,\"Bye\")"), Val::Str("Bye World".into()));
+        // REPT
+        assert_eq!(ev("REPT(\"ab\",3)"), Val::Str("ababab".into()));
+        assert_eq!(ev("REPT(\"x\",-1)"), Val::Err("#VALUE!".into()));
+        // EXACT 区分大小写
+        assert_eq!(ev("EXACT(\"a\",\"a\")"), Val::Bool(true));
+        assert_eq!(ev("EXACT(\"a\",\"A\")"), Val::Bool(false));
+        // T：文本返回本身、数字返回空串
+        assert_eq!(ev("T(\"abc\")"), Val::Str("abc".into()));
+        assert_eq!(ev("T(123)"), Val::Str("".into()));
+    }
+
+    #[test]
+    fn eval_textjoin_and_region() {
+        // A 列三个值，含一个空串
+        let s = session(vec![
+            (0, 0, json!("a"), None),
+            (1, 0, json!(""), None),
+            (2, 0, json!("c"), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // 忽略空：a|c
+        assert_eq!(ev("TEXTJOIN(\"|\",TRUE,A1:A3)"), Val::Str("a|c".into()));
+        // 不忽略空：a||c
+        assert_eq!(ev("TEXTJOIN(\"|\",FALSE,A1:A3)"), Val::Str("a||c".into()));
+        // 多参拼接
+        assert_eq!(ev("TEXTJOIN(\"-\",TRUE,\"x\",\"y\",\"z\")"), Val::Str("x-y-z".into()));
     }
 
     #[test]

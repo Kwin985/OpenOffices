@@ -114,11 +114,12 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 42 枚', fnList.length >= 42, `实得 ${fnList.length}`)
+  check('functions 扩到 50 枚', fnList.length >= 50, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
   check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH'].every((x) => fnList.includes(x)))
   check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
   check('functions 含多条件聚合 COUNTIFS/SUMIFS/AVERAGEIF', ['COUNTIFS', 'SUMIFS', 'AVERAGEIF'].every((x) => fnList.includes(x)))
+  check('functions 含文本族 FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T', ['FIND', 'SEARCH', 'SUBSTITUTE', 'REPLACE', 'REPT', 'EXACT', 'TEXTJOIN', 'T'].every((x) => fnList.includes(x)))
 
   const info = run(['info', fixture])
   check('info 退出 0', info.status === 0, info.stderr?.slice(0, 120))
@@ -201,6 +202,18 @@ if (binExists) {
   check('COUNTIFS(B>15 且 B<25) =1', evalLf('=COUNTIFS(B1:B3,">15",B1:B3,"<25")') === 1)
   check('AVERAGEIF A=Cherry 取 B 均值 =30', evalLf('=AVERAGEIF(A1:A3,"=Cherry",B1:B3)') === 30)
   check('SUMIFS 求和区 B、条件 B>15 =50', evalLf('=SUMIFS(B1:B3,B1:B3,">15")') === 50)
+
+  // --- v0.364 文本函数族 ---
+  check('FIND "an" 于 Banana =2', evalLf('=FIND("an",A2)') === 2)
+  check('FIND 找不到报 #VALUE!', evalLf('=FIND("z",A2)')?.error === '#VALUE!')
+  check('SEARCH 不区分大小写 "AN" =2', evalLf('=SEARCH("AN",A2)') === 2)
+  check('SUBSTITUTE Banana a→o 全换', evalLf('=SUBSTITUTE(A2,"a","o")') === 'Bonono')
+  check('REPLACE Banana 1~3→X', evalLf('=REPLACE(A2,1,3,"X")') === 'Xana')
+  check('REPT "ab"×2 =abab', evalLf('=REPT("ab",2)') === 'abab')
+  check('REPT 负数报 #VALUE!', evalLf('=REPT("x",-1)')?.error === '#VALUE!')
+  check('EXACT 区分大小写', evalLf('=EXACT("a","A")') === false)
+  check('TEXTJOIN 区域 a|c', evalLf('=TEXTJOIN("|",TRUE,A1:A3)') === 'Apple|Banana|Cherry')
+  check('T 数字返回空串', evalLf('=T(42)') === '')
 
   // --- 快速填充（v0.358）---
   const flashExamples = JSON.stringify([['Doe, John', 'John Doe'], ['Smith, Ann', 'Ann Smith']])
