@@ -1,0 +1,852 @@
+//! 表格命令注册表（v0.357）——对标 GridCraft 的 agent-native 能力。
+//!
+//! 本项目是 Tauri + Univer 架构：编辑引擎在前端，Rust 侧只做文件读写。
+//! 这一层是纯 Rust 增量：复用 `xlsx::read_xlsx_sync` / `write_xlsx_sync`，
+//! 把它们包装成一套「命令 → JSON」的可调用面，供 CLI 与 MCP stdio 驱动，
+//! 不碰前端编辑链、不碰五本账、不进安装包（独立 bin 目标）。
+//!
+//! 设计口径（与 GridCraft 对齐的部分）：
+//!   - 每个能力都是一条命令：`CommandSpec { id, label, run }`，id 用点分命名空间。
+//!   - 统一入口 `execute(session, id, params) -> Result<Value, CmdError>`。
+//!   - `commands.list` 自描述 —— Agent 可先列举再调用。
+//!   - `formula.eval` 是轻量求值器：单元格引用 + 四则 + 常用函数，递归展开依赖
+//!     并带循环检测（GridCraft 依赖图的最小对标）。
+//!
+//! 诚实边界：不是 313 条命令、不是 500+ 函数；函数集刻意收窄到可测的十几枚。
+
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+use crate::xlsx::{CellPayload, WorkbookPayload};
+
+// ---------------------------------------------------------------------------
+// 错误模型
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CmdError {
+    BadRef(String),
+    NoSheet(String),
+    BadArgs(String),
+    Cycle(String),
+    Eval(String),
+    Io(String),
+}
+
+impl std::fmt::Display for CmdError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            CmdError::BadRef(s) => format!("引用非法: {s}"),
+            CmdError::NoSheet(s) => format!("表不存在: {s}"),
+            CmdError::BadArgs(s) => format!("参数错误: {s}"),
+            CmdError::Cycle(s) => format!("循环引用: {s}"),
+            CmdError::Eval(s) => format!("求值失败: {s}"),
+            CmdError::Io(s) => format!("IO 失败: {s}"),
+        };
+        write!(f, "{s}")
+    }
+}
+
+impl std::error::Error for CmdError {}
+
+// ---------------------------------------------------------------------------
+// A1 引用解析（0 基行/列；列 A=0）
+// ---------------------------------------------------------------------------
+
+/// "A1" -> (row=0, col=0)。支持绝对符号 `$A$1`；大小写不敏感。
+pub fn parse_a1(s: &str) -> Result<(u32, u32), CmdError> {
+    let t = s.trim().replace('$', "");
+    let mut split = t.len();
+    for (i, ch) in t.char_indices() {
+        if ch.is_ascii_digit() {
+            split = i;
+            break;
+        }
+    }
+    if split == 0 || split == t.len() {
+        return Err(CmdError::BadRef(s.to_string()));
+    }
+    let (letters, digits) = t.split_at(split);
+    if !letters.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err(CmdError::BadRef(s.to_string()));
+    }
+    let mut col: u32 = 0;
+    for b in letters.bytes() {
+        col = col
+            .checked_mul(26)
+            .and_then(|x| x.checked_add((b.to_ascii_uppercase() - b'A' + 1) as u32))
+            .ok_or_else(|| CmdError::BadRef(s.to_string()))?;
+    }
+    let row: u32 = digits
+        .parse()
+        .map_err(|_| CmdError::BadRef(s.to_string()))?;
+    if row == 0 {
+        return Err(CmdError::BadRef(s.to_string()));
+    }
+    Ok((row - 1, col - 1))
+}
+
+/// "A1:B2" -> (r1,c1,r2,c2)，自动规范两端顺序。
+pub fn parse_range(s: &str) -> Result<(u32, u32, u32, u32), CmdError> {
+    if let Some((a, b)) = s.split_once(':') {
+        let (r1, c1) = parse_a1(a)?;
+        let (r2, c2) = parse_a1(b)?;
+        Ok((r1.min(r2), c1.min(c2), r1.max(r2), c1.max(c2)))
+    } else {
+        let (r, c) = parse_a1(s)?;
+        Ok((r, c, r, c))
+    }
+}
+
+/// (row=0,col=0) -> "A1"
+pub fn col_letter(mut c: u32) -> String {
+    let mut out = Vec::new();
+    loop {
+        out.push((b'A' + (c % 26) as u8) as char);
+        if c < 26 {
+            break;
+        }
+        c = c / 26 - 1;
+    }
+    out.iter().rev().collect()
+}
+
+pub fn a1_of(r: u32, c: u32) -> String {
+    format!("{}{}", col_letter(c), r + 1)
+}
+
+// ---------------------------------------------------------------------------
+// 轻量公式求值器
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Num(f64),
+    Str(String),
+    Ref(String),
+    Ident(String),
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    LParen,
+    RParen,
+    Comma,
+    Colon,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+fn tokenize(src: &str) -> Result<Vec<Tok>, CmdError> {
+    let mut out = Vec::new();
+    let b = src.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let ch = b[i] as char;
+        if ch.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if ch.is_ascii_digit() || (ch == '.' && i + 1 < b.len() && b[i + 1].is_ascii_digit()) {
+            let start = i;
+            while i < b.len() && ((b[i] as char).is_ascii_digit() || b[i] == b'.') {
+                i += 1;
+            }
+            let n: f64 = src[start..i]
+                .parse()
+                .map_err(|_| CmdError::Eval(format!("数字 {} 非法", &src[start..i])))?;
+            out.push(Tok::Num(n));
+            continue;
+        }
+        if ch == '"' {
+            i += 1;
+            let mut s = String::new();
+            while i < b.len() && b[i] != b'"' {
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    i += 1;
+                }
+                s.push(b[i] as char);
+                i += 1;
+            }
+            if i >= b.len() {
+                return Err(CmdError::Eval("字符串未闭合".into()));
+            }
+            i += 1;
+            out.push(Tok::Str(s));
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' || ch == '$' {
+            let start = i;
+            while i < b.len()
+                && ((b[i] as char).is_ascii_alphanumeric()
+                    || b[i] == b'_'
+                    || b[i] == b'$'
+                    || b[i] == b'.')
+            {
+                i += 1;
+            }
+            let word = &src[start..i];
+            // 纯 A1 引用（可带 $）优先认成 Ref；否则 Ident（函数名/跨表名）
+            let bare = word.replace('$', "");
+            if parse_a1(&bare).is_ok() && !bare.contains('.') {
+                out.push(Tok::Ref(word.to_string()));
+            } else {
+                out.push(Tok::Ident(word.to_string()));
+            }
+            continue;
+        }
+        let two = if i + 1 < b.len() {
+            &src[i..i + 2]
+        } else {
+            ""
+        };
+        match two {
+            "<=" => {
+                out.push(Tok::Le);
+                i += 2;
+                continue;
+            }
+            ">=" => {
+                out.push(Tok::Ge);
+                i += 2;
+                continue;
+            }
+            "<>" => {
+                out.push(Tok::Ne);
+                i += 2;
+                continue;
+            }
+            _ => {}
+        }
+        let tok = match ch {
+            '+' => Tok::Plus,
+            '-' => Tok::Minus,
+            '*' => Tok::Star,
+            '/' => Tok::Slash,
+            '(' => Tok::LParen,
+            ')' => Tok::RParen,
+            ',' | ';' => Tok::Comma,
+            ':' => Tok::Colon,
+            '=' => Tok::Eq,
+            '<' => Tok::Lt,
+            '>' => Tok::Gt,
+            _ => return Err(CmdError::Eval(format!("无法识别的字符 {ch}"))),
+        };
+        out.push(tok);
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Val {
+    Num(f64),
+    Str(String),
+    Bool(bool),
+    Err(String),
+}
+
+impl Val {
+    fn as_num(&self) -> f64 {
+        match self {
+            Val::Num(n) => *n,
+            Val::Bool(b) => {
+                if *b {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Val::Str(s) => s.parse().unwrap_or(0.0),
+            Val::Err(_) => 0.0,
+        }
+    }
+    fn text(&self) -> String {
+        match self {
+            Val::Num(n) => {
+                if n.fract() == 0.0 {
+                    format!("{}", *n as i64)
+                } else {
+                    format!("{n}")
+                }
+            }
+            Val::Str(s) => s.clone(),
+            Val::Bool(b) => b.to_string(),
+            Val::Err(e) => e.clone(),
+        }
+    }
+    fn truthy(&self) -> bool {
+        match self {
+            Val::Bool(b) => *b,
+            Val::Num(n) => *n != 0.0,
+            Val::Str(s) => !s.is_empty(),
+            Val::Err(_) => false,
+        }
+    }
+    fn to_json(&self) -> Value {
+        match self {
+            Val::Num(n) => json!(n),
+            Val::Str(s) => json!(s),
+            Val::Bool(b) => json!(b),
+            Val::Err(e) => json!({ "error": e }),
+        }
+    }
+}
+
+/// 取某格的值：有缓存 v 用 v；只有公式 f 则递归求值（带循环检测）。
+fn cell_val(
+    sheet: &crate::xlsx::SheetPayload,
+    r: u32,
+    c: u32,
+    stack: &mut HashSet<String>,
+) -> Result<Val, CmdError> {
+    let key = a1_of(r, c);
+    if !stack.insert(key.clone()) {
+        return Err(CmdError::Cycle(key));
+    }
+    let cell = sheet.cells.iter().find(|x| x.r == r && x.c == c);
+    let out = match cell {
+        None => Val::Num(0.0),
+        Some(cp) => {
+            // 重算优先（对标 GridCraft 依赖图）：有公式就现算，不读 xlsx 里的过时缓存 v。
+            // 函数不认识/语法不支持时回落缓存值，保持可读；但循环引用必须如实上抛。
+            if let Some(f) = cp.f.as_ref() {
+                match eval_with(f.trim_start_matches('='), sheet, stack) {
+                    Ok(v) => v,
+                    Err(e @ CmdError::Cycle(_)) => {
+                        stack.remove(&key);
+                        return Err(e);
+                    }
+                    Err(_) => cp.v.as_ref().map(json_to_val).unwrap_or(Val::Num(0.0)),
+                }
+            } else {
+                cp.v.as_ref().map(json_to_val).unwrap_or(Val::Num(0.0))
+            }
+        }
+    };
+    stack.remove(&key);
+    Ok(out)
+}
+
+fn json_to_val(v: &Value) -> Val {
+    match v {
+        Value::Number(n) => Val::Num(n.as_f64().unwrap_or(0.0)),
+        Value::String(s) => Val::Str(s.clone()),
+        Value::Bool(b) => Val::Bool(*b),
+        Value::Null => Val::Num(0.0),
+        _ => Val::Str(v.to_string()),
+    }
+}
+
+struct Parser<'a> {
+    toks: Vec<Tok>,
+    pos: usize,
+    sheet: &'a crate::xlsx::SheetPayload,
+    stack: &'a mut HashSet<String>,
+}
+
+impl<'a> Parser<'a> {
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+    fn eat(&mut self, t: &Tok) -> bool {
+        if self.peek() == Some(t) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn expr(&mut self) -> Result<Val, CmdError> {
+        let mut lhs = self.comparison()?;
+        while matches!(self.peek(), Some(Tok::Eq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge))
+        {
+            let op = self.toks[self.pos].clone();
+            self.pos += 1;
+            let rhs = self.comparison()?;
+            let (a, b) = (lhs.as_num(), rhs.as_num());
+            let ord = match (&lhs, &rhs) {
+                (Val::Str(x), Val::Str(y)) => x.cmp(y) as i32,
+                _ => a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal) as i32,
+            };
+            let r = match op {
+                Tok::Eq => ord == 0,
+                Tok::Ne => ord != 0,
+                Tok::Lt => ord < 0,
+                Tok::Le => ord <= 0,
+                Tok::Gt => ord > 0,
+                Tok::Ge => ord >= 0,
+                _ => false,
+            };
+            lhs = Val::Bool(r);
+        }
+        Ok(lhs)
+    }
+    fn comparison(&mut self) -> Result<Val, CmdError> {
+        let mut lhs = self.term()?;
+        loop {
+            if self.eat(&Tok::Plus) {
+                let rhs = self.term()?;
+                lhs = Val::Num(lhs.as_num() + rhs.as_num());
+            } else if self.eat(&Tok::Minus) {
+                let rhs = self.term()?;
+                lhs = Val::Num(lhs.as_num() - rhs.as_num());
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+    fn term(&mut self) -> Result<Val, CmdError> {
+        let mut lhs = self.factor()?;
+        loop {
+            if self.eat(&Tok::Star) {
+                let rhs = self.factor()?;
+                lhs = Val::Num(lhs.as_num() * rhs.as_num());
+            } else if self.eat(&Tok::Slash) {
+                let rhs = self.factor()?;
+                let d = rhs.as_num();
+                lhs = if d == 0.0 {
+                    Val::Err("#DIV/0!".into())
+                } else {
+                    Val::Num(lhs.as_num() / d)
+                };
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+    fn factor(&mut self) -> Result<Val, CmdError> {
+        if self.eat(&Tok::Minus) {
+            return Ok(Val::Num(-self.factor()?.as_num()));
+        }
+        match self.peek().cloned() {
+            Some(Tok::Num(n)) => {
+                self.pos += 1;
+                Ok(Val::Num(n))
+            }
+            Some(Tok::Str(s)) => {
+                self.pos += 1;
+                Ok(Val::Str(s))
+            }
+            Some(Tok::LParen) => {
+                self.pos += 1;
+                let v = self.expr()?;
+                if !self.eat(&Tok::RParen) {
+                    return Err(CmdError::Eval("缺少 )".into()));
+                }
+                Ok(v)
+            }
+            Some(Tok::Ref(name)) => {
+                self.pos += 1;
+                if self.eat(&Tok::Colon) {
+                    if let Some(Tok::Ref(name2)) = self.peek().cloned() {
+                        self.pos += 1;
+                        return self.range_val(&name, &name2);
+                    }
+                    return Err(CmdError::Eval("范围端点非法".into()));
+                }
+                let (r, c) = parse_a1(&name)?;
+                cell_val(self.sheet, r, c, self.stack)
+            }
+            Some(Tok::Ident(name)) => {
+                self.pos += 1;
+                if self.eat(&Tok::LParen) {
+                    self.call(&name)
+                } else if name.eq_ignore_ascii_case("TRUE") {
+                    Ok(Val::Bool(true))
+                } else if name.eq_ignore_ascii_case("FALSE") {
+                    Ok(Val::Bool(false))
+                } else {
+                    Err(CmdError::Eval(format!("未知标识 {name}")))
+                }
+            }
+            _ => Err(CmdError::Eval("表达式不完整".into())),
+        }
+    }
+    fn args(&mut self) -> Result<Vec<Val>, CmdError> {
+        let mut out = Vec::new();
+        if self.eat(&Tok::RParen) {
+            return Ok(out);
+        }
+        loop {
+            // 聚合函数的参数允许范围 A1:B2 —— 展开成多个值。
+            // 展开值与普通参数不区分类型：SUM/AVG/MIN/MAX/COUNT 消费全部数值，
+            // IF/ROUND 等只取前几位；范围出现在这些函数里本就没有语义。
+            if let (Some(Tok::Ref(a)), Some(Tok::Colon)) = (self.peek(), self.toks.get(self.pos + 1))
+            {
+                let a = a.clone();
+                self.pos += 2;
+                let b = match self.peek().cloned() {
+                    Some(Tok::Ref(b)) => {
+                        self.pos += 1;
+                        b
+                    }
+                    _ => return Err(CmdError::Eval("范围端点非法".into())),
+                };
+                let (r1, c1, r2, c2) = parse_range(&format!("{a}:{b}"))?;
+                for r in r1..=r2 {
+                    for c in c1..=c2 {
+                        out.push(cell_val(self.sheet, r, c, self.stack)?);
+                    }
+                }
+            } else {
+                out.push(self.expr()?);
+            }
+            if self.eat(&Tok::Comma) {
+                continue;
+            }
+            if !self.eat(&Tok::RParen) {
+                return Err(CmdError::Eval("缺少 ) 或 ,".into()));
+            }
+            break;
+        }
+        Ok(out)
+    }
+    fn range_val(&mut self, a: &str, b: &str) -> Result<Val, CmdError> {
+        let (r1, c1, r2, c2) = parse_range(&format!("{a}:{b}"))?;
+        let mut sum = 0.0;
+        for r in r1..=r2 {
+            for c in c1..=c2 {
+                sum += cell_val(self.sheet, r, c, self.stack)?.as_num();
+            }
+        }
+        Ok(Val::Num(sum))
+    }
+    fn call(&mut self, name: &str) -> Result<Val, CmdError> {
+        let args = self.args()?;
+        let nums: Vec<f64> = args.iter().map(|v| v.as_num()).collect();
+        let u = name.to_ascii_uppercase();
+        match u.as_str() {
+            "SUM" => Ok(Val::Num(nums.iter().sum())),
+            "AVG" | "AVERAGE" => Ok(Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().sum::<f64>() / nums.len() as f64 })),
+            "MIN" => Ok(Val::Num(nums.iter().copied().fold(f64::INFINITY, f64::min))),
+            "MAX" => Ok(Val::Num(nums.iter().copied().fold(f64::NEG_INFINITY, f64::max))),
+            "COUNT" => Ok(Val::Num(nums.len() as f64)),
+            "ABS" => Ok(Val::Num(nums.first().copied().unwrap_or(0.0).abs())),
+            "ROUND" => {
+                let n = nums.first().copied().unwrap_or(0.0);
+                let d = nums.get(1).copied().unwrap_or(0.0) as i32;
+                let f = 10f64.powi(d);
+                Ok(Val::Num((n * f).round() / f))
+            }
+            "IF" => {
+                let cond = args.first().map(|v| v.truthy()).unwrap_or(false);
+                if cond {
+                    Ok(args.get(1).cloned().unwrap_or(Val::Num(0.0)))
+                } else {
+                    Ok(args.get(2).cloned().unwrap_or(Val::Num(0.0)))
+                }
+            }
+            "LEN" => Ok(Val::Num(args.first().map(|v| v.text().chars().count() as f64).unwrap_or(0.0))),
+            "CONCAT" | "CONCATENATE" => Ok(Val::Str(args.iter().map(|v| v.text()).collect::<Vec<_>>().join(""))),
+            _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
+        }
+    }
+}
+
+fn eval_with(src: &str, sheet: &crate::xlsx::SheetPayload, stack: &mut HashSet<String>) -> Result<Val, CmdError> {
+    let toks = tokenize(src)?;
+    let mut p = Parser { toks, pos: 0, sheet, stack };
+    p.expr()
+}
+
+// ---------------------------------------------------------------------------
+// Session 与命令注册表
+// ---------------------------------------------------------------------------
+
+pub struct Session {
+    pub workbook: WorkbookPayload,
+    pub path: Option<String>,
+    pub dirty: bool,
+}
+
+impl Session {
+    pub fn open(path: &str) -> Result<Self, CmdError> {
+        let wb = crate::xlsx::read_xlsx_sync(path.to_string()).map_err(|e| CmdError::Io(e.0))?;
+        Ok(Self {
+            workbook: wb,
+            path: Some(path.to_string()),
+            dirty: false,
+        })
+    }
+    pub fn save(&mut self, path: Option<&str>) -> Result<Vec<String>, CmdError> {
+        let p = path
+            .map(|s| s.to_string())
+            .or_else(|| self.path.clone())
+            .ok_or_else(|| CmdError::BadArgs("未指定保存路径".into()))?;
+        let warnings = crate::xlsx::write_xlsx_sync(p.clone(), std::mem::take(&mut self.workbook))
+            .map_err(|e| CmdError::Io(e.0))?;
+        // write 消费了 workbook，重新读入以供后续命令继续操作
+        self.workbook = crate::xlsx::read_xlsx_sync(p).map_err(|e| CmdError::Io(e.0))?;
+        self.dirty = false;
+        Ok(warnings)
+    }
+    fn sheet_mut(&mut self, name: &str) -> Result<&mut crate::xlsx::SheetPayload, CmdError> {
+        self.workbook
+            .sheets
+            .iter_mut()
+            .find(|s| s.name == name)
+            .ok_or_else(|| CmdError::NoSheet(name.to_string()))
+    }
+    fn sheet(&self, name: &str) -> Result<&crate::xlsx::SheetPayload, CmdError> {
+        self.workbook
+            .sheets
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| CmdError::NoSheet(name.to_string()))
+    }
+}
+
+pub struct CommandSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub run: fn(&mut Session, &Value) -> Result<Value, CmdError>,
+}
+
+fn param<'a>(p: &'a Value, key: &str) -> Result<&'a Value, CmdError> {
+    p.get(key).ok_or_else(|| CmdError::BadArgs(format!("缺少参数 {key}")))
+}
+fn param_str<'a>(p: &'a Value, key: &str) -> Result<&'a str, CmdError> {
+    param(p, key)?
+        .as_str()
+        .ok_or_else(|| CmdError::BadArgs(format!("{key} 必须是字符串")))
+}
+
+fn cmd_info(s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
+    let sheets: Vec<Value> = s
+        .workbook
+        .sheets
+        .iter()
+        .map(|sh| {
+            let max_r = sh.cells.iter().map(|c| c.r).max().map(|x| x + 1).unwrap_or(0);
+            let max_c = sh.cells.iter().map(|c| c.c).max().map(|x| x + 1).unwrap_or(0);
+            json!({ "name": sh.name, "rows": max_r, "cols": max_c, "cells": sh.cells.len() })
+        })
+        .collect();
+    Ok(json!({ "sheets": sheets, "path": s.path, "dirty": s.dirty }))
+}
+
+fn cmd_sheet_list(s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
+    Ok(json!(s.workbook.sheets.iter().map(|x| &x.name).collect::<Vec<_>>()))
+}
+
+fn cmd_read(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?;
+    let a1 = param_str(p, "range")?;
+    let (r1, c1, r2, c2) = parse_range(a1)?;
+    let sh = s.sheet(name)?;
+    let mut rows = Vec::new();
+    for r in r1..=r2 {
+        let mut row = Vec::new();
+        for c in c1..=c2 {
+            let v = cell_val(sh, r, c, &mut HashSet::new())?;
+            row.push(v.to_json());
+        }
+        rows.push(json!(row));
+    }
+    Ok(json!({ "sheet": name, "range": a1, "values": rows }))
+}
+
+fn cmd_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "cell")?.to_string();
+    let (r, c) = parse_a1(&a1)?;
+    let value = param(p, "value")?.clone();
+    let sh = s.sheet_mut(&name)?;
+    if let Some(cell) = sh.cells.iter_mut().find(|x| x.r == r && x.c == c) {
+        cell.v = if value.is_null() { None } else { Some(value.clone()) };
+    } else {
+        sh.cells.push(CellPayload {
+            r,
+            c,
+            v: if value.is_null() { None } else { Some(value.clone()) },
+            f: None,
+            s: None,
+        });
+    }
+    s.dirty = true;
+    Ok(json!({ "sheet": name, "cell": a1, "value": value }))
+}
+
+fn cmd_eval(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?;
+    let formula = param_str(p, "formula")?;
+    let sh = s.sheet(name)?;
+    let v = eval_with(formula.trim_start_matches('='), sh, &mut HashSet::new())?;
+    Ok(json!({ "sheet": name, "formula": formula, "result": v.to_json() }))
+}
+
+fn cmd_save(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let path = p.get("path").and_then(|v| v.as_str());
+    let warnings = s.save(path)?;
+    Ok(json!({ "ok": true, "warnings": warnings }))
+}
+
+fn cmd_commands(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
+    let list: Vec<Value> = catalog()
+        .iter()
+        .map(|c| json!({ "id": c.id, "label": c.label }))
+        .collect();
+    Ok(json!(list))
+}
+
+fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
+    Ok(json!([
+        "SUM", "AVG", "AVERAGE", "MIN", "MAX", "COUNT", "ABS", "ROUND", "IF", "LEN", "CONCAT"
+    ]))
+}
+
+pub fn catalog() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec { id: "commands.list", label: "列举所有命令", run: cmd_commands },
+        CommandSpec { id: "functions.list", label: "列举可用函数", run: cmd_functions },
+        CommandSpec { id: "workbook.info", label: "工作簿信息", run: cmd_info },
+        CommandSpec { id: "sheet.list", label: "列举工作表", run: cmd_sheet_list },
+        CommandSpec { id: "range.read", label: "读单元格区域", run: cmd_read },
+        CommandSpec { id: "cell.set", label: "写单个单元格", run: cmd_set },
+        CommandSpec { id: "formula.eval", label: "求值公式", run: cmd_eval },
+        CommandSpec { id: "workbook.save", label: "保存工作簿", run: cmd_save },
+    ]
+}
+
+/// 统一执行入口。未知 id 报 BadArgs（Agent 应先 commands.list）。
+pub fn execute(s: &mut Session, id: &str, params: &Value) -> Result<Value, CmdError> {
+    let spec = catalog()
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| CmdError::BadArgs(format!("未知命令 {id}")))?;
+    (spec.run)(s, params)
+}
+
+/// 命令是否存在（供 CLI 预检）。
+pub fn has_command(id: &str) -> bool {
+    catalog().iter().any(|c| c.id == id)
+}
+
+// ---------------------------------------------------------------------------
+// 单测
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wb(cells: Vec<(u32, u32, Value, Option<String>)>) -> WorkbookPayload {
+        WorkbookPayload {
+            sheets: vec![crate::xlsx::SheetPayload {
+                name: "Sheet1".into(),
+                cells: cells
+                    .into_iter()
+                    .map(|(r, c, v, f)| CellPayload { r, c, v: Some(v), f, s: None })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+    fn session(cells: Vec<(u32, u32, Value, Option<String>)>) -> Session {
+        Session { workbook: wb(cells), path: None, dirty: false }
+    }
+
+    #[test]
+    fn a1_roundtrip() {
+        for (s, r, c) in [("A1", 0, 0), ("B2", 1, 1), ("Z1", 0, 25), ("AA1", 0, 26), ("AB3", 2, 27)] {
+            assert_eq!(parse_a1(s).unwrap(), (r, c), "parse {s}");
+            assert_eq!(a1_of(r, c), s, "format {s}");
+        }
+        assert_eq!(parse_a1("$C$4").unwrap(), (3, 2));
+        assert_eq!(parse_a1("a1").unwrap(), (0, 0));
+        assert!(parse_a1("1A").is_err());
+        assert!(parse_a1("A0").is_err());
+    }
+
+    #[test]
+    fn range_normalizes_order() {
+        assert_eq!(parse_range("B2:A1").unwrap(), (0, 0, 1, 1));
+        assert_eq!(parse_range("A1").unwrap(), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn eval_arithmetic_and_refs() {
+        let s = session(vec![
+            (0, 0, json!(10), None),
+            (1, 0, json!(20), None),
+            (2, 0, json!(5), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        assert_eq!(eval_with("A1+A2", sh, &mut HashSet::new()).unwrap().as_num(), 30.0);
+        assert_eq!(eval_with("A1*A3-2", sh, &mut HashSet::new()).unwrap().as_num(), 48.0);
+        assert_eq!(eval_with("(A1+A2)/A3", sh, &mut HashSet::new()).unwrap().as_num(), 6.0);
+    }
+
+    #[test]
+    fn eval_functions_and_range() {
+        let s = session(vec![
+            (0, 0, json!(1), None),
+            (1, 0, json!(2), None),
+            (2, 0, json!(3), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        assert_eq!(eval_with("SUM(A1:A3)", sh, &mut HashSet::new()).unwrap().as_num(), 6.0);
+        assert_eq!(eval_with("MAX(A1:A3)", sh, &mut HashSet::new()).unwrap().as_num(), 3.0);
+        assert_eq!(eval_with("IF(A1>0,100,200)", sh, &mut HashSet::new()).unwrap().as_num(), 100.0);
+        assert_eq!(eval_with("ROUND(1.45,1)", sh, &mut HashSet::new()).unwrap().as_num(), 1.5);
+    }
+
+    #[test]
+    fn eval_depends_on_formula_cell() {
+        let s = session(vec![
+            (0, 0, json!(10), None),
+            (1, 0, json!(0), Some("=A1*2".into())),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        assert_eq!(eval_with("A2+5", sh, &mut HashSet::new()).unwrap().as_num(), 25.0);
+    }
+
+    #[test]
+    fn eval_detects_cycle() {
+        let s = session(vec![
+            (0, 0, json!(0), Some("=A2+1".into())),
+            (1, 0, json!(0), Some("=A1+1".into())),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let r = eval_with("A1", sh, &mut HashSet::new());
+        assert!(matches!(r, Err(CmdError::Cycle(_))), "循环引用应报错: {r:?}");
+    }
+
+    #[test]
+    fn evaluate_by_div_zero() {
+        let s = session(vec![(0, 0, json!(0), None)]);
+        let sh = &s.workbook.sheets[0];
+        assert_eq!(eval_with("1/A1", sh, &mut HashSet::new()).unwrap(), Val::Err("#DIV/0!".into()));
+    }
+
+    #[test]
+    fn commands_are_self_describing() {
+        assert!(has_command("commands.list"));
+        assert!(has_command("formula.eval"));
+        assert!(!has_command("no.such"));
+        let mut s = session(vec![]);
+        let list = execute(&mut s, "commands.list", &json!({})).unwrap();
+        assert!(list.as_array().unwrap().len() >= 8);
+    }
+
+    #[test]
+    fn read_write_and_eval_via_execute() {
+        let mut s = session(vec![(0, 0, json!(2), None), (1, 0, json!(3), None)]);
+        execute(&mut s, "cell.set", &json!({"sheet":"Sheet1","cell":"C1","value":99})).unwrap();
+        assert!(s.dirty);
+        let got = execute(&mut s, "range.read", &json!({"sheet":"Sheet1","range":"C1"})).unwrap();
+        assert_eq!(got["values"][0][0], json!(99.0));
+        let ev = execute(&mut s, "formula.eval", &json!({"sheet":"Sheet1","formula":"=A1+A2+C1"})).unwrap();
+        assert_eq!(ev["result"], json!(104.0));
+        assert!(execute(&mut s, "nope", &json!({})).is_err());
+        assert!(execute(&mut s, "range.read", &json!({"sheet":"Nope","range":"A1"})).is_err());
+    }
+}

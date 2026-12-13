@@ -51,6 +51,8 @@ const TIMEOUTS = new Map([
   ['test-writer-ruler-perf.mjs', 300_000],
   // xlsx 变异往返在本机也会越过默认 180s；单跑已 12/12，别让外层先杀。
   ['test-sheet-roundtrip.mjs', 300_000],
+  // v0.357：sheet-cli 首次可能触发 cargo build --bin sheet-cli（600s 上限）。
+  ['test-sheet-cli.mjs', 660_000],
 ])
 
 const files = readdirSync(`${root}scripts`)

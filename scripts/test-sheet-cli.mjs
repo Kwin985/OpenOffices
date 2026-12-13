@@ -1,0 +1,168 @@
+// v0.357 守卫：表格命令注册表 CLI + MCP stdio（对标 GridCraft agent-native）。
+// 跑法：npx vite-node scripts/test-sheet-cli.mjs
+//
+// 结构测试：编出 sheet-cli 二进制，用真实 xlsx 夹具驱动 CLI 子命令与 MCP 协议，
+// 断言命令自描述、读写往返、公式求值、循环检测、MCP tools/call 全链路。
+
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import JSZip from 'jszip'
+
+const ok = []
+const bad = []
+const check = (name, cond, extra = '') => (cond ? ok : bad).push(name + (cond || !extra ? '' : ` — ${extra}`))
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const BIN = process.env.SHEET_CLI ?? join(ROOT, 'src-tauri/target/debug', process.platform === 'win32' ? 'sheet-cli.exe' : 'sheet-cli')
+
+// 干净 clone 上没有预构建二进制时按需 cargo build（cargo 自身有增量缓存）。
+// 显式给了 SHEET_CLI 就一律信它；已存在也不重建。
+function ensureBinary() {
+  if (process.env.SHEET_CLI) {
+    if (!existsSync(process.env.SHEET_CLI)) {
+      console.error(`SHEET_CLI 指向的文件不存在：${process.env.SHEET_CLI}`)
+      process.exit(1)
+    }
+    return
+  }
+  if (existsSync(BIN)) return
+  const manifest = join(ROOT, 'src-tauri/Cargo.toml')
+  console.log('SHEETCLI|sheet-cli 未构建，先 cargo build --bin sheet-cli（仅此一次）…')
+  const r = spawnSync('cargo', ['build', '--manifest-path', manifest, '--bin', 'sheet-cli'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    timeout: 600_000,
+  })
+  if (r.error || r.status !== 0) {
+    console.error('SHEETCLI|cargo build 失败：' + (r.error?.message || (r.stderr || '').slice(-800)))
+    process.exit(1)
+  }
+  if (!existsSync(BIN)) {
+    console.error('SHEETCLI|构建成功但没找到二进制：' + BIN)
+    process.exit(1)
+  }
+}
+ensureBinary()
+
+// 用 rust_xlsxwriter 造夹具不方便（那是 Rust 侧），这里手搓一份最小 xlsx：
+// A1=2, A2=3, B1 公式 =A1+A2（带缓存 5）
+async function makeXlsx() {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const z = new JSZip()
+  z.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`)
+  z.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  z.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+  z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData><row r="1"><c r="A1"><v>2</v></c><c r="B1"><f>A1+A2</f><v>5</v></c></row><row r="2"><c r="A2"><v>3</v></c></row></sheetData></worksheet>`)
+  const dir = mkdtempSync(join(tmpdir(), 'sheetcli-'))
+  const path = join(dir, 'book.xlsx')
+  writeFileSync(path, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+  return path
+}
+
+const binExists = existsSync(BIN)
+check('sheet-cli 二进制已就绪', binExists, BIN)
+
+function run(args, input) {
+  return spawnSync(BIN, args, {
+    input,
+    encoding: 'utf8',
+    timeout: 15000,
+  })
+}
+
+if (binExists) {
+  const fixture = await makeXlsx()
+
+  // --- CLI 子命令 ---
+  const cmds = run(['commands'])
+  check('commands 子命令退出 0', cmds.status === 0, cmds.stderr?.slice(0, 120))
+  const cmdList = JSON.parse(cmds.stdout || '[]')
+  check('commands 含 8 条命令', cmdList.length >= 8)
+  check('commands 自描述含 id/label', cmdList.every((c) => c.id && c.label))
+
+  const fns = run(['functions'])
+  check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
+
+  const info = run(['info', fixture])
+  check('info 退出 0', info.status === 0, info.stderr?.slice(0, 120))
+  const infoObj = JSON.parse(info.stdout || '{}')
+  check('info 读出 Sheet1', infoObj.sheets?.[0]?.name === 'Sheet1')
+  check('info 报 3 个单元格', infoObj.sheets?.[0]?.cells === 3)
+
+  const read = run(['read', fixture, 'Sheet1', 'A1:A2'])
+  check('read 退出 0', read.status === 0, read.stderr?.slice(0, 120))
+  const readObj = JSON.parse(read.stdout || '{}')
+  check('read 返回值矩阵 2 行', readObj.values?.length === 2)
+  check('read A1=2', readObj.values?.[0]?.[0] === 2)
+
+  const ev = run(['eval', fixture, 'Sheet1', '=A1+A2'])
+  check('eval 退出 0', ev.status === 0, ev.stderr?.slice(0, 120))
+  const evObj = JSON.parse(ev.stdout || '{}')
+  check('eval A1+A2=5', evObj.result === 5)
+
+  const evFn = run(['eval', fixture, 'Sheet1', '=SUM(A1:A2)+1'])
+  check('eval 函数+范围 =6', JSON.parse(evFn.stdout || '{}').result === 6)
+
+  // 公式格 B1 有缓存值 5、公式 =A1+A2 也算 5 —— 重算口径一致
+  const evB = run(['eval', fixture, 'Sheet1', '=B1*2'])
+  check('eval 依赖公式格重算 =10', JSON.parse(evB.stdout || '{}').result === 10)
+
+  // set 会写回同一文件，做一次独立夹具
+  const fixture2 = await makeXlsx()
+  const set = run(['set', fixture2, 'Sheet1', 'C1', '42'])
+  check('set 退出 0', set.status === 0, set.stderr?.slice(0, 120))
+  const readAfter = JSON.parse(run(['read', fixture2, 'Sheet1', 'C1']).stdout || '{}')
+  check('set 后读回 42', readAfter.values?.[0]?.[0] === 42)
+
+  // --- MCP stdio 协议 ---
+  const rpc = (id, method, params) =>
+    JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) })
+  const session = [
+    rpc(1, 'initialize'),
+    rpc(2, 'tools/list'),
+    rpc(3, 'tools/call', { name: 'session.open', arguments: { path: fixture } }),
+    rpc(4, 'tools/call', { name: 'range.read', arguments: { sheet: 'Sheet1', range: 'A1' } }),
+    rpc(5, 'tools/call', { name: 'formula.eval', arguments: { sheet: 'Sheet1', formula: '=A1+A2' } }),
+    rpc(6, 'tools/call', { name: 'no.such', arguments: {} }),
+  ].join('\n') + '\n'
+
+  const mcp = run(['mcp'], session)
+  check('MCP 退出 0', mcp.status === 0, mcp.stderr?.slice(0, 120))
+  const lines = (mcp.stdout || '').trim().split('\n').filter(Boolean)
+  check('MCP 每条请求一条响应（6 条）', lines.length === 6, `实得 ${lines.length}`)
+  let resps = []
+  try {
+    resps = lines.map((l) => JSON.parse(l))
+  } catch {
+    bad.push('MCP 响应是合法 JSON')
+  }
+  if (resps.length === 6) {
+    check('MCP 响应都有 jsonrpc=2.0', resps.every((r) => r.jsonrpc === '2.0'))
+    check('MCP id 回显正确', resps.map((r) => r.id).join(',') === '1,2,3,4,5,6')
+    check('initialize 返回协议版本', resps[0].result?.protocolVersion === '2024-11-05')
+    check('tools/list 列出命令', Array.isArray(resps[1].result?.tools) && resps[1].result.tools.length >= 8)
+    check('session.open 成功', typeof resps[2].result?.content?.[0]?.text === 'string')
+    const readText = resps[3].result?.content?.[0]?.text
+    check('MCP range.read 结果含值', readText?.includes('values'))
+    const evalText = resps[4].result?.content?.[0]?.text
+    let evalVal = null
+    try {
+      evalVal = JSON.parse(evalText).result
+    } catch {
+      /* 下方断言会记失败 */
+    }
+    check('MCP formula.eval 结果 =5', evalVal === 5, `实得 ${evalText}`)
+    check('未知工具报 -32601', resps[5].error?.code === -32601)
+  }
+} else {
+  bad.push('请先编译 sheet-cli: cd src-tauri && cargo build --bin sheet-cli')
+}
+
+console.log(`\n=== sheet-cli 守卫：${ok.length} 通过 / ${bad.length} 失败 ===`)
+for (const b of bad) console.log('  FAIL', b)
+if (bad.length) process.exit(1)
