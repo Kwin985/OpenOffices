@@ -1082,6 +1082,193 @@ impl<'a> Parser<'a> {
                 }
             }
 
+            // --- v0.373 日期时间族补全（TODAY/NOW 读本地时钟，其余纯算法）---
+            // TIME(hour, minute, second)：日内小数序列号。总秒数对 86400 取模
+            // （Excel TIME(27,0,0)=3 点），负值 #NUM!。
+            "TIME" => {
+                let h = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let m = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let s = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let total = h * 3600.0 + m * 60.0 + s;
+                if total < 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num((total as i64 % 86400) as f64 / 86400.0))
+            }
+            // HOUR/MINUTE/SECOND(serial)：拆日内小数部分。秒数先取整对齐 Excel
+            // 的舍入口径（0.5 恰好一半时进位）；负序列号 #NUM!。
+            "HOUR" | "MINUTE" | "SECOND" => {
+                let serial = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                if serial < 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let total_sec = ((serial - serial.floor()) * 86400.0).round() as i64;
+                Ok(Val::Num(match u.as_str() {
+                    "HOUR" => (total_sec / 3600) as f64,
+                    "MINUTE" => (total_sec / 60 % 60) as f64,
+                    _ => (total_sec % 60) as f64,
+                }))
+            }
+            // TODAY()/NOW()：读本地时钟（易变函数按调用时刻现算，无缓存语义）。
+            // 时区经 chrono Local；日期部分口径与 DATE 一致（ymd_to_serial 已含
+            // >=1900-03-01 的 +1 修正）。
+            "TODAY" | "NOW" => {
+                use chrono::{Datelike, Timelike};
+                let now = chrono::Local::now();
+                let d = now.date_naive();
+                let serial = ymd_to_serial(d.year(), d.month(), d.day()).unwrap_or(0.0);
+                let time = if u == "NOW" {
+                    let t = now.time();
+                    (t.num_seconds_from_midnight() as f64 + t.nanosecond() as f64 / 1e9) / 86400.0
+                } else {
+                    0.0
+                };
+                Ok(Val::Num(serial + time))
+            }
+            // WEEKNUM(serial, [type])：年内第几周。type 1=周日起算（默认）、2=周一起算、
+            // 11..17=周一..周日（17 与 1 等价）。第 1 周 = 1/1 所在周。
+            // 公式：week = floor((doy + dow_jan1) / 7) + 1，dow_jan1 是 1/1 在该口径
+            // 下的周内序数（0 基）。已在 2026 年 1 月样例上对齐 Excel。
+            "WEEKNUM" => {
+                let serial = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let typ = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(1.0) as i32;
+                let start_dow: i64 = match typ {
+                    1 | 17 => 0,                                       // 周日
+                    2 | 11 => 1,                                       // 周一
+                    12 => 2,                                           // 周二
+                    13 => 3,                                           // 周三
+                    14 => 4,                                           // 周四
+                    15 => 5,                                           // 周五
+                    16 => 6,                                           // 周六
+                    _ => return Ok(Val::Err("#NUM!".into())),
+                };
+                match serial_to_ymd(serial) {
+                    Some((y, m, d)) => {
+                        let jan1 = days_from_civil(y, 1, 1);
+                        let doy = days_from_civil(y, m, d) - jan1;
+                        // (civil 天 + 4) % 7 = 周日 0 基的星期（1970-01-01 周四）
+                        let dow_jan1 = ((jan1 + 4).rem_euclid(7) + 7 - start_dow) % 7;
+                        Ok(Val::Num(((doy + dow_jan1) / 7 + 1) as f64))
+                    }
+                    None => Ok(Val::Err("#NUM!".into())),
+                }
+            }
+            // NETWORKDAYS(start, end, [holidays])：含首尾的工作日数（排除周六/周日与
+            // holidays）。start>end 返回负数（Excel 口径）。holidays 只减区间内且非周末的。
+            "NETWORKDAYS" => {
+                let s = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0).floor();
+                let e = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0).floor();
+                let (s_d, e_d) = match (serial_to_civil_days(s), serial_to_civil_days(e)) {
+                    (Some(a), Some(b)) => (a, b),
+                    _ => return Ok(Val::Err("#NUM!".into())),
+                };
+                let hols: HashSet<i64> = args
+                    .get(2)
+                    .map(|a| a.vals())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|v| serial_to_civil_days(v.as_num().floor()))
+                    .collect();
+                let sign = if s_d <= e_d { 1i64 } else { -1 };
+                let (lo, hi) = if sign == 1 { (s_d, e_d) } else { (e_d, s_d) };
+                let total = hi - lo + 1;
+                let (weeks, rem) = (total / 7, total % 7);
+                let mut days = weeks * 5;
+                for off in 0..rem {
+                    let dow = (lo + weeks * 7 + off + 4).rem_euclid(7); // 0=周日
+                    if (1..=5).contains(&dow) {
+                        days += 1;
+                    }
+                }
+                for h in &hols {
+                    if *h >= lo && *h <= hi && (1..=5).contains(&((*h + 4).rem_euclid(7))) {
+                        days -= 1;
+                    }
+                }
+                Ok(Val::Num((sign * days) as f64))
+            }
+            // WORKDAY(start, days, [holidays])：start 偏移 days 个工作日（跳过周末与
+            // holidays）。days=0 返回 start 本身（不校正是否工作日）；负数向前回退。
+            "WORKDAY" => {
+                let start = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0).floor();
+                let days = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0) as i64;
+                let cur = match serial_to_civil_days(start) {
+                    Some(d) => d,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                if days == 0 {
+                    return Ok(Val::Num(start));
+                }
+                let hols: HashSet<i64> = args
+                    .get(2)
+                    .map(|a| a.vals())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|v| serial_to_civil_days(v.as_num().floor()))
+                    .collect();
+                let step = if days > 0 { 1i64 } else { -1 };
+                let mut left = days.abs();
+                let mut cur_d = cur;
+                while left > 0 {
+                    cur_d += step;
+                    let dow = (cur_d + 4).rem_euclid(7);
+                    if (1..=5).contains(&dow) && !hols.contains(&cur_d) {
+                        left -= 1;
+                    }
+                }
+                let (y, m, d) = civil_from_days(cur_d);
+                Ok(ymd_to_serial(y, m, d).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
+            }
+            // YEARFRAC(start, end, [basis])：两日期间占全年的比例。0=US 30/360（默认）、
+            // 1=实际/实际、2=实际/360、3=实际/365、4=欧洲 30/360。start>end #NUM!。
+            // basis=1 的分母取区间所跨年份平均年长（365/366），与 Excel 的逐段精确口径
+            // 在跨闰年边界处可能有微差——诚实边界。
+            "YEARFRAC" => {
+                let s = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0).floor();
+                let e = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0).floor();
+                let basis = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0) as i32;
+                if e < s {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let (sy, sm, sd) = match serial_to_ymd(s) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                let (ey, em, ed) = match serial_to_ymd(e) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                let actual = e - s;
+                let frac = match basis {
+                    0 | 4 => {
+                        let (mut d1, mut d2) = (sd as i64, ed as i64);
+                        if d1 == 31 {
+                            d1 = 30;
+                        }
+                        if basis == 0 {
+                            if d1 >= 30 && d2 == 31 {
+                                d2 = 30;
+                            }
+                        } else if d2 == 31 {
+                            d2 = 30;
+                        }
+                        ((ey - sy) as f64 * 360.0 + (em - sm) as f64 * 30.0 + (d2 - d1) as f64) / 360.0
+                    }
+                    1 => {
+                        let n = (ey - sy + 1) as f64;
+                        let avg: f64 = (sy..=ey)
+                            .map(|y| if is_leap(y) { 366.0 } else { 365.0 })
+                            .sum::<f64>()
+                            / n;
+                        actual / avg
+                    }
+                    2 => actual / 360.0,
+                    3 => actual / 365.0,
+                    _ => return Ok(Val::Err("#NUM!".into())),
+                };
+                Ok(Val::Num(frac))
+            }
+
             // --- v0.366 财务（Excel 符号：支出为负、收入为正；type=0 期末，type=1 期初）---
             // FV(rate, nper, pmt, [pv], [type])：到期终值
             "FV" => {
@@ -1741,6 +1928,12 @@ fn ymd_to_serial(y: i32, m: u32, d: u32) -> Option<f64> {
     Some(serial as f64)
 }
 
+/// 序列号 → 距 1970-01-01 的 civil 天数（非法/负序列号返回 None）。
+/// 判星期（(civil+4)%7，0=周日）与工作日循环用；虚构的序列号 60 会落到前一真实日。
+fn serial_to_civil_days(serial: f64) -> Option<i64> {
+    serial_to_ymd(serial).map(|(y, m, d)| days_from_civil(y, m, d))
+}
+
 // ---------------------------------------------------------------------------
 // 财务辅助（v0.366，对标 GridCraft 财务函数族）
 // ---------------------------------------------------------------------------
@@ -2199,7 +2392,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "SIGN", "PRODUCT", "SUMSQ", "QUOTIENT", "GCD", "LCM",
         "IFS", "IFNA", "SWITCH", "CHOOSE", "XOR",
         "ISBLANK", "ISNUMBER", "ISTEXT", "ISLOGICAL", "ISERROR", "ISEVEN", "ISODD", "N", "NA",
-        "XLOOKUP", "ROW", "COLUMN", "ROWS", "COLUMNS"
+        "XLOOKUP", "ROW", "COLUMN", "ROWS", "COLUMNS",
+        "TIME", "HOUR", "MINUTE", "SECOND", "TODAY", "NOW", "WEEKNUM", "NETWORKDAYS", "WORKDAY", "YEARFRAC"
     ]))
 }
 
@@ -2580,6 +2774,77 @@ mod tests {
         assert_eq!(ev("COLUMNS(A1:C3)").as_num(), 3.0);
         assert_eq!(ev("ROWS(B1:B10)").as_num(), 10.0);
         assert_eq!(ev("COLUMNS(B10)").as_num(), 1.0);
+    }
+
+    #[test]
+    fn eval_datetime_functions_ext() {
+        // A5/B5 假日格（2026-01-06 周二、01-07 周三），供 NETWORKDAYS/WORKDAY 第 3 参
+        let s = session(vec![
+            (4, 0, json!(0), Some("=DATE(2026,1,6)".into())),
+            (4, 1, json!(0), Some("=DATE(2026,1,7)".into())),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // TIME：日内小数、24h 取模、负值 #NUM!
+        assert_eq!(ev("TIME(12,0,0)").as_num(), 0.5);
+        assert_eq!(ev("TIME(27,0,0)").as_num(), 0.125, "27h 取模 24h = 3 点");
+        assert_eq!(ev("TIME(0,0,86400)").as_num(), 0.0);
+        assert_eq!(ev("TIME(-1,0,0)"), Val::Err("#NUM!".into()));
+        // HOUR/MINUTE/SECOND：拆日内小数（秒数取整口径）
+        assert_eq!(ev("HOUR(TIME(18,0,0))").as_num(), 18.0);
+        assert_eq!(ev("MINUTE(TIME(14,15,0))").as_num(), 15.0);
+        assert_eq!(ev("SECOND(TIME(14,15,30))").as_num(), 30.0);
+        assert_eq!(ev("HOUR(0.75)").as_num(), 18.0);
+        assert_eq!(ev("HOUR(-1)"), Val::Err("#NUM!".into()));
+        // TODAY/NOW：读本地时钟，与 chrono 现算的当日序列号一致
+        use chrono::Datelike;
+        let now = chrono::Local::now();
+        let d = now.date_naive();
+        let expect = ymd_to_serial(d.year(), d.month(), d.day()).unwrap();
+        assert_eq!(ev("TODAY()"), Val::Num(expect), "TODAY 应为本地当日序列号");
+        assert!(ev("NOW()").as_num() >= ev("TODAY()").as_num(), "NOW 含日内小数不小于 TODAY");
+        let h = ev("HOUR(NOW())").as_num();
+        assert!((0.0..=23.0).contains(&h), "HOUR(NOW) 应在 0..23: {h}");
+        // WEEKNUM：2026-01-01 周四。type1（周日起算）第 1 周 = 1/1..1/3，1/4 起第 2 周
+        assert_eq!(ev("WEEKNUM(DATE(2026,1,1))").as_num(), 1.0);
+        assert_eq!(ev("WEEKNUM(DATE(2026,1,3))").as_num(), 1.0);
+        assert_eq!(ev("WEEKNUM(DATE(2026,1,4))").as_num(), 2.0);
+        // type2（周一起算）：第 1 周 = 1/1..1/4，1/5 起第 2 周
+        assert_eq!(ev("WEEKNUM(DATE(2026,1,4),2)").as_num(), 1.0);
+        assert_eq!(ev("WEEKNUM(DATE(2026,1,5),2)").as_num(), 2.0);
+        // type17（周日）与 type1 等价；非法 type 报 #NUM!
+        assert_eq!(ev("WEEKNUM(DATE(2026,1,4),17)").as_num(), 2.0);
+        assert_eq!(ev("WEEKNUM(DATE(2026,1,1),9)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("WEEKNUM(-5)"), Val::Err("#NUM!".into()));
+        // NETWORKDAYS：2026-01-05(周一)..01-09(周五) = 5
+        assert_eq!(ev("NETWORKDAYS(DATE(2026,1,5),DATE(2026,1,9))").as_num(), 5.0);
+        assert_eq!(ev("NETWORKDAYS(DATE(2026,1,3),DATE(2026,1,4))").as_num(), 0.0, "周六..周日全排");
+        // 整周 14 天 = 2 整周 ×5
+        assert_eq!(ev("NETWORKDAYS(DATE(2026,1,5),DATE(2026,1,18))").as_num(), 10.0);
+        // 假日格 A5/B5（01-06 周二、01-07 周三）各减一天 → 3
+        assert_eq!(ev("NETWORKDAYS(DATE(2026,1,5),DATE(2026,1,9),A5:B5)").as_num(), 3.0);
+        // 负区间返回负数（Excel 口径）
+        assert_eq!(ev("NETWORKDAYS(DATE(2026,1,9),DATE(2026,1,5))").as_num(), -5.0);
+        // WORKDAY：周一 +5 工作日 = 下周一；周五 +1 跳周末；负数向前回退
+        assert_eq!(ev("WORKDAY(DATE(2026,1,5),5)").as_num(), ev("DATE(2026,1,12)").as_num());
+        assert_eq!(ev("WORKDAY(DATE(2026,1,9),1)").as_num(), ev("DATE(2026,1,12)").as_num());
+        assert_eq!(ev("WORKDAY(DATE(2026,1,12),-1)").as_num(), ev("DATE(2026,1,9)").as_num());
+        // 假日跳过：第 1/2 个工作日依次是 01-08、01-09（01-06/01-07 均为假日）→ 01-09
+        assert_eq!(ev("WORKDAY(DATE(2026,1,5),2,A5:B5)").as_num(), ev("DATE(2026,1,9)").as_num());
+        // days=0 返回 start 本身（不校正是否工作日）
+        assert_eq!(ev("WORKDAY(DATE(2026,1,3),0)").as_num(), ev("DATE(2026,1,3)").as_num());
+        // YEARFRAC basis0（US 30/360）：半年 = 180/360
+        assert_eq!(ev("YEARFRAC(DATE(2026,1,1),DATE(2026,7,1))").as_num(), 0.5);
+        assert_eq!(ev("YEARFRAC(DATE(2026,1,1),DATE(2027,1,1),0)").as_num(), 1.0);
+        // US 规则 d1=31→30：1/31..2/28 = (30*1 + 28-30)/360 = 28/360
+        assert_eq!(ev("YEARFRAC(DATE(2026,1,31),DATE(2026,2,28),0)").as_num(), 28.0 / 360.0);
+        // basis3（实际/365）：2026-01-01..07-01 = 181 天
+        assert_eq!(ev("YEARFRAC(DATE(2026,1,1),DATE(2026,7,1),3)").as_num(), 181.0 / 365.0);
+        // basis0 与 basis4 的 d2=31 差异：d1<30 时 US 保留 31、欧洲强制 30
+        assert_eq!(ev("YEARFRAC(DATE(2026,3,29),DATE(2026,3,31),0)").as_num(), 2.0 / 360.0);
+        assert_eq!(ev("YEARFRAC(DATE(2026,3,29),DATE(2026,3,31),4)").as_num(), 1.0 / 360.0);
+        // start>end 报 #NUM!
+        assert_eq!(ev("YEARFRAC(DATE(2026,7,1),DATE(2026,1,1))"), Val::Err("#NUM!".into()));
     }
 
     #[test]

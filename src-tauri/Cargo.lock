@@ -2694,6 +2694,7 @@ name = "openoffices"
 version = "0.356.0"
 dependencies = [
  "calamine",
+ "chrono",
  "encoding_rs",
  "quick-xml 0.42.0",
  "rust_xlsxwriter",
