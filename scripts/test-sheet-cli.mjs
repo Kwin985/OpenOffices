@@ -89,9 +89,25 @@ async function makeLookupXlsx() {
   return path
 }
 
+// 跨表引用夹具：两张表。Sheet1 A1:A3 = 10/20/30；Sheet2 空（供跨表求值）。
+async function makeCrossSheetXlsx() {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const z = new JSZip()
+  z.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`)
+  z.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  z.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/><sheet name="Sheet2" sheetId="2" r:id="rId2"/></sheets></workbook>`)
+  z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`)
+  z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData><row r="1"><c r="A1"><v>10</v></c></row><row r="2"><c r="A2"><v>20</v></c></row><row r="3"><c r="A3"><v>30</v></c></row></sheetData></worksheet>`)
+  z.file('xl/worksheets/sheet2.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData></sheetData></worksheet>`)
+  const dir = mkdtempSync(join(tmpdir(), 'sheetcli-cross-'))
+  const path = join(dir, 'book.xlsx')
+  writeFileSync(path, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+  return path
+}
+
 const binExists = existsSync(BIN)
 check('sheet-cli 二进制已就绪', binExists, BIN)
-
 function run(args, input) {
   return spawnSync(BIN, args, {
     input,
@@ -246,6 +262,17 @@ if (binExists) {
   // 这里用 RATE 反解：PMT 已知时 RATE 应约 5%
   const pmtFin = evalLf('=PMT(0.05,10,10000)')
   check('RATE 反解 ≈5%', closeFin(evalLf(`=RATE(10,${pmtFin},10000)`), 0.05))
+
+  // --- v0.367 跨表引用 ---
+  const xbook = await makeCrossSheetXlsx()
+  const evalX = (sheet, f) => JSON.parse(run(['eval', xbook, sheet, f]).stdout || '{}').result
+  check('跨表单格 Sheet1!A1 =10', evalX('Sheet2', '=Sheet1!A1') === 10)
+  check('跨表区域求和 SUM(Sheet1!A1:A3) =60', evalX('Sheet2', '=SUM(Sheet1!A1:A3)') === 60)
+  check('跨表+本地运算 Sheet1!A2*2 =40', evalX('Sheet2', '=Sheet1!A2*2') === 40)
+  check('跨表引用不存在的表报错', (() => {
+    const r = run(['eval', xbook, 'Sheet2', '=Nope!A1'])
+    return r.status !== 0
+  })())
 
   // --- 快速填充（v0.358）---
   const flashExamples = JSON.stringify([['Doe, John', 'John Doe'], ['Smith, Ann', 'Ann Smith']])

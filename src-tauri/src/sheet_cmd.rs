@@ -125,6 +125,8 @@ enum Tok {
     Str(String),
     Ref(String),
     Ident(String),
+    /// 跨表引用的表名前缀（`Sheet2!A1` 里的 `Sheet2`），后接 Ref/区域。
+    SheetName(String),
     Plus,
     Minus,
     Star,
@@ -179,20 +181,43 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, CmdError> {
             out.push(Tok::Str(s));
             continue;
         }
-        if ch.is_ascii_alphabetic() || ch == '_' || ch == '$' {
+        if ch.is_ascii_alphabetic() || ch == '_' || ch == '$' || ch == '\'' {
+            // 带引号的表名 'Sheet 1'!A1：先把引号内读到闭合，仍当 word 走后续 ! 判定
             let start = i;
-            while i < b.len()
-                && ((b[i] as char).is_ascii_alphanumeric()
-                    || b[i] == b'_'
-                    || b[i] == b'$'
-                    || b[i] == b'.')
-            {
+            if ch == '\'' {
                 i += 1;
+                while i < b.len() && b[i] != b'\'' {
+                    i += 1;
+                }
+                if i < b.len() {
+                    i += 1; // 吃掉闭合引号
+                }
+            } else {
+                while i < b.len()
+                    && ((b[i] as char).is_ascii_alphanumeric()
+                        || b[i] == b'_'
+                        || b[i] == b'$'
+                        || b[i] == b'.')
+                {
+                    i += 1;
+                }
+            }
+            // 词后紧跟 `!` → 这是跨表引用的表名前缀（Sheet2!A1 / 'Sheet 1'!A1）
+            if i < b.len() && b[i] == b'!' {
+                let raw = &src[start..i];
+                let name = if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
+                    raw[1..raw.len() - 1].replace("''", "'")
+                } else {
+                    raw.to_string()
+                };
+                out.push(Tok::SheetName(name));
+                i += 1; // 吃掉 `!`
+                continue;
             }
             let word = &src[start..i];
-            // 纯 A1 引用（可带 $）优先认成 Ref；否则 Ident（函数名/跨表名）
+            // 纯 A1 引用（可带 $）优先认成 Ref；否则 Ident（函数名）
             let bare = word.replace('$', "");
-            if parse_a1(&bare).is_ok() && !bare.contains('.') {
+            if !word.starts_with('\'') && parse_a1(&bare).is_ok() && !bare.contains('.') {
                 out.push(Tok::Ref(word.to_string()));
             } else {
                 out.push(Tok::Ident(word.to_string()));
@@ -343,13 +368,16 @@ impl Val {
 }
 
 /// 取某格的值：有缓存 v 用 v；只有公式 f 则递归求值（带循环检测）。
+/// `book` 为整本工作簿（跨表引用需要）；单表调用传 None，遇跨表引用时如实报错。
+/// 循环检测 key 带表名——`Sheet1!A1` 与 `Sheet2!A1` 不能混为一格。
 fn cell_val(
+    book: Option<&crate::xlsx::WorkbookPayload>,
     sheet: &crate::xlsx::SheetPayload,
     r: u32,
     c: u32,
     stack: &mut HashSet<String>,
 ) -> Result<Val, CmdError> {
-    let key = a1_of(r, c);
+    let key = format!("{}!{}", sheet.name, a1_of(r, c));
     if !stack.insert(key.clone()) {
         return Err(CmdError::Cycle(key));
     }
@@ -360,7 +388,7 @@ fn cell_val(
             // 重算优先（对标 GridCraft 依赖图）：有公式就现算，不读 xlsx 里的过时缓存 v。
             // 函数不认识/语法不支持时回落缓存值，保持可读；但循环引用必须如实上抛。
             if let Some(f) = cp.f.as_ref() {
-                match eval_with(f.trim_start_matches('='), sheet, stack) {
+                match eval_opt(f.trim_start_matches('='), book, sheet, stack) {
                     Ok(v) => v,
                     Err(e @ CmdError::Cycle(_)) => {
                         stack.remove(&key);
@@ -377,6 +405,18 @@ fn cell_val(
     Ok(out)
 }
 
+/// 按表名在整本工作簿里找表；无工作簿上下文或找不到都如实报错。
+fn resolve_sheet<'b>(
+    book: Option<&'b crate::xlsx::WorkbookPayload>,
+    name: &str,
+) -> Result<&'b crate::xlsx::SheetPayload, CmdError> {
+    let book = book.ok_or_else(|| CmdError::Eval("跨表引用需要工作簿上下文".into()))?;
+    book.sheets
+        .iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| CmdError::NoSheet(name.to_string()))
+}
+
 fn json_to_val(v: &Value) -> Val {
     match v {
         Value::Number(n) => Val::Num(n.as_f64().unwrap_or(0.0)),
@@ -391,6 +431,7 @@ struct Parser<'a> {
     toks: Vec<Tok>,
     pos: usize,
     sheet: &'a crate::xlsx::SheetPayload,
+    book: Option<&'a crate::xlsx::WorkbookPayload>,
     stack: &'a mut HashSet<String>,
 }
 
@@ -497,7 +538,40 @@ impl<'a> Parser<'a> {
                     return Err(CmdError::Eval("范围端点非法".into()));
                 }
                 let (r, c) = parse_a1(&name)?;
-                cell_val(self.sheet, r, c, self.stack)
+                cell_val(self.book, self.sheet, r, c, self.stack)
+            }
+            // 跨表引用 Sheet2!A1 或区域 Sheet2!A1:B2
+            Some(Tok::SheetName(sheet_name)) => {
+                self.pos += 1;
+                let target = resolve_sheet(self.book, &sheet_name)?;
+                // 下一枚必须是 Ref（单格或区域起点）
+                let first = match self.peek().cloned() {
+                    Some(Tok::Ref(a)) => {
+                        self.pos += 1;
+                        a
+                    }
+                    _ => return Err(CmdError::Eval(format!("{sheet_name}! 后缺少单元格引用"))),
+                };
+                if self.eat(&Tok::Colon) {
+                    // 区域：端点可省略表名（Sheet2!A1:B2 的 B2 沿用同表）
+                    let second = match self.peek().cloned() {
+                        Some(Tok::Ref(b)) => {
+                            self.pos += 1;
+                            b
+                        }
+                        _ => return Err(CmdError::Eval("范围端点非法".into())),
+                    };
+                    let (r1, c1, r2, c2) = parse_range(&format!("{first}:{second}"))?;
+                    let mut sum = 0.0;
+                    for r in r1..=r2 {
+                        for c in c1..=c2 {
+                            sum += cell_val(self.book, target, r, c, self.stack)?.as_num();
+                        }
+                    }
+                    return Ok(Val::Num(sum));
+                }
+                let (r, c) = parse_a1(&first)?;
+                cell_val(self.book, target, r, c, self.stack)
             }
             Some(Tok::Ident(name)) => {
                 self.pos += 1;
@@ -522,7 +596,46 @@ impl<'a> Parser<'a> {
         loop {
             // 范围 A1:B2 保留成一个 Arg::Range（SUMIF/COUNTIF 需要边界），
             // 标量成一个 Arg::Scalar。旧聚合函数用 vals() 展平，行为不变。
-            if let (Some(Tok::Ref(a)), Some(Tok::Colon)) = (self.peek(), self.toks.get(self.pos + 1))
+            // 跨表区域 Sheet2!A1:B2 同样收成一个 Arg::Range（表名只决定取哪张表）。
+            if let Some(Tok::SheetName(sn)) = self.peek().cloned() {
+                // 形如 Sheet2!A1[:B2]
+                self.pos += 1;
+                let target = resolve_sheet(self.book, &sn)?;
+                let a = match self.peek().cloned() {
+                    Some(Tok::Ref(a)) => {
+                        self.pos += 1;
+                        a
+                    }
+                    _ => return Err(CmdError::Eval(format!("{sn}! 后缺少单元格引用"))),
+                };
+                let (r1, c1, r2, c2) = if self.eat(&Tok::Colon) {
+                    let b = match self.peek().cloned() {
+                        Some(Tok::Ref(b)) => {
+                            self.pos += 1;
+                            b
+                        }
+                        _ => return Err(CmdError::Eval("范围端点非法".into())),
+                    };
+                    parse_range(&format!("{a}:{b}"))?
+                } else {
+                    let (r, c) = parse_a1(&a)?;
+                    (r, c, r, c)
+                };
+                let mut vals = Vec::new();
+                for r in r1..=r2 {
+                    for c in c1..=c2 {
+                        vals.push(cell_val(self.book, target, r, c, self.stack)?);
+                    }
+                }
+                out.push(Arg::Range(RangeVal {
+                    r1,
+                    c1,
+                    rows: (r2 - r1 + 1) as usize,
+                    cols: (c2 - c1 + 1) as usize,
+                    vals,
+                }));
+            } else if let (Some(Tok::Ref(a)), Some(Tok::Colon)) =
+                (self.peek(), self.toks.get(self.pos + 1))
             {
                 let a = a.clone();
                 self.pos += 2;
@@ -537,7 +650,7 @@ impl<'a> Parser<'a> {
                 let mut vals = Vec::new();
                 for r in r1..=r2 {
                     for c in c1..=c2 {
-                        vals.push(cell_val(self.sheet, r, c, self.stack)?);
+                        vals.push(cell_val(self.book, self.sheet, r, c, self.stack)?);
                     }
                 }
                 out.push(Arg::Range(RangeVal {
@@ -565,7 +678,7 @@ impl<'a> Parser<'a> {
         let mut sum = 0.0;
         for r in r1..=r2 {
             for c in c1..=c2 {
-                sum += cell_val(self.sheet, r, c, self.stack)?.as_num();
+                sum += cell_val(self.book, self.sheet, r, c, self.stack)?.as_num();
             }
         }
         Ok(Val::Num(sum))
@@ -1499,10 +1612,36 @@ fn lookup_scan(table: &RangeVal, lookup: &Val, index: usize, horizontal: bool, a
     }
 }
 
+/// 求值入口（单表，无跨表上下文）。既有测试与单表调用用它，行为不变。
 fn eval_with(src: &str, sheet: &crate::xlsx::SheetPayload, stack: &mut HashSet<String>) -> Result<Val, CmdError> {
+    eval_opt(src, None, sheet, stack)
+}
+
+/// 求值入口（带可选工作簿上下文，跨表引用靠它）。
+fn eval_opt(
+    src: &str,
+    book: Option<&crate::xlsx::WorkbookPayload>,
+    sheet: &crate::xlsx::SheetPayload,
+    stack: &mut HashSet<String>,
+) -> Result<Val, CmdError> {
     let toks = tokenize(src)?;
-    let mut p = Parser { toks, pos: 0, sheet, stack };
+    let mut p = Parser { toks, pos: 0, sheet, book, stack };
     p.expr()
+}
+
+/// 求值入口（整本工作簿 + 目标表名），供命令层在跨表场景下调用。
+fn eval_in_book(
+    src: &str,
+    book: &crate::xlsx::WorkbookPayload,
+    sheet_name: &str,
+    stack: &mut HashSet<String>,
+) -> Result<Val, CmdError> {
+    let sheet = book
+        .sheets
+        .iter()
+        .find(|s| s.name == sheet_name)
+        .ok_or_else(|| CmdError::NoSheet(sheet_name.to_string()))?;
+    eval_opt(src, Some(book), sheet, stack)
 }
 
 // ---------------------------------------------------------------------------
@@ -1589,8 +1728,9 @@ fn cmd_read(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
     let name = param_str(p, "sheet")?;
     let a1 = param_str(p, "range")?;
     let (r1, c1, r2, c2) = parse_range(a1)?;
-    let sh = s.sheet(name)?;
-    let rows: Vec<Value> = read_matrix(sh, r1, c1, r2, c2)?
+    // 公式格重算可能跨表，读矩阵时带整本工作簿
+    let sh = resolve_sheet(Some(&s.workbook), name)?;
+    let rows: Vec<Value> = read_matrix(sh, Some(&s.workbook), r1, c1, r2, c2)?
         .iter()
         .map(|row| json!(row.iter().map(|v| v.to_json()).collect::<Vec<_>>()))
         .collect();
@@ -1621,8 +1761,8 @@ fn cmd_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
 fn cmd_eval(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
     let name = param_str(p, "sheet")?;
     let formula = param_str(p, "formula")?;
-    let sh = s.sheet(name)?;
-    let v = eval_with(formula.trim_start_matches('='), sh, &mut HashSet::new())?;
+    // 带整本工作簿上下文：formula 里可跨表引用 Sheet2!A1
+    let v = eval_in_book(formula.trim_start_matches('='), &s.workbook, name, &mut HashSet::new())?;
     Ok(json!({ "sheet": name, "formula": formula, "result": v.to_json() }))
 }
 
@@ -1698,8 +1838,10 @@ fn cmd_flash_fill(_s: &mut Session, p: &Value) -> Result<Value, CmdError> {
 // ---------------------------------------------------------------------------
 
 /// 把区域读成行优先的 Val 矩阵（公式格按重算口径取值，与 range.read 一致）。
+/// `book` 传整本工作簿以支持公式里的跨表引用；纯单表场景可传 None。
 fn read_matrix(
     sheet: &crate::xlsx::SheetPayload,
+    book: Option<&crate::xlsx::WorkbookPayload>,
     r1: u32,
     c1: u32,
     r2: u32,
@@ -1709,7 +1851,7 @@ fn read_matrix(
     for r in r1..=r2 {
         let mut row = Vec::new();
         for c in c1..=c2 {
-            row.push(cell_val(sheet, r, c, &mut HashSet::new())?);
+            row.push(cell_val(book, sheet, r, c, &mut HashSet::new())?);
         }
         rows.push(row);
     }
@@ -1755,8 +1897,8 @@ fn cmd_sort(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
         return Err(CmdError::BadArgs(format!("by={by} 超出区域列数 {cols}")));
     }
     let desc = p.get("desc").and_then(|v| v.as_bool()).unwrap_or(false);
-    let sh = s.sheet(name)?;
-    let mut rows = read_matrix(sh, r1, c1, r2, c2)?;
+    let sh = resolve_sheet(Some(&s.workbook), name)?;
+    let mut rows = read_matrix(sh, Some(&s.workbook), r1, c1, r2, c2)?;
     let k = by - 1;
     // sort_by 是稳定排序：等键行保持原相对顺序，与 Excel 稳定排序一致。
     rows.sort_by(|a, b| {
@@ -1782,8 +1924,8 @@ fn cmd_filter(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
         return Err(CmdError::BadArgs(format!("col={col} 超出区域列数 {cols}")));
     }
     let criteria = param_str(p, "criteria")?;
-    let sh = s.sheet(name)?;
-    let rows = read_matrix(sh, r1, c1, r2, c2)?;
+    let sh = resolve_sheet(Some(&s.workbook), name)?;
+    let rows = read_matrix(sh, Some(&s.workbook), r1, c1, r2, c2)?;
     let k = col - 1;
     let kept: Vec<Value> = rows
         .iter()
@@ -2096,6 +2238,50 @@ mod tests {
         assert_eq!(r["rows"][0][0], 5.0); // 数值最前
         assert_eq!(r["rows"][1][0], "text");
         assert_eq!(r["rows"][2][0], true);
+    }
+
+    #[test]
+    fn eval_cross_sheet_reference() {
+        // 两表工作簿：Sheet1 有键值，Sheet2 引用 Sheet1
+        use crate::xlsx::{CellPayload, SheetPayload, WorkbookPayload};
+        let mk = |name: &str, cells: Vec<(u32, u32, Value, Option<String>)>| SheetPayload {
+            name: name.into(),
+            cells: cells
+                .into_iter()
+                .map(|(r, c, v, f)| CellPayload { r, c, v: Some(v), f, s: None })
+                .collect(),
+            ..Default::default()
+        };
+        let book = WorkbookPayload {
+            sheets: vec![
+                mk("Sheet1", vec![
+                    (0, 0, json!(10), None),
+                    (1, 0, json!(20), None),
+                    (2, 0, json!(30), None),
+                ]),
+                mk("Sheet2", vec![
+                    (0, 0, json!(0), Some("=Sheet1!A1+1".into())),
+                ]),
+            ],
+            ..Default::default()
+        };
+        let stack = &mut HashSet::new();
+        // 跨表单格：Sheet1!A1 = 10
+        assert_eq!(eval_in_book("Sheet1!A1", &book, "Sheet2", stack).unwrap().as_num(), 10.0);
+        // 跨表区域求和：Sheet1!A1:A3 = 60
+        assert_eq!(eval_in_book("SUM(Sheet1!A1:A3)", &book, "Sheet2", &mut HashSet::new()).unwrap().as_num(), 60.0);
+        // 跨表 + 本地运算：Sheet1!A2 * 2 = 40
+        assert_eq!(eval_in_book("Sheet1!A2*2", &book, "Sheet2", &mut HashSet::new()).unwrap().as_num(), 40.0);
+        // 被引用的单元格自身是公式（Sheet2!A1 公式引用 Sheet1!A1）→ 11
+        assert_eq!(eval_in_book("Sheet2!A1", &book, "Sheet1", &mut HashSet::new()).unwrap().as_num(), 11.0);
+        // 不存在的表 → NoSheet
+        assert!(matches!(
+            eval_in_book("Nope!A1", &book, "Sheet2", &mut HashSet::new()),
+            Err(CmdError::NoSheet(_))
+        ));
+        // 无工作簿上下文的单表 eval 遇跨表引用 → 如实报错
+        let sh1 = &book.sheets[0];
+        assert!(eval_with("Sheet2!A1", sh1, &mut HashSet::new()).is_err());
     }
 
     #[test]
