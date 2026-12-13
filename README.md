@@ -10936,6 +10936,27 @@ GridCraft 逻辑类 19 个、信息类 22 个；本项目逻辑只有 AND/OR/NOT
 - **诚实边界**：`ISBLANK` 只认「空串/null」，非空格不算（与 Excel 一致）；`N` 不做日期序列号转换（本求值器无日期类型，日期就是数字）；`SWITCH` 的等值比较复用 `lookup_eq`（数值容差 1e-9、文本按字面）。动态数组/LAMBDA、透视表仍顺延。
 - **为什么是这一轮**：IFS/SWITCH/CHOOSE 是多分支公式的高频替代（嵌套 IF 的痛点），IS* 系列是做数据校验与容错的基础；全部纯标量判定，不动 parser 主干。
 - **守卫**：Rust 单测新增 `eval_logic_info_functions`（IFS/SWITCH/CHOOSE/XOR/IFNA 全路径 + IS* 六种 + N），全量 `cargo test --lib` 205 passed + 13 ignored、0 failed（上轮 204→205）；`test-sheet-cli.mjs` 152/152（新增 16 条逻辑/信息 CLI 断言、函数计数 95）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
+## 发行说明：v0.372 —— 对标 GridCraft 方向 16：查找引用二期 XLOOKUP 与引用坐标族（本轮不占版本号）
+
+GridCraft 查找引用族覆盖 XLOOKUP 等现代查找；本项目此前只有 VLOOKUP/HLOOKUP/INDEX/MATCH
+四枚。这一轮补 XLOOKUP 与引用坐标族 ROW/COLUMN/ROWS/COLUMNS 共 5 枚，函数 95 → 100。
+
+- **XLOOKUP**：`XLOOKUP(lookup, lookup_array, return_array, [if_not_found], [match_mode], [search_mode])`——精确/近似
+  （match_mode=-1 取 ≤ lookup 的最大值、1 取 ≥ 的最小值）、从头/从尾搜索（search_mode=-1 取最后命中）、
+  找不到返回第 4 参（not_found）或 #N/A；垂直（单列）与水平（单行）查找都支持，返回数组须等长。
+- **ROW/COLUMN**：返回引用的行号/列号（1 基，多格引用取左上）；无参形式需要当前格坐标，求值器不感知，不支持。
+- **ROWS/COLUMNS**：返回区域的行数/列数，标量宽容按 1 计。
+- **tokenizer 修复**：字符串字面量此前逐字节 `b[i] as char`，中文被拆成 latin-1 乱码（「无」→ "æ"）；
+  改为按 UTF-8 码点整体取，ASCII 单字节路径行为不变。
+- **单格引用收形**：`args()` 把独立单格引用（后跟 , 或 ) 收尾）也收成 1×1 `Arg::Range`——ROW/COLUMN
+  才拿得到坐标；scalar()/vals() 取 first 与 Arg::Scalar 等价，老函数行为不变。
+- **诚实边界**：match_mode=2（通配符）按精确处理；search_mode=±2（二分）按线性处理（有序数据结果等价）；
+  近似比较用类型感知 `val_cmp`（数字按数值、其余按文本）——老 VLOOKUP/MATCH 的近似仍是纯文本比较，未动。
+
+**守卫**：Rust 单测新增 `eval_xlookup_and_ref_functions`（XLOOKUP 精确/not_found/近似 ±/数值类型感知/
+水平/从尾扫/形状不符 + ROW/COLUMN/ROWS/COLUMNS 全路径），全量 `cargo test --lib` 206 passed + 13 ignored
+（上轮 205→206）；`test-sheet-cli.mjs` 161/161（新增 9 条查找/坐标断言、函数计数 100）；`check-all
+--skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
 ## 路线图
 

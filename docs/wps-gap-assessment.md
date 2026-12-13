@@ -1445,3 +1445,33 @@ LAMBDA、透视表仍顺延。
 IS* 六种 + N），全量 `cargo test --lib` 205 passed + 13 ignored（上轮 204→205）；
 `test-sheet-cli.mjs` 152/152（新增 16 条逻辑/信息 CLI 断言、函数计数 95）；`check-all
 --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 四十三、对标 GridCraft 方向 16：查找引用二期——XLOOKUP 与引用坐标族（v0.372）
+
+GridCraft 查找引用族覆盖 XLOOKUP 等现代查找；本项目此前只有 VLOOKUP/HLOOKUP/INDEX/MATCH
+四枚老查找。这一轮补 XLOOKUP 与引用坐标族 ROW/COLUMN/ROWS/COLUMNS 共 5 枚，函数 95 → 100。
+
+**落地**：`sheet_cmd.rs` 新增 `XLOOKUP(lookup, lookup_array, return_array, [if_not_found],
+[match_mode], [search_mode])`——精确/近似（match_mode=-1 取 ≤ lookup 的最大值、1 取 ≥ 的
+最小值，并列取沿搜索方向先到的）、从头/从尾搜索（search_mode=-1 从尾扫，重复键取最后命中）、
+找不到返回第 4 参（not_found）或 #N/A；垂直（单列）与水平（单行）查找都支持，返回数组须与
+查找数组等长（多列/多行取首列/首行，与 Excel 单值返回语义最接近）。`ROW(ref)`/`COLUMN(ref)`
+返回引用的 1 基行列号（多格引用取左上）；`ROWS`/`COLUMNS` 返回区域行列数，标量宽容按 1 计。
+
+**两处顺带修复**（本轮新函数逼出来的既有缺陷，如实记录）：
+1. tokenizer 字符串字面量逐字节 `b[i] as char`，多字节 UTF-8 被拆成 latin-1 乱码
+   （`"无"` → "æ"）；改为按码点长度整体取，ASCII 单字节路径行为不变。
+2. `args()` 此前只把多格区域收成 `Arg::Range`，独立单格引用被标量化（坐标丢失）——ROW/COLUMN
+   拿不到行列号。现在后跟 `,`/`)` 收尾的单格引用也收成 1×1 Range；`scalar()`/`vals()` 取 first
+   与 Arg::Scalar 等价，老函数行为不变；副作用是 VLOOKUP 等把单格当查找表时从「整条命令报错」
+   变成 Excel 语义 #N/A。
+
+**诚实边界**：XLOOKUP 无参形式（ROW()/COLUMN() 需当前格坐标）不支持；match_mode=2（通配符）
+按精确处理；search_mode=±2（二分）按线性处理（有序数据结果等价）；近似比较用类型感知 `val_cmp`
+（数字按数值、其余按文本）——老 VLOOKUP/MATCH 的近似仍是纯文本比较，未动；无动态数组，不返回
+整行整列。透视表仍顺延。
+
+**守卫**：Rust 单测新增 `eval_xlookup_and_ref_functions`（XLOOKUP 精确/not_found/近似 ±/数值
+类型感知/水平/从尾扫/形状不符 + ROW/COLUMN/ROWS/COLUMNS 全路径），全量 `cargo test --lib`
+206 passed + 13 ignored（上轮 205→206）；`test-sheet-cli.mjs` 161/161（新增 9 条查找/坐标断言、
+函数计数 100）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0。
