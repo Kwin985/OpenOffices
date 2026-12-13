@@ -951,15 +951,10 @@ fn cmd_read(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
     let a1 = param_str(p, "range")?;
     let (r1, c1, r2, c2) = parse_range(a1)?;
     let sh = s.sheet(name)?;
-    let mut rows = Vec::new();
-    for r in r1..=r2 {
-        let mut row = Vec::new();
-        for c in c1..=c2 {
-            let v = cell_val(sh, r, c, &mut HashSet::new())?;
-            row.push(v.to_json());
-        }
-        rows.push(json!(row));
-    }
+    let rows: Vec<Value> = read_matrix(sh, r1, c1, r2, c2)?
+        .iter()
+        .map(|row| json!(row.iter().map(|v| v.to_json()).collect::<Vec<_>>()))
+        .collect();
     Ok(json!({ "sheet": name, "range": a1, "values": rows }))
 }
 
@@ -1054,6 +1049,109 @@ fn cmd_flash_fill(_s: &mut Session, p: &Value) -> Result<Value, CmdError> {
     }))
 }
 
+// ---------------------------------------------------------------------------
+// 排序与筛选（v0.362，对标 GridCraft 的 sort_range / filter 两枚 MCP 工具）
+// ---------------------------------------------------------------------------
+
+/// 把区域读成行优先的 Val 矩阵（公式格按重算口径取值，与 range.read 一致）。
+fn read_matrix(
+    sheet: &crate::xlsx::SheetPayload,
+    r1: u32,
+    c1: u32,
+    r2: u32,
+    c2: u32,
+) -> Result<Vec<Vec<Val>>, CmdError> {
+    let mut rows = Vec::new();
+    for r in r1..=r2 {
+        let mut row = Vec::new();
+        for c in c1..=c2 {
+            row.push(cell_val(sheet, r, c, &mut HashSet::new())?);
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+/// 排序用的值次序：同类按值比，跨类按「数值 < 文本 < 布尔 < 错误」定序。
+/// 这样一列混排（数字+文本+布尔）也有确定结果，不会因类型不同而无序。
+fn sort_cmp(a: &Val, b: &Val) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Val::Num(x), Val::Num(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (Val::Str(x), Val::Str(y)) => x.cmp(y),
+        (Val::Bool(x), Val::Bool(y)) => x.cmp(y),
+        (Val::Err(x), Val::Err(y)) => x.cmp(y),
+        _ => sort_rank(a).cmp(&sort_rank(b)),
+    }
+}
+
+fn sort_rank(v: &Val) -> u8 {
+    match v {
+        Val::Num(_) => 0,
+        Val::Str(_) => 1,
+        Val::Bool(_) => 2,
+        Val::Err(_) => 3,
+    }
+}
+
+/// 1 基列号参数：接受 JSON 整数或浮点（Agent 常传 1.0），缺省为 1。
+fn col_param(p: &Value, key: &str) -> usize {
+    p.get(key).and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0) as usize
+}
+
+/// range.sort：按区域第 by 列（1 基）稳定排序，desc 控制升降。
+/// 只返回排序后的行矩阵，不写回表格——写不写由调用方决定（与 flash.fill 同构）。
+fn cmd_sort(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?;
+    let a1 = param_str(p, "range")?;
+    let (r1, c1, r2, c2) = parse_range(a1)?;
+    let cols = (c2 - c1 + 1) as usize;
+    let by = col_param(p, "by");
+    if by > cols {
+        return Err(CmdError::BadArgs(format!("by={by} 超出区域列数 {cols}")));
+    }
+    let desc = p.get("desc").and_then(|v| v.as_bool()).unwrap_or(false);
+    let sh = s.sheet(name)?;
+    let mut rows = read_matrix(sh, r1, c1, r2, c2)?;
+    let k = by - 1;
+    // sort_by 是稳定排序：等键行保持原相对顺序，与 Excel 稳定排序一致。
+    rows.sort_by(|a, b| {
+        let ord = sort_cmp(&a[k], &b[k]);
+        if desc { ord.reverse() } else { ord }
+    });
+    let out: Vec<Value> = rows
+        .iter()
+        .map(|row| json!(row.iter().map(|v| v.to_json()).collect::<Vec<_>>()))
+        .collect();
+    Ok(json!({ "sheet": name, "range": a1, "by": by, "desc": desc, "rows": out }))
+}
+
+/// range.filter：按区域第 col 列（1 基）的条件筛行，条件语义复用 criteria_matches
+/// （支持 > >= < <= <> = 与裸值相等）。返回命中的行矩阵与计数，不写回。
+fn cmd_filter(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?;
+    let a1 = param_str(p, "range")?;
+    let (r1, c1, r2, c2) = parse_range(a1)?;
+    let cols = (c2 - c1 + 1) as usize;
+    let col = col_param(p, "col");
+    if col > cols {
+        return Err(CmdError::BadArgs(format!("col={col} 超出区域列数 {cols}")));
+    }
+    let criteria = param_str(p, "criteria")?;
+    let sh = s.sheet(name)?;
+    let rows = read_matrix(sh, r1, c1, r2, c2)?;
+    let k = col - 1;
+    let kept: Vec<Value> = rows
+        .iter()
+        .filter(|row| criteria_matches(&row[k], criteria))
+        .map(|row| json!(row.iter().map(|v| v.to_json()).collect::<Vec<_>>()))
+        .collect();
+    Ok(json!({
+        "sheet": name, "range": a1, "col": col, "criteria": criteria,
+        "count": kept.len(), "rows": kept
+    }))
+}
+
 pub fn catalog() -> Vec<CommandSpec> {
     vec![
         CommandSpec { id: "commands.list", label: "列举所有命令", run: cmd_commands },
@@ -1064,6 +1162,8 @@ pub fn catalog() -> Vec<CommandSpec> {
         CommandSpec { id: "cell.set", label: "写单个单元格", run: cmd_set },
         CommandSpec { id: "formula.eval", label: "求值公式", run: cmd_eval },
         CommandSpec { id: "flash.fill", label: "快速填充（从例子推断变换）", run: cmd_flash_fill },
+        CommandSpec { id: "range.sort", label: "按列排序区域（返回结果矩阵）", run: cmd_sort },
+        CommandSpec { id: "range.filter", label: "按条件筛选区域（返回命中行）", run: cmd_filter },
         CommandSpec { id: "workbook.save", label: "保存工作簿", run: cmd_save },
     ]
 }
@@ -1298,6 +1398,60 @@ mod tests {
             &json!({"examples": [["a", "X"], ["b", "?"]], "sources": ["c"]}),
         )
         .is_err());
+    }
+
+    #[test]
+    fn sort_and_filter_via_execute() {
+        // A 列键（文本）、B 列值（数字）
+        let mut s = session(vec![
+            (0, 0, json!("delta"), None), (0, 1, json!(4), None),
+            (1, 0, json!("alpha"), None), (1, 1, json!(1), None),
+            (2, 0, json!("charlie"), None), (2, 1, json!(3), None),
+            (3, 0, json!("bravo"), None), (3, 1, json!(2), None),
+        ]);
+        // 按第 1 列文本升序 → alpha/bravo/charlie/delta
+        let r = execute(&mut s, "range.sort", &json!({"sheet":"Sheet1","range":"A1:B4","by":1})).unwrap();
+        assert_eq!(r["rows"][0][0], "alpha");
+        assert_eq!(r["rows"][3][0], "delta");
+        // 按第 2 列数字降序 → 4/3/2/1
+        let r = execute(&mut s, "range.sort", &json!({"sheet":"Sheet1","range":"A1:B4","by":2,"desc":true})).unwrap();
+        assert_eq!(r["rows"][0][1], 4.0);
+        assert_eq!(r["rows"][3][1], 1.0);
+        // 筛选：B 列 > 2 命中 3 与 4 两行
+        let r = execute(&mut s, "range.filter", &json!({"sheet":"Sheet1","range":"A1:B4","col":2,"criteria":">2"})).unwrap();
+        assert_eq!(r["count"], 2);
+        assert_eq!(r["rows"][0][1], 4.0);
+        // 筛选：A 列等于 charlie 命中 1 行
+        let r = execute(&mut s, "range.filter", &json!({"sheet":"Sheet1","range":"A1:B4","col":1,"criteria":"=charlie"})).unwrap();
+        assert_eq!(r["count"], 1);
+        assert_eq!(r["rows"][0][0], "charlie");
+        // 列号越界如实报错
+        assert!(execute(&mut s, "range.sort", &json!({"sheet":"Sheet1","range":"A1:B4","by":9})).is_err());
+        assert!(execute(&mut s, "range.filter", &json!({"sheet":"Sheet1","range":"A1:B4","col":9,"criteria":">0"})).is_err());
+    }
+
+    #[test]
+    fn sort_is_stable_and_orders_mixed_types() {
+        // 键全部相同（都 1），B 列记录原序，排序后应保持 0,1,2 原相对顺序（稳定）
+        let mut s = session(vec![
+            (0, 0, json!(1), None), (0, 1, json!(100), None),
+            (1, 0, json!(1), None), (1, 1, json!(200), None),
+            (2, 0, json!(1), None), (2, 1, json!(300), None),
+        ]);
+        let r = execute(&mut s, "range.sort", &json!({"sheet":"Sheet1","range":"A1:B3","by":1})).unwrap();
+        assert_eq!(r["rows"][0][1], 100.0);
+        assert_eq!(r["rows"][2][1], 300.0);
+
+        // 混排类型：数值 < 文本 < 布尔 < 错误，定序确定不 panic
+        let mut s2 = session(vec![
+            (0, 0, json!("text"), None),
+            (1, 0, json!(5), None),
+            (2, 0, json!(true), None),
+        ]);
+        let r = execute(&mut s2, "range.sort", &json!({"sheet":"Sheet1","range":"A1:A3","by":1})).unwrap();
+        assert_eq!(r["rows"][0][0], 5.0); // 数值最前
+        assert_eq!(r["rows"][1][0], "text");
+        assert_eq!(r["rows"][2][0], true);
     }
 
     #[test]

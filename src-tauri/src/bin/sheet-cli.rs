@@ -32,7 +32,7 @@ fn open(path: &str) -> cmd::Session {
 fn run_cli() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        fail("用法: sheet-cli <commands|functions|info|read|set|eval|mcp> [参数]");
+        fail("用法: sheet-cli <commands|functions|info|read|set|eval|sort|filter|flash|mcp> [参数]");
     }
     let out: Result<Value, cmd::CmdError> = match args[0].as_str() {
         "commands" | "functions" => {
@@ -83,6 +83,27 @@ fn run_cli() {
                 &mut s,
                 "formula.eval",
                 &json!({ "sheet": args[2], "formula": args[3] }),
+            )
+        }
+        // sort <文件> <sheet> <range> <by> [desc]：按第 by 列（1 基）排序，desc 传 1/true 为降序
+        "sort" if args.len() >= 5 => {
+            let mut s = open(&args[1]);
+            let by: Value = args[4].parse().unwrap_or(Value::from(1));
+            let desc = args.get(5).map(|d| d == "1" || d.eq_ignore_ascii_case("true")).unwrap_or(false);
+            cmd::execute(
+                &mut s,
+                "range.sort",
+                &json!({ "sheet": args[2], "range": args[3], "by": by, "desc": desc }),
+            )
+        }
+        // filter <文件> <sheet> <range> <col> <criteria>：第 col 列（1 基）按条件筛行
+        "filter" if args.len() >= 6 => {
+            let mut s = open(&args[1]);
+            let col: Value = args[4].parse().unwrap_or(Value::from(1));
+            cmd::execute(
+                &mut s,
+                "range.filter",
+                &json!({ "sheet": args[2], "range": args[3], "col": col, "criteria": args[5] }),
             )
         }
         // flash <例子JSON> <源JSON>：例子 [[源, 填充],...]，源数组 ["...",...]

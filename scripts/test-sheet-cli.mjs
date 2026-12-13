@@ -107,7 +107,8 @@ if (binExists) {
   const cmds = run(['commands'])
   check('commands 子命令退出 0', cmds.status === 0, cmds.stderr?.slice(0, 120))
   const cmdList = JSON.parse(cmds.stdout || '[]')
-  check('commands 含 9 条命令', cmdList.length >= 9)
+  check('commands 含 11 条命令', cmdList.length >= 11)
+  check('commands 含排序/筛选', ['range.sort', 'range.filter'].every((x) => cmdList.some((c) => c.id === x)))
   check('commands 自描述含 id/label', cmdList.every((c) => c.id && c.label))
 
   const fns = run(['functions'])
@@ -167,6 +168,21 @@ if (binExists) {
   check('INDEX 单列省略列号 =20', evalLookup('=INDEX(B1:B3,2)').val === 20)
   check('MATCH 精确 =3', evalLookup('=MATCH("Cherry",A1:A3,0)').val === 3)
   check('MATCH 找不到报 #N/A', evalLookup('=MATCH("Durian",A1:A3,0)').val?.error === '#N/A')
+
+  // --- v0.362 排序与筛选（range.sort / range.filter）---
+  // 夹具 A1:B3 = Apple/10, Banana/20, Cherry/30
+  const sortAsc = JSON.parse(run(['sort', lf, 'Sheet1', 'A1:B3', '2']).stdout || '{}')
+  check('sort 按第2列升序首行 =10', sortAsc.rows?.[0]?.[1] === 10)
+  check('sort 按第2列升序末行 =30', sortAsc.rows?.[2]?.[1] === 30)
+  const sortDesc = JSON.parse(run(['sort', lf, 'Sheet1', 'A1:B3', '2', '1']).stdout || '{}')
+  check('sort 降序首行 =30', sortDesc.rows?.[0]?.[1] === 30)
+  const sortByText = JSON.parse(run(['sort', lf, 'Sheet1', 'A1:B3', '1']).stdout || '{}')
+  check('sort 按文本列首行 =Apple', sortByText.rows?.[0]?.[0] === 'Apple')
+  const filt = JSON.parse(run(['filter', lf, 'Sheet1', 'A1:B3', '2', '>15']).stdout || '{}')
+  check('filter B>15 命中 2 行', filt.count === 2)
+  check('filter 命中首行 =Banana', filt.rows?.[0]?.[0] === 'Banana')
+  const filtEq = JSON.parse(run(['filter', lf, 'Sheet1', 'A1:B3', '1', '=Cherry']).stdout || '{}')
+  check('filter A=Cherry 命中 1 行', filtEq.count === 1)
 
   // --- 快速填充（v0.358）---
   const flashExamples = JSON.stringify([['Doe, John', 'John Doe'], ['Smith, Ann', 'Ann Smith']])
