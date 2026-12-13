@@ -114,9 +114,11 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 31 枚', fnList.length >= 31, `实得 ${fnList.length}`)
+  check('functions 扩到 42 枚', fnList.length >= 42, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
   check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH'].every((x) => fnList.includes(x)))
+  check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
+  check('functions 含多条件聚合 COUNTIFS/SUMIFS/AVERAGEIF', ['COUNTIFS', 'SUMIFS', 'AVERAGEIF'].every((x) => fnList.includes(x)))
 
   const info = run(['info', fixture])
   check('info 退出 0', info.status === 0, info.stderr?.slice(0, 120))
@@ -183,6 +185,22 @@ if (binExists) {
   check('filter 命中首行 =Banana', filt.rows?.[0]?.[0] === 'Banana')
   const filtEq = JSON.parse(run(['filter', lf, 'Sheet1', 'A1:B3', '1', '=Cherry']).stdout || '{}')
   check('filter A=Cherry 命中 1 行', filtEq.count === 1)
+
+  // --- v0.363 统计聚合 + 多条件聚合 ---
+  // lf 夹具 B1:B3 = 10,20,30
+  const evalLf = (f) => JSON.parse(run(['eval', lf, 'Sheet1', f]).stdout || '{}').result
+  check('MEDIAN(10,20,30) =20', evalLf('=MEDIAN(B1:B3)') === 20)
+  check('LARGE(B1:B3,1) =30', evalLf('=LARGE(B1:B3,1)') === 30)
+  check('SMALL(B1:B3,1) =10', evalLf('=SMALL(B1:B3,1)') === 10)
+  check('LARGE 越界 k 报 #NUM!', evalLf('=LARGE(B1:B3,9)')?.error === '#NUM!')
+  // 样本方差：10,20,30 均值 20，Σdev²=200，VAR.S=100
+  check('VAR(B1:B3) =100', Math.abs(evalLf('=VAR(B1:B3)') - 100) < 1e-9)
+  check('STDEV(B1:B3) =10', Math.abs(evalLf('=STDEV(B1:B3)') - 10) < 1e-9)
+  // 多条件聚合：COUNTIFS 条件全满足；AVERAGEIF 按文本条件
+  check('COUNTIFS(B1:B3,">15") 单条件 =2', evalLf('=COUNTIFS(B1:B3,">15")') === 2)
+  check('COUNTIFS(B>15 且 B<25) =1', evalLf('=COUNTIFS(B1:B3,">15",B1:B3,"<25")') === 1)
+  check('AVERAGEIF A=Cherry 取 B 均值 =30', evalLf('=AVERAGEIF(A1:A3,"=Cherry",B1:B3)') === 30)
+  check('SUMIFS 求和区 B、条件 B>15 =50', evalLf('=SUMIFS(B1:B3,B1:B3,">15")') === 50)
 
   // --- 快速填充（v0.358）---
   const flashExamples = JSON.stringify([['Doe, John', 'John Doe'], ['Smith, Ann', 'Ann Smith']])

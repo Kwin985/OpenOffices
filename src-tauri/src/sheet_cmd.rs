@@ -662,6 +662,88 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(if u == "COUNTIF" { count } else { total }))
             }
 
+            // --- v0.363 统计聚合 ---
+            "MEDIAN" => Ok(median(&nums).map(Val::Num).unwrap_or(Val::Num(0.0))),
+            "MODE" => Ok(mode(&nums).map(Val::Num).unwrap_or(Val::Err("#N/A".into()))),
+            "STDEV" | "STDEV.S" => Ok(var_sample(&nums)
+                .map(|v| Val::Num(v.sqrt()))
+                .unwrap_or(Val::Err("#DIV/0!".into()))),
+            "STDEVP" | "STDEV.P" => Ok(var_population(&nums)
+                .map(|v| Val::Num(v.sqrt()))
+                .unwrap_or(Val::Num(0.0))),
+            "VAR" | "VAR.S" => Ok(var_sample(&nums)
+                .map(Val::Num)
+                .unwrap_or(Val::Err("#DIV/0!".into()))),
+            "VARP" | "VAR.P" => Ok(var_population(&nums).map(Val::Num).unwrap_or(Val::Num(0.0))),
+            "LARGE" | "SMALL" => {
+                // LARGE(array, k)：首参是数组（区域或单值），第二参是 k（标量，不能从展平 nums 取）
+                let k = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0).max(0.0) as usize;
+                let arr: Vec<f64> = args
+                    .first()
+                    .map(|a| a.vals().iter().map(|v| v.as_num()).collect())
+                    .unwrap_or_default();
+                let r = if u == "LARGE" { kth_largest(&arr, k) } else { kth_smallest(&arr, k) };
+                Ok(r.map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
+            }
+
+            // --- v0.363 多条件聚合 ---
+            // COUNTIFS(区域1,条件1,区域2,条件2,...)：所有条件同时满足的行/格计数。
+            "COUNTIFS" => {
+                let pairs = args.len() / 2;
+                if pairs == 0 {
+                    return Ok(Val::Num(0.0));
+                }
+                let cols: Vec<Vec<Val>> = (0..pairs).map(|i| args[i * 2].vals()).collect();
+                let crits: Vec<String> = (0..pairs)
+                    .map(|i| scalars.get(i * 2 + 1).map(|v| v.text()).unwrap_or_default())
+                    .collect();
+                let n = cols.iter().map(|c| c.len()).min().unwrap_or(0);
+                let mut count = 0.0;
+                for row in 0..n {
+                    let all = (0..pairs).all(|i| criteria_matches(&cols[i][row], &crits[i]));
+                    if all {
+                        count += 1.0;
+                    }
+                }
+                Ok(Val::Num(count))
+            }
+            // SUMIFS(求和区域, 条件区域1,条件1, 条件区域2,条件2,...)：满足全部条件的求和。
+            "SUMIFS" => {
+                let sum_range = args.first().map(|a| a.vals()).unwrap_or_default();
+                let pairs = (args.len() - 1) / 2;
+                let cols: Vec<Vec<Val>> = (0..pairs).map(|i| args[1 + i * 2].vals()).collect();
+                let crits: Vec<String> = (0..pairs)
+                    .map(|i| scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default())
+                    .collect();
+                let n = cols.iter().map(|c| c.len()).min().unwrap_or(0);
+                let mut total = 0.0;
+                for row in 0..n {
+                    let all = (0..pairs).all(|i| criteria_matches(&cols[i][row], &crits[i]));
+                    if all {
+                        total += sum_range.get(row).map(|x| x.as_num()).unwrap_or(0.0);
+                    }
+                }
+                Ok(Val::Num(total))
+            }
+            // AVERAGEIF(条件区域, 条件, [均值区域])：满足条件的格求均值。
+            "AVERAGEIF" => {
+                let range = args.first().map(|a| a.vals()).unwrap_or_default();
+                let crit = scalars.get(1).map(|v| v.text()).unwrap_or_default();
+                let avg_range: Vec<Val> = args
+                    .get(2)
+                    .map(|a| a.vals())
+                    .unwrap_or_else(|| range.clone());
+                let mut sum = 0.0;
+                let mut count = 0.0;
+                for (i, v) in range.iter().enumerate() {
+                    if criteria_matches(v, &crit) {
+                        sum += avg_range.get(i).map(|x| x.as_num()).unwrap_or(0.0);
+                        count += 1.0;
+                    }
+                }
+                Ok(if count == 0.0 { Val::Err("#DIV/0!".into()) } else { Val::Num(sum / count) })
+            }
+
             // --- v0.361 查找引用 ---
             "VLOOKUP" | "HLOOKUP" => {
                 let table = arg_range(args.get(1).ok_or_else(|| CmdError::Eval(format!("{u} 缺少区域参数")))?, &u)?;
@@ -751,6 +833,94 @@ fn criteria_matches(v: &Val, crit: &str) -> bool {
         }
     }
     v.text() == c
+}
+
+// ---------------------------------------------------------------------------
+// 统计聚合辅助（v0.363，对标 GridCraft 统计类函数族）
+// ---------------------------------------------------------------------------
+
+/// 升序副本；统计函数都不改原序列。
+fn sorted_nums(nums: &[f64]) -> Vec<f64> {
+    let mut v = nums.to_vec();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    v
+}
+
+/// 中位数：偶数个取中间两数平均；空集返回 None。
+fn median(nums: &[f64]) -> Option<f64> {
+    if nums.is_empty() {
+        return None;
+    }
+    let v = sorted_nums(nums);
+    let n = v.len();
+    Some(if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    })
+}
+
+/// 四次方差的期望值基础量：Σ(x-μ)²。
+fn sum_sq_dev(nums: &[f64]) -> Option<f64> {
+    if nums.is_empty() {
+        return None;
+    }
+    let mean = nums.iter().sum::<f64>() / nums.len() as f64;
+    Some(nums.iter().map(|x| (x - mean) * (x - mean)).sum())
+}
+
+/// 样本方差（除以 n-1）；n<2 返回 None（与 Excel 的 #DIV/0! 对应）。
+fn var_sample(nums: &[f64]) -> Option<f64> {
+    if nums.len() < 2 {
+        return None;
+    }
+    sum_sq_dev(nums).map(|s| s / (nums.len() - 1) as f64)
+}
+
+/// 总体方差（除以 n）；空集返回 None。
+fn var_population(nums: &[f64]) -> Option<f64> {
+    sum_sq_dev(nums).map(|s| s / nums.len() as f64)
+}
+
+/// 众数：出现次数最多的值；并列取最先达到最大频次者；全不重复返回 None（对应 Excel #N/A）。
+fn mode(nums: &[f64]) -> Option<f64> {
+    use std::collections::HashMap;
+    let mut freq: HashMap<u64, (f64, usize)> = HashMap::new();
+    for &x in nums {
+        // 用位模式做键，避免浮点不能 Hash；NaN 已由调用侧过滤
+        let key = x.to_bits();
+        let e = freq.entry(key).or_insert((x, 0));
+        e.1 += 1;
+    }
+    let mut best: Option<(f64, usize)> = None;
+    for (_, (val, cnt)) in freq {
+        match best {
+            Some((_, bc)) if cnt <= bc => {}
+            _ => best = Some((val, cnt)),
+        }
+    }
+    match best {
+        Some((_, cnt)) if cnt >= 2 => Some(best.unwrap().0),
+        _ => None,
+    }
+}
+
+/// 第 k 大的值（k 1 基）；k 越界返回 None。降序取第 k-1 位。
+fn kth_largest(nums: &[f64], k: usize) -> Option<f64> {
+    if k == 0 || k > nums.len() {
+        return None;
+    }
+    let mut v = sorted_nums(nums);
+    v.reverse();
+    Some(v[k - 1])
+}
+
+/// 第 k 小的值（k 1 基）；k 越界返回 None。
+fn kth_smallest(nums: &[f64], k: usize) -> Option<f64> {
+    if k == 0 || k > nums.len() {
+        return None;
+    }
+    Some(sorted_nums(nums)[k - 1])
 }
 
 // ---------------------------------------------------------------------------
@@ -1006,7 +1176,9 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "SUM", "AVG", "AVERAGE", "MIN", "MAX", "COUNT", "ABS", "ROUND", "IF", "LEN", "CONCAT",
         "POWER", "SQRT", "MOD", "INT", "UPPER", "LOWER", "TRIM", "LEFT", "RIGHT", "MID",
         "AND", "OR", "NOT", "IFERROR", "SUMIF", "COUNTIF",
-        "VLOOKUP", "HLOOKUP", "INDEX", "MATCH"
+        "VLOOKUP", "HLOOKUP", "INDEX", "MATCH",
+        "MEDIAN", "MODE", "STDEV", "STDEVP", "VAR", "VARP", "LARGE", "SMALL",
+        "COUNTIFS", "SUMIFS", "AVERAGEIF"
     ]))
 }
 
@@ -1452,6 +1624,62 @@ mod tests {
         assert_eq!(r["rows"][0][0], 5.0); // 数值最前
         assert_eq!(r["rows"][1][0], "text");
         assert_eq!(r["rows"][2][0], true);
+    }
+
+    #[test]
+    fn eval_statistical_functions() {
+        // A 列：1,2,3,4,5,5（众数为 5，中位数 3.5）
+        let s = session(vec![
+            (0, 0, json!(1), None),
+            (1, 0, json!(2), None),
+            (2, 0, json!(3), None),
+            (3, 0, json!(4), None),
+            (4, 0, json!(5), None),
+            (5, 0, json!(5), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // 中位数：6 个数取中间两数(3,4)平均 = 3.5
+        assert_eq!(ev("MEDIAN(A1:A6)").as_num(), 3.5);
+        // 众数：5 出现两次
+        assert_eq!(ev("MODE(A1:A6)").as_num(), 5.0);
+        // 第 2 大 = 5，第 2 小 = 2
+        assert_eq!(ev("LARGE(A1:A6,2)").as_num(), 5.0);
+        assert_eq!(ev("SMALL(A1:A6,2)").as_num(), 2.0);
+        // 越界 k → #NUM!
+        assert_eq!(ev("LARGE(A1:A6,9)"), Val::Err("#NUM!".into()));
+        // 样本方差：值 1..5,5 均值 = 20/6 = 3.333…，Σdev² 用同值核对
+        let mean = 20.0 / 6.0;
+        let sq: f64 = [1.0, 2.0, 3.0, 4.0, 5.0, 5.0].iter().map(|x| (x - mean) * (x - mean)).sum();
+        let var_s = sq / 5.0;
+        let var_p = sq / 6.0;
+        assert!((ev("VAR(A1:A6)").as_num() - var_s).abs() < 1e-9);
+        assert!((ev("VARP(A1:A6)").as_num() - var_p).abs() < 1e-9);
+        assert!((ev("STDEV(A1:A6)").as_num() - var_s.sqrt()).abs() < 1e-9);
+        assert!((ev("STDEVP(A1:A6)").as_num() - var_p.sqrt()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn eval_multi_criteria_aggregate() {
+        // A 列类别、B 列数值、C 列标记
+        let s = session(vec![
+            (0, 0, json!("x"), None), (0, 1, json!(10), None), (0, 2, json!("y"), None),
+            (1, 0, json!("x"), None), (1, 1, json!(20), None), (1, 2, json!("n"), None),
+            (2, 0, json!("y"), None), (2, 1, json!(30), None), (2, 2, json!("y"), None),
+            (3, 0, json!("x"), None), (3, 1, json!(40), None), (3, 2, json!("y"), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // COUNTIFS：A=x 且 C=y → 第 0、3 行（10 和 40 那两行里 A=x,C=y）
+        assert_eq!(ev("COUNTIFS(A1:A4,\"x\",C1:C4,\"y\")").as_num(), 2.0);
+        // COUNTIFS 单条件退化
+        assert_eq!(ev("COUNTIFS(A1:A4,\"x\")").as_num(), 3.0);
+        // SUMIFS：求和区 B，条件 A=x 且 C=y → 10+40=50
+        assert_eq!(ev("SUMIFS(B1:B4,A1:A4,\"x\",C1:C4,\"y\")").as_num(), 50.0);
+        // AVERAGEIF：A=x 的 B 均值 → (10+20+40)/3
+        assert_eq!(ev("AVERAGEIF(A1:A4,\"x\",B1:B4)").as_num(), 70.0 / 3.0);
+        // AVERAGEIF 无命中 → #DIV/0!
+        assert_eq!(ev("AVERAGEIF(A1:A4,\"z\",B1:B4)"), Val::Err("#DIV/0!".into()));
     }
 
     #[test]
