@@ -1313,3 +1313,23 @@ DATEDIF 只支持 Y/M/D，不做 MD/YM 复合单位。动态数组/LAMBDA、透�
 全量 `cargo test --lib` 199 passed + 13 ignored（上轮 198→199）；`test-sheet-cli.mjs` 95/95
 （新增 11 条日期 CLI 断言、函数计数 59）；`check-all --skip-slow` 13/13、五本账 md5 未动。
 版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 三十七、对标 GridCraft 方向 10：财务函数族（v0.366）
+
+GridCraft 财务类有 55 个函数，本项目此前**一枚都没有**——是零覆盖的整类缺口。财务函数
+是纯浮点数学、可测、零架构风险，这一轮补 7 枚，函数 59 → 66。
+
+**落地**：`sheet_cmd.rs` 新增 `FV`/`PV`/`PMT`/`NPER`/`RATE`/`NPV`/`IRR`，遵循 Excel 符号
+约定（现金流出为负、流入为正；type=0 期末、type=1 期初）。统一用 `annuity_factor`（年金
+系数 `((1+r)^n-1)/r`，r=0 退化为 n）处理年金。`RATE`/`IRR` 用 Newton 迭代（数值导数）+
+二分兜底求根，收敛 1e-10，不收敛返回 `#NUM!` 不猜近似值；`NPER` 零利率走闭式。
+
+**诚实边界**：没做 `IPMT/PPMT`（本息拆分）、`XNPV/XIRR`（不规则日期现金流，需日期序列号
+耦合）、`DB/DDB/SLN` 折旧族——要么依赖日期模型、要么是 55 个里的长尾，留作后续。跨表引用
+`Sheet2!A1`、动态数组/LAMBDA、透视表仍顺延。
+
+**守卫**：Rust 单测新增 `eval_financial_functions`（FV 手算核对、PV 年金现值、PMT 负号、
+PV(PMT) 回本金交叉校验、NPER 零利率、RATE 反解 5%、NPV 零利率与单期折现、IRR=23.375%），
+全量 `cargo test --lib` 200 passed + 13 ignored（上轮 199→200）；`test-sheet-cli.mjs` 103/103
+（新增 8 条财务 CLI 断言、函数计数 66）；`check-all --skip-slow` 13/13、五本账 md5 未动。
+版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。

@@ -10870,6 +10870,17 @@ GridCraft 日期时间类有 25 个函数，本项目此前一枚都没有。日
 - **守卫**：Rust 单测新增 `eval_date_functions`（DATE/YEAR/MONTH/DAY、1900 虚构闰日三点锚、月份越界滚动、非法日滚动、WEEKDAY 两口径、DAYS、DATEDIF、EDATE 夹取、EOMONTH），全量 `cargo test --lib` 199 passed + 13 ignored、0 failed（上轮 198→199）；`test-sheet-cli.mjs` 95/95（新增 11 条日期 CLI 断言、函数计数 59、日期族八函数名校验）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
 - **已补函数全景**（59 枚）：聚合 SUM/AVG/AVERAGE/MIN/MAX/COUNT；数学 ABS/ROUND/POWER/SQRT/MOD/INT；文本 LEN/CONCAT/UPPER/LOWER/TRIM/LEFT/RIGHT/MID/FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T；逻辑 IF/AND/OR/NOT/IFERROR；条件 SUMIF/COUNTIF/SUMIFS/COUNTIFS/AVERAGEIF；统计 MEDIAN/MODE/STDEV/STDEVP/VAR/VARP/LARGE/SMALL；查找 VLOOKUP/HLOOKUP/INDEX/MATCH；日期 DATE/YEAR/MONTH/DAY/WEEKDAY/DAYS/DATEDIF/EDATE/EOMONTH。
 
+## 发行说明：v0.366 —— 对标 GridCraft 方向 10：财务函数族（本轮不占版本号）
+
+GridCraft 财务类有 55 个函数，本项目此前**一枚都没有**——是零覆盖的整类缺口。财务函数是纯浮点数学、可测、零架构风险（不像跨表引用要改求值器持有整本 workbook），这一轮补 FV/PV/PMT/NPER/RATE/NPV/IRR 七枚，函数 59 → 66。
+
+- **符号约定**：遵循 Excel——现金流出为负、流入为正；`type=0` 期末（默认）、`type=1` 期初。`annuity_factor` 统一处理年金系数 `((1+r)^n-1)/r`，r=0 时退化为 n。
+- **七枚函数**：`FV`（到期终值）、`PV`（现值）、`PMT`（每期付款额）、`NPER`（期数）、`RATE`（每期利率）、`NPV`（净现值，现金流按期贴现）、`IRR`（内部收益率，含第 0 期现金流）。FV/PV/PMT 互为逆运算，单测用「PV(PMT) 回不到本金」这类交叉校验。
+- **求根**：`RATE`/`IRR` 用 Newton 迭代（数值导数）+ 二分兜底，收敛到 1e-10；不收敛如实返回 `#NUM!`，**不猜一个近似值**。`NPER` 零利率走闭式 `-(pv+fv)/pmt`。
+- **诚实边界**：没做 `IPMT/PPMT`（本息拆分）、`XNPV/XIRR`（不规则日期现金流，需日期序列号耦合）、`DB/DDB/SLN` 折旧族——这些要么依赖日期模型、要么是 55 个里的长尾，留作后续。跨表引用 `Sheet2!A1`、动态数组/LAMBDA、透视表仍顺延。
+- **为什么是这一轮**：财务是记账/预算/贷款类表格的刚需，且纯数学可完全离线验算；补齐后「聚合/数学/文本/逻辑/条件/统计/查找/日期/财务」九类里财务从 0 到 1。
+- **守卫**：Rust 单测新增 `eval_financial_functions`（FV 手算核对、PV 年金现值、PMT 负号、PV(PMT) 回本金、NPER 零利率、RATE 反解 5%、NPV 零利率与单期折现、IRR=23.375%），全量 `cargo test --lib` 200 passed + 13 ignored、0 failed（上轮 199→200）；`test-sheet-cli.mjs` 103/103（新增 8 条财务 CLI 断言、函数计数 66、财务族七函数名校验）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
+
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。
