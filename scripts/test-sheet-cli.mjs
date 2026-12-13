@@ -131,7 +131,7 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 66 枚', fnList.length >= 66, `实得 ${fnList.length}`)
+  check('functions 扩到 81 枚', fnList.length >= 81, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
   check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH'].every((x) => fnList.includes(x)))
   check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
@@ -139,6 +139,7 @@ if (binExists) {
   check('functions 含文本族 FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T', ['FIND', 'SEARCH', 'SUBSTITUTE', 'REPLACE', 'REPT', 'EXACT', 'TEXTJOIN', 'T'].every((x) => fnList.includes(x)))
   check('functions 含日期族 DATE/YEAR/MONTH/DAY/WEEKDAY/DATEDIF/EDATE/EOMONTH', ['DATE', 'YEAR', 'MONTH', 'DAY', 'WEEKDAY', 'DATEDIF', 'EDATE', 'EOMONTH'].every((x) => fnList.includes(x)))
   check('functions 含财务族 FV/PV/PMT/NPER/RATE/NPV/IRR', ['FV', 'PV', 'PMT', 'NPER', 'RATE', 'NPV', 'IRR'].every((x) => fnList.includes(x)))
+  check('functions 含数学扩展 PI/EXP/LN/LOG/CEILING/FLOOR/TRUNC/SIGN/PRODUCT/GCD/LCM', ['PI', 'EXP', 'LN', 'LOG', 'CEILING', 'FLOOR', 'TRUNC', 'SIGN', 'PRODUCT', 'GCD', 'LCM'].every((x) => fnList.includes(x)))
 
   const info = run(['info', fixture])
   check('info 退出 0', info.status === 0, info.stderr?.slice(0, 120))
@@ -263,6 +264,25 @@ if (binExists) {
   // 这里用 RATE 反解：PMT 已知时 RATE 应约 5%
   const pmtFin = evalLf('=PMT(0.05,10,10000)')
   check('RATE 反解 ≈5%', closeFin(evalLf(`=RATE(10,${pmtFin},10000)`), 0.05))
+
+  // --- v0.369 数学函数族扩展（lf 夹具 B1:B3 = 10,20,30）---
+  const closeM = (a, b) => typeof a === 'number' && Math.abs(a - b) < 1e-6
+  check('PI() ≈3.14159', Math.abs(evalLf('=PI()') - Math.PI) < 1e-9)
+  check('EXP(0) =1', closeM(evalLf('=EXP(0)'), 1))
+  check('LN(1) =0', closeM(evalLf('=LN(1)'), 0))
+  check('LOG(100) =2', closeM(evalLf('=LOG(100)'), 2))
+  check('LN(-1) 报 #NUM!', evalLf('=LN(-1)')?.error === '#NUM!')
+  check('CEILING(7,5) =10', closeM(evalLf('=CEILING(7,5)'), 10))
+  check('FLOOR(7,5) =5', closeM(evalLf('=FLOOR(7,5)'), 5))
+  check('TRUNC(-2.7) =-2', closeM(evalLf('=TRUNC(-2.7)'), -2))
+  check('SIGN(0) =0', closeM(evalLf('=SIGN(0)'), 0))
+  check('PRODUCT(B1:B3) =6000', closeM(evalLf('=PRODUCT(B1:B3)'), 6000))
+  check('SUMSQ(B1:B3) =1400', closeM(evalLf('=SUMSQ(B1:B3)'), 1400))
+  check('QUOTIENT(12,5) =2', closeM(evalLf('=QUOTIENT(12,5)'), 2))
+  check('GCD(12,18) =6', closeM(evalLf('=GCD(12,18)'), 6))
+  check('LCM(12,18) =36', closeM(evalLf('=LCM(12,18)'), 36))
+  check('ROUNDUP(2.1) =3', closeM(evalLf('=ROUNDUP(2.1)'), 3))
+  check('ROUNDDOWN(2.9) =2', closeM(evalLf('=ROUNDDOWN(2.9)'), 2))
 
   // --- v0.367 跨表引用 ---
   const xbook = await makeCrossSheetXlsx()

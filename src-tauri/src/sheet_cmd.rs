@@ -721,6 +721,112 @@ impl<'a> Parser<'a> {
             }
             "INT" => Ok(Val::Num(n0().floor())),
 
+            // --- v0.369 数学（标量 + 区域） ---
+            // PI()：圆周率（零参函数）
+            "PI" => Ok(Val::Num(std::f64::consts::PI)),
+            "EXP" => Ok(Val::Num(n0().exp())),
+            // LN 自然对数；非正数报 #NUM!
+            "LN" => {
+                let x = n0();
+                Ok(if x <= 0.0 { Val::Err("#NUM!".into()) } else { Val::Num(x.ln()) })
+            }
+            // LOG(x, [base])：缺省底 10（Excel 的 LOG10 在此用双参形式覆盖，避开 tokenizer 把 LOG10 误判成 A1 引用）
+            "LOG" => {
+                let x = n0();
+                let base = nums.get(1).copied().unwrap_or(10.0);
+                Ok(if x <= 0.0 || base <= 0.0 || base == 1.0 {
+                    Val::Err("#NUM!".into())
+                } else {
+                    Val::Num(x.log(base))
+                })
+            }
+            // CEILING/FLOOR(x, [significance])：向上/向下取到 significance 的倍数，缺省 1
+            "CEILING" | "FLOOR" => {
+                let x = n0();
+                let sig = nums.get(1).copied().unwrap_or(1.0);
+                Ok(if sig == 0.0 {
+                    Val::Err("#DIV/0!".into())
+                } else {
+                    let q = x / sig;
+                    let r = if u == "CEILING" { q.ceil() } else { q.floor() };
+                    Val::Num(r * sig)
+                })
+            }
+            // TRUNC(x, [digits])：向零截断到指定小数位
+            "TRUNC" => {
+                let x = n0();
+                let digits = nums.get(1).copied().unwrap_or(0.0) as i32;
+                let f = 10f64.powi(digits);
+                Ok(Val::Num((x * f).trunc() / f))
+            }
+            // ROUNDUP/ROUNDDOWN(x, [digits])：远离零/向零舍入到指定小数位
+            "ROUNDUP" | "ROUNDDOWN" => {
+                let x = n0();
+                let digits = nums.get(1).copied().unwrap_or(0.0) as i32;
+                let f = 10f64.powi(digits);
+                let scaled = x * f;
+                let r = if u == "ROUNDUP" {
+                    // 远离零：正数 ceil、负数 floor
+                    if scaled >= 0.0 { scaled.ceil() } else { scaled.floor() }
+                } else {
+                    // 向零：正数 floor、负数 ceil
+                    if scaled >= 0.0 { scaled.floor() } else { scaled.ceil() }
+                };
+                Ok(Val::Num(r / f))
+            }
+            // SIGN(x)：符号（-1/0/1）。注意 Rust 的 signum 把 +0.0 当正数返回 1.0，
+            // 与 Excel SIGN(0)=0 不符，故显式判零。
+            "SIGN" => {
+                let x = n0();
+                Ok(Val::Num(if x == 0.0 {
+                    0.0
+                } else if x > 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                }))
+            }
+            // PRODUCT(...)：连乘；空集返回 0
+            "PRODUCT" => Ok(Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().product() })),
+            // SUMSQ(...)：平方和
+            "SUMSQ" => Ok(Val::Num(nums.iter().map(|x| x * x).sum())),
+            // QUOTIENT(num, den)：整数商（向零取整）；den=0 报 #DIV/0!
+            "QUOTIENT" => {
+                let den = nums.get(1).copied().unwrap_or(0.0);
+                Ok(if den == 0.0 {
+                    Val::Err("#DIV/0!".into())
+                } else {
+                    Val::Num((n0() / den).trunc())
+                })
+            }
+            // GCD/LCM(a, b, ...)：非负整数；负数报 #NUM!，空集返回 0
+            "GCD" | "LCM" => {
+                if nums.iter().any(|x| *x < 0.0) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let ints: Vec<u64> = nums.iter().map(|x| x.floor() as u64).collect();
+                if ints.is_empty() {
+                    return Ok(Val::Num(0.0));
+                }
+                let gcd2 = |a: u64, b: u64| {
+                    let (mut a, mut b) = (a, b);
+                    while b != 0 {
+                        let t = b;
+                        b = a % b;
+                        a = t;
+                    }
+                    a
+                };
+                let acc = if u == "GCD" {
+                    ints.iter().copied().fold(0, gcd2)
+                } else {
+                    ints.iter()
+                        .copied()
+                        .fold(1, |acc, x| if acc == 0 || x == 0 { 0 } else { acc / gcd2(acc, x) * x })
+                };
+                Ok(Val::Num(acc as f64))
+            }
+
             // --- v0.358 文本（标量）---
             "UPPER" => Ok(Val::Str(s0().to_uppercase())),
             "LOWER" => Ok(Val::Str(s0().to_lowercase())),
@@ -1841,7 +1947,9 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "COUNTIFS", "SUMIFS", "AVERAGEIF",
         "FIND", "SEARCH", "SUBSTITUTE", "REPLACE", "REPT", "EXACT", "TEXTJOIN", "T",
         "DATE", "YEAR", "MONTH", "DAY", "WEEKDAY", "DAYS", "DATEDIF", "EDATE", "EOMONTH",
-        "FV", "PV", "PMT", "NPER", "RATE", "NPV", "IRR"
+        "FV", "PV", "PMT", "NPER", "RATE", "NPV", "IRR",
+        "PI", "EXP", "LN", "LOG", "CEILING", "FLOOR", "TRUNC", "ROUNDUP", "ROUNDDOWN",
+        "SIGN", "PRODUCT", "SUMSQ", "QUOTIENT", "GCD", "LCM"
     ]))
 }
 
@@ -2334,6 +2442,51 @@ mod tests {
         // 无工作簿上下文的单表 eval 遇跨表引用 → 如实报错
         let sh1 = &book.sheets[0];
         assert!(eval_with("Sheet2!A1", sh1, &mut HashSet::new()).is_err());
+    }
+
+    #[test]
+    fn eval_math_functions_ext() {
+        let s = session(vec![
+            (0, 0, json!(2.5), None),
+            (1, 0, json!(-2.5), None),
+            (2, 0, json!(12), None),
+            (3, 0, json!(18), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // PI / EXP / LN / LOG
+        assert!(close(ev("PI()").as_num(), std::f64::consts::PI));
+        assert!(close(ev("EXP(0)").as_num(), 1.0));
+        assert!(close(ev("LN(1)").as_num(), 0.0));
+        assert!(close(ev("LOG(100)").as_num(), 2.0)); // 缺省底 10
+        assert!(close(ev("LOG(8,2)").as_num(), 3.0));
+        assert_eq!(ev("LN(-1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("LN(0)"), Val::Err("#NUM!".into()));
+        // CEILING / FLOOR
+        assert!(close(ev("CEILING(2.1)").as_num(), 3.0));
+        assert!(close(ev("FLOOR(2.9)").as_num(), 2.0));
+        assert!(close(ev("CEILING(7,5)").as_num(), 10.0));
+        assert!(close(ev("FLOOR(7,5)").as_num(), 5.0));
+        assert_eq!(ev("CEILING(1,0)"), Val::Err("#DIV/0!".into()));
+        // TRUNC / ROUNDUP / ROUNDDOWN
+        assert!(close(ev("TRUNC(-2.7)").as_num(), -2.0)); // 向零
+        assert!(close(ev("ROUNDUP(2.1)").as_num(), 3.0));
+        assert!(close(ev("ROUNDDOWN(2.9)").as_num(), 2.0));
+        assert!(close(ev("ROUNDUP(-2.1)").as_num(), -3.0)); // 远离零
+        assert!(close(ev("ROUNDDOWN(2.345,2)").as_num(), 2.34));
+        // SIGN
+        assert!(close(ev("SIGN(-5)").as_num(), -1.0));
+        assert!(close(ev("SIGN(0)").as_num(), 0.0));
+        // PRODUCT / SUMSQ
+        assert!(close(ev("PRODUCT(A1:A4)").as_num(), 2.5 * -2.5 * 12.0 * 18.0));
+        assert!(close(ev("SUMSQ(A3,A4)").as_num(), 144.0 + 324.0));
+        // QUOTIENT / GCD / LCM
+        assert!(close(ev("QUOTIENT(12,5)").as_num(), 2.0));
+        assert_eq!(ev("QUOTIENT(1,0)"), Val::Err("#DIV/0!".into()));
+        assert!(close(ev("GCD(A3,A4)").as_num(), 6.0)); // gcd(12,18)=6
+        assert!(close(ev("LCM(A3,A4)").as_num(), 36.0)); // lcm(12,18)=36
+        assert_eq!(ev("GCD(-1,2)"), Val::Err("#NUM!".into()));
     }
 
     #[test]
