@@ -1174,6 +1174,81 @@ impl<'a> Parser<'a> {
                     v
                 })
             }
+            // IFNA：只接 #N/A，其余错误原样透传
+            "IFNA" => {
+                let v = scalars.first().cloned().unwrap_or(Val::Num(0.0));
+                Ok(match &v {
+                    Val::Err(e) if e == "#N/A" => {
+                        scalars.get(1).cloned().unwrap_or(Val::Num(0.0))
+                    }
+                    _ => v,
+                })
+            }
+            // IFS(cond1, val1, cond2, val2, ...)：返回第一个为真的条件对应的值
+            "IFS" => {
+                let mut i = 0;
+                while i + 1 < scalars.len() {
+                    if scalars[i].truthy() {
+                        return Ok(scalars[i + 1].clone());
+                    }
+                    i += 2;
+                }
+                Ok(Val::Err("#N/A".into()))
+            }
+            // SWITCH(expr, val1, res1, val2, res2, ..., [default])
+            "SWITCH" => {
+                let subject = scalars.first().cloned().unwrap_or(Val::Num(0.0));
+                let mut i = 1;
+                while i + 1 < scalars.len() {
+                    if lookup_eq(&scalars[i], &subject) {
+                        return Ok(scalars[i + 1].clone());
+                    }
+                    i += 2;
+                }
+                // 落单的最后一个参数当 default（参数个数为偶数时）
+                if !scalars.is_empty() && (scalars.len() - 1) % 2 == 1 {
+                    Ok(scalars[scalars.len() - 1].clone())
+                } else {
+                    Ok(Val::Err("#N/A".into()))
+                }
+            }
+            // CHOOSE(index, v1, v2, ...)：1 基索引取值
+            "CHOOSE" => {
+                let idx = scalars.first().map(|v| v.as_num()).unwrap_or(0.0) as i64;
+                if idx < 1 || (idx as usize) >= scalars.len() {
+                    Ok(Val::Err("#VALUE!".into()))
+                } else {
+                    Ok(scalars[idx as usize].clone())
+                }
+            }
+            // XOR(...)：真值个数为奇数则为真
+            "XOR" => {
+                let t = scalars.iter().filter(|v| v.truthy()).count();
+                Ok(Val::Bool(t % 2 == 1))
+            }
+
+            // --- v0.371 信息 ---
+            "ISBLANK" => Ok(Val::Bool(match scalars.first() {
+                None => true,
+                Some(Val::Str(s)) => s.is_empty(),
+                _ => false,
+            })),
+            "ISNUMBER" => Ok(Val::Bool(matches!(scalars.first(), Some(Val::Num(_))))),
+            "ISTEXT" => Ok(Val::Bool(matches!(scalars.first(), Some(Val::Str(_))))),
+            "ISLOGICAL" => Ok(Val::Bool(matches!(scalars.first(), Some(Val::Bool(_))))),
+            "ISERROR" => Ok(Val::Bool(matches!(scalars.first(), Some(Val::Err(_))))),
+            "ISEVEN" => {
+                let n = n0();
+                Ok(Val::Bool((n as i64) % 2 == 0))
+            }
+            "ISODD" => {
+                let n = n0();
+                Ok(Val::Bool((n as i64) % 2 != 0))
+            }
+            // N(value)：数值原样、日期序列号原样（这里无日期类型）、文本转 0、布尔转 1/0
+            "N" => Ok(Val::Num(n0())),
+            // NA()：返回 #N/A（供 IFNA 等配合使用）
+            "NA" => Ok(Val::Err("#N/A".into())),
 
             // --- v0.358 条件统计（区域 + 条件）---
             "SUMIF" | "COUNTIF" => {
@@ -1986,7 +2061,9 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "DATE", "YEAR", "MONTH", "DAY", "WEEKDAY", "DAYS", "DATEDIF", "EDATE", "EOMONTH",
         "FV", "PV", "PMT", "NPER", "RATE", "NPV", "IRR",
         "PI", "EXP", "LN", "LOG", "CEILING", "FLOOR", "TRUNC", "ROUNDUP", "ROUNDDOWN",
-        "SIGN", "PRODUCT", "SUMSQ", "QUOTIENT", "GCD", "LCM"
+        "SIGN", "PRODUCT", "SUMSQ", "QUOTIENT", "GCD", "LCM",
+        "IFS", "IFNA", "SWITCH", "CHOOSE", "XOR",
+        "ISBLANK", "ISNUMBER", "ISTEXT", "ISLOGICAL", "ISERROR", "ISEVEN", "ISODD", "N", "NA"
     ]))
 }
 
@@ -2710,6 +2787,42 @@ mod tests {
         assert_eq!(ev("AVERAGEIF(A1:A4,\"x\",B1:B4)").as_num(), 70.0 / 3.0);
         // AVERAGEIF 无命中 → #DIV/0!
         assert_eq!(ev("AVERAGEIF(A1:A4,\"z\",B1:B4)"), Val::Err("#DIV/0!".into()));
+    }
+
+    #[test]
+    fn eval_logic_info_functions() {
+        let s = session(vec![
+            (0, 0, json!(5), None),
+            (1, 0, json!("text"), None),
+            (2, 0, json!(true), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // IFS：第一个为真的条件取值
+        assert_eq!(ev("IFS(A1>10,\"big\",A1>3,\"mid\",TRUE,\"small\")"), Val::Str("mid".into()));
+        assert_eq!(ev("IFS(A1>10,\"big\")"), Val::Err("#N/A".into()));
+        // SWITCH：匹配分支；无匹配取 default
+        assert_eq!(ev("SWITCH(A1,1,\"one\",5,\"five\",\"other\")"), Val::Str("five".into()));
+        assert_eq!(ev("SWITCH(A1,1,\"one\",2,\"two\",\"other\")"), Val::Str("other".into()));
+        // CHOOSE：1 基
+        assert_eq!(ev("CHOOSE(2,\"a\",\"b\",\"c\")"), Val::Str("b".into()));
+        assert_eq!(ev("CHOOSE(9,\"a\",\"b\")"), Val::Err("#VALUE!".into()));
+        // XOR：真值个数为奇数则为真
+        assert_eq!(ev("XOR(TRUE,TRUE,FALSE)"), Val::Bool(false)); // 2 真=偶
+        assert_eq!(ev("XOR(TRUE,FALSE,FALSE)"), Val::Bool(true)); // 1 真=奇
+        // IFNA：只接 #N/A
+        assert_eq!(ev("IFNA(NA(),99)"), Val::Num(99.0));
+        assert_eq!(ev("IFNA(1/0,99)"), Val::Err("#DIV/0!".into()));
+        // 信息函数
+        assert_eq!(ev("ISNUMBER(A1)"), Val::Bool(true));
+        assert_eq!(ev("ISTEXT(A2)"), Val::Bool(true));
+        assert_eq!(ev("ISLOGICAL(A3)"), Val::Bool(true));
+        assert_eq!(ev("ISBLANK(\"\")"), Val::Bool(true));
+        assert_eq!(ev("ISERROR(1/0)"), Val::Bool(true));
+        assert_eq!(ev("ISEVEN(A1)"), Val::Bool(false)); // 5 是奇数
+        assert_eq!(ev("ISODD(A1)"), Val::Bool(true));
+        assert_eq!(ev("N(TRUE)").as_num(), 1.0);
+        assert_eq!(ev("N(A2)").as_num(), 0.0); // 文本转 0
     }
 
     #[test]

@@ -132,7 +132,7 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 81 枚', fnList.length >= 81, `实得 ${fnList.length}`)
+  check('functions 扩到 95 枚', fnList.length >= 95, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
   check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH'].every((x) => fnList.includes(x)))
   check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
@@ -141,6 +141,7 @@ if (binExists) {
   check('functions 含日期族 DATE/YEAR/MONTH/DAY/WEEKDAY/DATEDIF/EDATE/EOMONTH', ['DATE', 'YEAR', 'MONTH', 'DAY', 'WEEKDAY', 'DATEDIF', 'EDATE', 'EOMONTH'].every((x) => fnList.includes(x)))
   check('functions 含财务族 FV/PV/PMT/NPER/RATE/NPV/IRR', ['FV', 'PV', 'PMT', 'NPER', 'RATE', 'NPV', 'IRR'].every((x) => fnList.includes(x)))
   check('functions 含数学扩展 PI/EXP/LN/LOG/CEILING/FLOOR/TRUNC/SIGN/PRODUCT/GCD/LCM', ['PI', 'EXP', 'LN', 'LOG', 'CEILING', 'FLOOR', 'TRUNC', 'SIGN', 'PRODUCT', 'GCD', 'LCM'].every((x) => fnList.includes(x)))
+  check('functions 含逻辑/信息族 IFS/SWITCH/CHOOSE/XOR/ISNUMBER/ISTEXT/ISERROR/ISEVEN/ISODD/N/NA', ['IFS', 'SWITCH', 'CHOOSE', 'XOR', 'ISNUMBER', 'ISTEXT', 'ISERROR', 'ISEVEN', 'ISODD', 'N', 'NA'].every((x) => fnList.includes(x)))
 
   const info = run(['info', fixture])
   check('info 退出 0', info.status === 0, info.stderr?.slice(0, 120))
@@ -284,6 +285,23 @@ if (binExists) {
   check('LCM(12,18) =36', closeM(evalLf('=LCM(12,18)'), 36))
   check('ROUNDUP(2.1) =3', closeM(evalLf('=ROUNDUP(2.1)'), 3))
   check('ROUNDDOWN(2.9) =2', closeM(evalLf('=ROUNDDOWN(2.9)'), 2))
+
+  // --- v0.371 逻辑/信息函数族 ---
+  check('IFS 命中第2条件 =mid', evalLf('=IFS(1>10,"big",1>0,"mid")') === 'mid')
+  check('IFS 全不中报 #N/A', evalLf('=IFS(1>10,"big")')?.error === '#N/A')
+  check('SWITCH 匹配 =five', evalLf('=SWITCH(5,1,"one",5,"five","other")') === 'five')
+  check('SWITCH 默认 =other', evalLf('=SWITCH(9,1,"one",2,"two","other")') === 'other')
+  check('CHOOSE(2,,) =b', evalLf('=CHOOSE(2,"a","b","c")') === 'b')
+  check('XOR 奇数真 =true', evalLf('=XOR(TRUE,FALSE,FALSE)') === true)
+  check('XOR 偶数真 =false', evalLf('=XOR(TRUE,TRUE)') === false)
+  check('IFNA 接 #N/A =99', closeM(evalLf('=IFNA(NA(),99)'), 99))
+  check('IFNA 不接 #DIV/0!', evalLf('=IFNA(1/0,99)')?.error === '#DIV/0!')
+  check('ISNUMBER(10) =true', evalLf('=ISNUMBER(10)') === true)
+  check('ISTEXT("x") =true', evalLf('=ISTEXT("x")') === true)
+  check('ISERROR(1/0) =true', evalLf('=ISERROR(1/0)') === true)
+  check('ISEVEN(4) =true', evalLf('=ISEVEN(4)') === true)
+  check('ISODD(3) =true', evalLf('=ISODD(3)') === true)
+  check('N(TRUE) =1', closeM(evalLf('=N(TRUE)'), 1))
 
   // --- v0.367 跨表引用 ---
   const xbook = await makeCrossSheetXlsx()
