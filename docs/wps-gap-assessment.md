@@ -1242,3 +1242,28 @@ workbook.info/sheet.list/range.read/cell.set/formula.eval/flash.fill/workbook.sa
 `cargo test --lib` 194 passed + 13 ignored（上轮 192→194）；`test-sheet-cli.mjs` 61/61
 （新增 8 条排序/筛选 CLI 断言、命令计数 11）；`check-all --skip-slow` 13/13、五本账 md5 未动。
 版本四枚仍 0.356.0（房规：新增能力轮不占版本号），不碰属性级读写链。
+
+## 三十四、对标 GridCraft 方向 7：统计聚合族 + 多条件聚合（v0.363）
+
+GridCraft 统计类有 110 个函数；本项目 31 枚里统计聚合只有 SUM/AVG/MIN/MAX/COUNT +
+SUMIF/COUNTIF，是函数库最大的一类缺口。这一轮补统计聚合与多条件聚合共 11 枚，函数
+31 → 42，且全部纯标量/区域计算、不动 parser 主干与依赖图、不碰文件读写链。
+
+**落地**：`sheet_cmd.rs` 新增统计聚合 8 枚（`MEDIAN` 中位数偶数取中间两数平均、`MODE`
+众数并列取先达最大频次者全不重复报 #N/A、`STDEV`/`STDEVP` 样本 n-1 / 总体 n 标准差、
+`VAR`/`VARP` 两种方差、`LARGE`/`SMALL` 第 k 大/小 k 越界报 #NUM!）；多条件聚合 3 枚
+（`COUNTIFS` 多组区域/条件成对全满足才计数、`SUMIFS` 求和区+多组条件全满足求和、
+`AVERAGEIF` 条件区+条件+[均值区] 无命中报 #DIV/0!）。条件语义复用既有 `criteria_matches`
+（`> >= < <= <> =` 与裸值相等），与 SUMIF/COUNTIF 同口径。样本方差 n<2 报 #DIV/0!，
+与 Excel 一致。
+
+**诚实边界**：统计函数把实参展平为数值序列（文本格按 0 计，与既有 SUM/AVG 同口径，
+非严格「只统计数字」）；没做 PERCENTILE/QUARTILE/回归/分布函数（110 个统计函数的长尾），
+也不做条件里的通配符与正则——要么需排序分位算法、要么超出轻量求值器定位，留作后续。
+动态数组/LAMBDA、透视表、跨表引用仍顺延。
+
+**守卫**：Rust 单测新增 `eval_statistical_functions`（中位数/众数/方差/标准差/第k值/越界）
+与 `eval_multi_criteria_aggregate`（COUNTIFS 单/多条件、SUMIFS、AVERAGEIF、无命中 #DIV/0!），
+全量 `cargo test --lib` 196 passed + 13 ignored（上轮 194→196）；`test-sheet-cli.mjs` 73/73
+（新增 12 条统计/多条件 CLI 断言、函数计数 42）；`check-all --skip-slow` 13/13、五本账 md5
+未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。

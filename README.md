@@ -10835,6 +10835,17 @@ GridCraft 的 MCP 工具面明确列出 `sort_range` 与 `filter` 两枚命令�
 - **为什么是这一轮**：GridCraft 的差异能力里，「排序/筛选」是数据分析最常用的两枚、又恰好能在纯 Rust 命令层落地、不动编辑引擎与文件读写链；动态数组/LAMBDA/透视表仍顺延（需改 AST 与依赖图，风险最高）。
 - **守卫**：Rust 单测新增 `sort_and_filter_via_execute`（升/降序、按文本/数字列、筛选条件与计数、越界报错）与 `sort_is_stable_and_orders_mixed_types`（稳定排序、混排类型定序），全量 `cargo test --lib` 194 passed + 13 ignored、0 failed（上轮 192→194）；`test-sheet-cli.mjs` 61/61（新增 8 条排序/筛选 CLI 断言、命令计数 11、命令名含 range.sort/range.filter）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
 
+## 发行说明：v0.363 —— 对标 GridCraft 方向 7：统计聚合族 + 多条件聚合（本轮不占版本号）
+
+回看函数分布：GridCraft 统计类有 110 个函数，本项目 31 枚里统计聚合只有 SUM/AVG/MIN/MAX/COUNT + SUMIF/COUNTIF。这是函数库最大的一类缺口，也恰好能纯 Rust 落地、可测、不碰五本账。这一轮补统计聚合与多条件聚合共 11 枚，函数 31 → 42。
+
+- **统计聚合 8 枚**：`MEDIAN`（中位数，偶数取中间两数平均）、`MODE`（众数，并列取先达最大频次者，全不重复报 `#N/A`）、`STDEV`/`STDEVP`（样本 n-1 / 总体 n 标准差）、`VAR`/`VARP`（两种方差）、`LARGE`/`SMALL`（第 k 大/小，k 越界报 `#NUM!`）。样本方差 n<2 报 `#DIV/0!`，与 Excel 一致。
+- **多条件聚合 3 枚**：`COUNTIFS`（多组 区域,条件 成对，全部满足才计数）、`SUMIFS`（求和区 + 多组条件，全满足求和）、`AVERAGEIF`（条件区 + 条件 + [均值区]，无命中报 `#DIV/0!`）。条件语义复用既有 `criteria_matches`（`> >= < <= <> =` 与裸值相等），与 SUMIF/COUNTIF 同口径。
+- **诚实边界**：统计函数把实参展平为数值序列（文本格按 0 计，与既有 SUM/AVG 同口径，非严格「只统计数字」）；没做 PERCENTILE/QUARTILE/回归/分布函数（GridCraft 统计类 110 个里的长尾），也不做条件里的通配符与正则——这些要么需排序分位算法、要么超出当前轻量求值器的定位，留作后续。
+- **为什么是这一轮**：统计是表格数据分析最常用的一类，`COUNTIFS/SUMIFS` 更是 SUMIF/COUNTIF 的直接升级；全部纯标量/区域计算，不动 parser 主干、不动依赖图、不碰文件读写链。动态数组/LAMBDA、透视表、跨表引用仍顺延。
+- **守卫**：Rust 单测新增 `eval_statistical_functions`（中位数/众数/方差/标准差/第k值/越界）与 `eval_multi_criteria_aggregate`（COUNTIFS 单/多条件、SUMIFS、AVERAGEIF、无命中 #DIV/0!），全量 `cargo test --lib` 196 passed + 13 ignored、0 failed（上轮 194→196）；`test-sheet-cli.mjs` 73/73（新增 12 条统计/多条件 CLI 断言、函数计数 42、统计族与多条件函数名校验）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
+- **已补函数全景**（42 枚）：聚合 SUM/AVG/AVERAGE/MIN/MAX/COUNT；数学 ABS/ROUND/POWER/SQRT/MOD/INT；文本 LEN/CONCAT/UPPER/LOWER/TRIM/LEFT/RIGHT/MID；逻辑 IF/AND/OR/NOT/IFERROR；条件 SUMIF/COUNTIF/SUMIFS/COUNTIFS/AVERAGEIF；统计 MEDIAN/MODE/STDEV/STDEVP/VAR/VARP/LARGE/SMALL；查找 VLOOKUP/HLOOKUP/INDEX/MATCH。
+
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。
