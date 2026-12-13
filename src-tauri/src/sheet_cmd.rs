@@ -1449,6 +1449,145 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(if u == "SLOPE" { slope } else { my - slope * mx }))
             }
 
+
+            // --- v0.375 统计族三期：分布与预测（erf/erfc + Acklam 逆正态 + Lanczos lgamma，零新依赖）---
+            // NORMDIST(x, mean, sd, cumulative)：sd<=0 #NUM!；cumulative=0 给密度、否则给 CDF。
+            "NORMDIST" => {
+                let x = n0();
+                let mean = nums.get(1).copied().unwrap_or(0.0);
+                let sd = nums.get(2).copied().unwrap_or(1.0);
+                let cumulative = nums.get(3).copied().unwrap_or(0.0) != 0.0;
+                if sd <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let z = (x - mean) / sd;
+                Ok(Val::Num(if cumulative { stat_normal_cdf(z) } else { stat_normal_pdf(z) / sd }))
+            }
+            // NORMSDIST(z)：标准正态 CDF。
+            "NORMSDIST" => Ok(Val::Num(stat_normal_cdf(n0()))),
+            // NORMINV(p, mean, sd) / NORMSINV(p)：p 必须落在 (0,1) 开区间，sd<=0 #NUM!。
+            "NORMINV" | "NORMSINV" => {
+                let p = n0();
+                if p <= 0.0 || p >= 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                if u == "NORMSINV" {
+                    return Ok(Val::Num(stat_normsinv(p)));
+                }
+                let mean = nums.get(1).copied().unwrap_or(0.0);
+                let sd = nums.get(2).copied().unwrap_or(1.0);
+                if sd <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(mean + sd * stat_normsinv(p)))
+            }
+            // BINOMDIST(k, n, p, cumulative)：k/n 取 floor；越界 #NUM!；lgamma 写避免阶乘溢出。
+            "BINOMDIST" => {
+                let k = n0().floor();
+                let n = nums.get(1).copied().unwrap_or(0.0).floor();
+                let p = nums.get(2).copied().unwrap_or(0.0);
+                let cumulative = nums.get(3).copied().unwrap_or(0.0) != 0.0;
+                if k < 0.0 || n < 0.0 || k > n || p < 0.0 || p > 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                if cumulative {
+                    let mut sum = 0.0;
+                    for i in 0..=(k as i64) {
+                        sum += stat_binom_pmf(i as f64, n, p);
+                    }
+                    Ok(Val::Num(sum))
+                } else {
+                    Ok(Val::Num(stat_binom_pmf(k, n, p)))
+                }
+            }
+            // POISSON(k, mean, cumulative)：k<0 或 mean<0 #NUM!。
+            "POISSON" => {
+                let k = n0().floor();
+                let mean = nums.get(1).copied().unwrap_or(0.0);
+                let cumulative = nums.get(2).copied().unwrap_or(0.0) != 0.0;
+                if k < 0.0 || mean < 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                if cumulative {
+                    let mut sum = 0.0;
+                    for i in 0..=(k as i64) {
+                        sum += stat_poisson_pmf(i as f64, mean);
+                    }
+                    Ok(Val::Num(sum))
+                } else {
+                    Ok(Val::Num(stat_poisson_pmf(k, mean)))
+                }
+            }
+            // EXPONDIST(x, lambda, cumulative)：x<0 或 lambda<=0 #NUM!。
+            "EXPONDIST" => {
+                let x = n0();
+                let lambda = nums.get(1).copied().unwrap_or(0.0);
+                let cumulative = nums.get(2).copied().unwrap_or(0.0) != 0.0;
+                if x < 0.0 || lambda <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(if cumulative {
+                    1.0 - (-lambda * x).exp()
+                } else {
+                    lambda * (-lambda * x).exp()
+                }))
+            }
+            // FORECAST(x, known_y, known_x)：沿 SLOPE/INTERCEPT 的最小二乘直线外推，x 常数列 #DIV/0!。
+            "FORECAST" => {
+                let x = n0();
+                let pairs = paired_vals(
+                    args.get(2).ok_or_else(|| CmdError::Eval("FORECAST 缺少 x 区域".into()))?,
+                    args.get(1).ok_or_else(|| CmdError::Eval("FORECAST 缺少 y 区域".into()))?,
+                );
+                let n = pairs.len() as f64;
+                if n < 1.0 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                let (mx, my) = (pairs.iter().map(|p| p.0).sum::<f64>() / n, pairs.iter().map(|p| p.1).sum::<f64>() / n);
+                let mut sxy = 0.0;
+                let mut sxx = 0.0;
+                for (x0, y0) in &pairs {
+                    sxy += (x0 - mx) * (y0 - my);
+                    sxx += (x0 - mx) * (x0 - mx);
+                }
+                if sxx.abs() < 1e-12 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                Ok(Val::Num(my + (sxy / sxx) * (x - mx)))
+            }
+            // RSQ(known_y, known_x)：皮尔逊相关的平方，分母 0 #DIV/0!。
+            "RSQ" => {
+                let pairs = paired_vals(
+                    args.first().ok_or_else(|| CmdError::Eval("RSQ 缺少 y 区域".into()))?,
+                    args.get(1).ok_or_else(|| CmdError::Eval("RSQ 缺少 x 区域".into()))?,
+                );
+                let n = pairs.len() as f64;
+                if n < 2.0 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                let (mx, my) = (pairs.iter().map(|p| p.0).sum::<f64>() / n, pairs.iter().map(|p| p.1).sum::<f64>() / n);
+                let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+                for (x0, y0) in &pairs {
+                    sxy += (x0 - mx) * (y0 - my);
+                    sxx += (x0 - mx) * (x0 - mx);
+                    syy += (y0 - my) * (y0 - my);
+                }
+                let denom = (sxx * syy).sqrt();
+                if denom.abs() < 1e-12 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                let r = sxy / denom;
+                Ok(Val::Num(r * r))
+            }
+            // GAMMALN(x)：ln Γ(x)，Lanczos g=7；x<=0 #NUM!。
+            "GAMMALN" => {
+                let x = n0();
+                if x <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(stat_lgamma(x)))
+            }
+
             // --- v0.366 财务（Excel 符号：支出为负、收入为正；type=0 期末，type=1 期初）---
             // FV(rate, nper, pmt, [pv], [type])：到期终值
             "FV" => {
@@ -1947,6 +2086,160 @@ fn sorted_nums(nums: &[f64]) -> Vec<f64> {
 /// 中位数：偶数个取中间两数平均；空集返回 None。
 /// 排序数组上按小数位置线性插值（QUARTILE/PERCENTILE 的 INC 口径共用）。
 /// pos 落在整数位取该值，否则在相邻两值间按小数部分插值。
+
+const STAT_SQRT_PI: f64 = 1.7724538509055160273;
+const STAT_SQRT_2PI: f64 = 2.5066282746310005024;
+
+/// 标准正态密度。
+fn stat_normal_pdf(z: f64) -> f64 {
+    (-0.5 * z * z).exp() / STAT_SQRT_2PI
+}
+
+/// erf 的泰勒级数腿（|x|<3）：erf(x)=2/√π Σ (−1)^n x^(2n+1)/(n!(2n+1))，双精度收敛。
+fn stat_erf_series(x: f64) -> f64 {
+    let mut term = x;
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    loop {
+        let add = term / (2.0 * n + 1.0);
+        sum += add;
+        if add.abs() < 1e-17 || n >= 80.0 {
+            break;
+        }
+        n += 1.0;
+        term *= -x * x / n;
+    }
+    2.0 * sum / STAT_SQRT_PI
+}
+
+/// erfc 的连分式腿（x>=3）：erfc(x)=e^(−x²)/√π · 1/(x + (1/2)/(x + (2/2)/(x + …)))。
+/// 反向求值 120 层，大 x 下不会先算出 erf≈1 再相减丢精度。
+fn stat_erfc_cf(x: f64) -> f64 {
+    let mut cf = 0.0;
+    for n in (1..=120).rev() {
+        let a = n as f64 / 2.0;
+        cf = a / (x + cf);
+    }
+    (-x * x).exp() / (x + cf) / STAT_SQRT_PI
+}
+
+fn stat_erfc_pos(x: f64) -> f64 {
+    if x < 3.0 {
+        1.0 - stat_erf_series(x)
+    } else {
+        stat_erfc_cf(x)
+    }
+}
+
+/// 标准正态 CDF：0.5·erfc(−z/√2)，尾部用 erfc 直算而非 1−cdf。
+fn stat_normal_cdf(z: f64) -> f64 {
+    if z >= 0.0 {
+        1.0 - 0.5 * stat_erfc_pos(z / std::f64::consts::SQRT_2)
+    } else {
+        0.5 * stat_erfc_pos(-z / std::f64::consts::SQRT_2)
+    }
+}
+
+/// Acklam 逆正态近似 + 两步 Newton（cdf/pdf 修正），p∈(0,1)。
+fn stat_normsinv(p: f64) -> f64 {
+    const A: [f64; 6] = [
+        -3.969683028665376e+01,
+        2.209460984245205e+02,
+        -2.759285104469687e+02,
+        1.383577518672690e+02,
+        -3.066479806614716e+01,
+        2.506628277459239e+00,
+    ];
+    const B: [f64; 5] = [
+        -5.447609879822406e+01,
+        1.615858368580409e+02,
+        -1.556989798598866e+02,
+        6.680131188771972e+01,
+        -1.328068155288572e+01,
+    ];
+    const C: [f64; 6] = [
+        -7.784894002430293e-03,
+        -3.223964580411365e-01,
+        -2.400758277161838e+00,
+        -2.549732539343734e+00,
+        4.374664141464968e+00,
+        2.938163982698783e+00,
+    ];
+    const D: [f64; 4] = [
+        7.784695709041462e-03,
+        3.224671290700398e-01,
+        2.445134137142996e+00,
+        3.754408661907416e+00,
+    ];
+    let mut x = if p < 0.02425 {
+        let q = (-2.0 * p.ln()).sqrt();
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    } else if p > 0.97575 {
+        let q = (-2.0 * (1.0 - p).ln()).sqrt();
+        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    } else {
+        let q = p - 0.5;
+        let r = q * q;
+        ((((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q)
+            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    };
+    for _ in 0..2 {
+        x -= (stat_normal_cdf(x) - p) / stat_normal_pdf(x);
+    }
+    x
+}
+
+/// ln Γ(x)：Lanczos g=7 九系数；x<0.5 走反射公式 Γ(x)Γ(1−x)=π/sin(πx)。
+fn stat_lgamma(x: f64) -> f64 {
+    const G: [f64; 9] = [
+        0.99999999999980993,
+        676.5203681218851,
+        -1259.1392167224028,
+        771.32342877765313,
+        -176.61502916214059,
+        12.507343278686905,
+        -0.13857109526572012,
+        9.9843695780195716e-6,
+        1.5056327351493116e-7,
+    ];
+    if x < 0.5 {
+        return std::f64::consts::PI.ln()
+            - (std::f64::consts::PI * x).sin().ln()
+            - stat_lgamma(1.0 - x);
+    }
+    let z = x - 1.0;
+    let mut a = G[0];
+    for i in 1..9 {
+        a += G[i] / (z + i as f64);
+    }
+    let t = z + 7.5;
+    0.91893853320467274178 + (z + 0.5) * t.ln() - t + a.ln()
+}
+
+/// 二项 pmf：p=0/1 退化到确定事件，其余走 lgamma 避免阶乘溢出。
+fn stat_binom_pmf(k: f64, n: f64, p: f64) -> f64 {
+    if p == 0.0 {
+        return if k == 0.0 { 1.0 } else { 0.0 };
+    }
+    if p == 1.0 {
+        return if k == n { 1.0 } else { 0.0 };
+    }
+    (stat_lgamma(n + 1.0) - stat_lgamma(k + 1.0) - stat_lgamma(n - k + 1.0)
+        + k * p.ln()
+        + (n - k) * (1.0 - p).ln())
+    .exp()
+}
+
+/// 泊松 pmf：mean=0 退化为 k=0 恒 1。
+fn stat_poisson_pmf(k: f64, mean: f64) -> f64 {
+    if mean == 0.0 {
+        return if k == 0.0 { 1.0 } else { 0.0 };
+    }
+    (k * mean.ln() - mean - stat_lgamma(k + 1.0)).exp()
+}
+
 fn interp_sorted(sorted: &[f64], pos: f64) -> f64 {
     let i = pos.floor() as usize;
     let frac = pos - i as f64;
@@ -2581,7 +2874,7 @@ fn cmd_commands(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
 }
 
 fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
-    Ok(json!([
+    let names = [
         "SUM", "AVG", "AVERAGE", "MIN", "MAX", "COUNT", "ABS", "ROUND", "IF", "LEN", "CONCAT",
         "POWER", "SQRT", "MOD", "INT", "UPPER", "LOWER", "TRIM", "LEFT", "RIGHT", "MID",
         "AND", "OR", "NOT", "IFERROR", "SUMIF", "COUNTIF",
@@ -2597,8 +2890,10 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "ISBLANK", "ISNUMBER", "ISTEXT", "ISLOGICAL", "ISERROR", "ISEVEN", "ISODD", "N", "NA",
         "XLOOKUP", "ROW", "COLUMN", "ROWS", "COLUMNS",
         "TIME", "HOUR", "MINUTE", "SECOND", "TODAY", "NOW", "WEEKNUM", "NETWORKDAYS", "WORKDAY", "YEARFRAC",
-        "RANK", "QUARTILE", "PERCENTILE", "GEOMEAN", "HARMEAN", "COMBIN", "PERMUT", "CORREL", "SLOPE", "INTERCEPT"
-    ]))
+        "RANK", "QUARTILE", "PERCENTILE", "GEOMEAN", "HARMEAN", "COMBIN", "PERMUT", "CORREL", "SLOPE", "INTERCEPT",
+        "NORMDIST", "NORMSDIST", "NORMINV", "NORMSINV", "BINOMDIST", "POISSON", "EXPONDIST", "FORECAST", "RSQ", "GAMMALN"
+    ];
+    Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
 
 /// 快速填充（v0.358）：从若干 (源, 例子) 对推断变换，应用到一批源值。
@@ -3104,6 +3399,46 @@ mod tests {
         assert_eq!(ev("SLOPE(G1:G3,C1:C3)").as_num(), 0.0);
         assert_eq!(ev("INTERCEPT(G1:G3,C1:C3)").as_num(), 7.0);
         assert_eq!(ev("SLOPE(C1:C3,G1:G3)"), Val::Err("#DIV/0!".into()));
+    }
+
+
+    #[test]
+    fn eval_distribution_functions() {
+        // A1:A5 = 5x+3 对 x=C1:C5（FORECAST/RSQ 的完美线性）
+        let s = session(vec![
+            (0, 0, json!(8), None), (0, 2, json!(1), None),
+            (1, 0, json!(13), None), (1, 2, json!(2), None),
+            (2, 0, json!(18), None), (2, 2, json!(3), None),
+            (3, 0, json!(23), None), (3, 2, json!(4), None),
+            (4, 0, json!(28), None), (4, 2, json!(5), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |f: &str, want: f64| {
+            let got = ev(f).as_num();
+            assert!((got - want).abs() < 1e-8, "{f}: {got} != {want}");
+        };
+        close("NORMSDIST(0)", 0.5);
+        close("NORMDIST(0,0,1,0)", 0.3989422804014327);
+        close("NORMDIST(1,0,1,1)", 0.8413447460685429);
+        close("NORMSINV(0.5)", 0.0);
+        close("NORMINV(0.8413447460685429,0,1)", 1.0);
+        close("BINOMDIST(2,5,0.5,0)", 0.3125);
+        close("BINOMDIST(2,5,0.5,1)", 0.5);
+        close("POISSON(2,3,0)", 0.22404180765538775);
+        close("POISSON(2,3,1)", 0.42319008112684364);
+        close("EXPONDIST(1,2,0)", 0.2706705664732254);
+        close("EXPONDIST(1,2,1)", 0.8646647167633873);
+        close("FORECAST(6,A1:A5,C1:C5)", 33.0);
+        close("RSQ(A1:A5,C1:C5)", 1.0);
+        close("GAMMALN(5)", 3.1780538303479458);
+        close("GAMMALN(0.5)", 0.5723649429247001);
+        assert_eq!(ev("NORMDIST(1,0,0,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("NORMSINV(0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BINOMDIST(6,5,0.5,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("POISSON(2,-1,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("EXPONDIST(-1,2,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("GAMMALN(0)"), Val::Err("#NUM!".into()));
     }
 
     #[test]
