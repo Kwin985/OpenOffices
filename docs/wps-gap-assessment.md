@@ -1404,3 +1404,25 @@ significance 常规路径）；`GCD/LCM` 只认整数（对小数先 floor）；
 `cargo test --lib` 203 passed + 13 ignored（上轮 202→203）；`test-sheet-cli.mjs` 131/131
 （新增 17 条数学 CLI 断言、函数计数 81）；`check-all --skip-slow` 13/13、五本账 md5 未动。
 版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 四十一、对标 GridCraft 方向 14：全表重算 workbook.recalc（v0.370）
+
+前几轮的求值器是「读哪个格现算哪个」，公式格的缓存 v 从不清洗。而 xlsx 写手**只在 v 是
+数字时才为公式格写 `<v>` 缓存**——`range.write` 写完公式把 v 清空成 None 后保存，重开
+（calamine 不算式）会丢数。这一轮补 `workbook.recalc`：全表重算、把数值结果写回缓存。
+命令 12 → 13，是 GridCraft 依赖图重算的最小对标。
+
+**落地**：`sheet_cmd.rs` 新增 `workbook.recalc`，两阶段执行——先借只读的 `&workbook`
+遍历所有表公式格，用 `eval_in_book`（带跨表上下文）逐格现算、暂存 `(表序, 格序, 值)`；
+再借 `&mut workbook` 统一写回，避开「不可变借整本查公式 / 可变改写」的借用冲突。只写
+数字缓存（写手 `<v>` 只认数字），错误格单独计数、文本/布尔结果静默跳过。返回
+`formula_cells`/`written`/`errors`。CLI 加 `recalc <文件>` 子命令，重算后立即存回文件。
+
+**诚实边界**：不做真正的拓扑排序/增量重算（每轮全量现算，成本 O(公式格×依赖深度)，大表
+慢但正确）；不做公式错误值 `#DIV/0!` 的 `<c t="e">` 落盘（只计数不写回）；文本/布尔公式
+结果不进缓存（受写手 `<v>` 只认数字所限）。动态数组/LAMBDA、透视表仍顺延。
+
+**守卫**：Rust 单测新增 `recalc_writes_formula_cache`（依赖链 A2→A3 重算、缓存写回、
+错误格只计数不写回），全量 `cargo test --lib` 204 passed + 13 ignored（上轮 203→204）；
+`test-sheet-cli.mjs` 136/136（新增 5 条 recalc CLI 断言、命令计数 13）；`check-all
+--skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
