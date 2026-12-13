@@ -1426,3 +1426,22 @@ significance 常规路径）；`GCD/LCM` 只认整数（对小数先 floor）；
 错误格只计数不写回），全量 `cargo test --lib` 204 passed + 13 ignored（上轮 203→204）；
 `test-sheet-cli.mjs` 136/136（新增 5 条 recalc CLI 断言、命令计数 13）；`check-all
 --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 四十二、对标 GridCraft 方向 15：逻辑/信息函数族（v0.371）
+
+GridCraft 逻辑类 19 个、信息类 22 个；本项目逻辑只有 AND/OR/NOT/IFERROR 四枚，信息类
+零覆盖。这一轮补逻辑多分支与信息判定共 14 枚，函数 81 → 95。
+
+**落地**：`sheet_cmd.rs` 新增多分支逻辑 `IFS`（第一个为真的条件取值，全不中 #N/A）/
+`SWITCH`（等值匹配，落单末参作 default、无匹配 #N/A）/`CHOOSE`（1 基取值，越界 #VALUE!）/
+`XOR`（真值奇数则为真）/`IFNA`（只接 #N/A，其余错误透传）；信息判定 `ISBLANK`/`ISNUMBER`/
+`ISTEXT`/`ISLOGICAL`/`ISERROR`/`ISEVEN`/`ISODD`/`N`；`NA()` 返回 #N/A 供 IFNA 配合。
+
+**诚实边界**：`ISBLANK` 只认「空串/null」，非空格不算（与 Excel 一致）；`N` 不做日期序列号
+转换（本求值器无日期类型，日期就是数字）；`SWITCH` 的等值比较复用 `lookup_eq`。动态数组/
+LAMBDA、透视表仍顺延。
+
+**守卫**：Rust 单测新增 `eval_logic_info_functions`（IFS/SWITCH/CHOOSE/XOR/IFNA 全路径 +
+IS* 六种 + N），全量 `cargo test --lib` 205 passed + 13 ignored（上轮 204→205）；
+`test-sheet-cli.mjs` 152/152（新增 16 条逻辑/信息 CLI 断言、函数计数 95）；`check-all
+--skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。

@@ -10926,6 +10926,17 @@ GridCraft 数学三角类有 80 个函数，本项目此前只有 ABS/ROUND/POWE
 - **为什么是这一轮**：这是 `range.write` 写公式后真正能「落盘不丢数」的那一步，也是 agent 建带公式的表后一次收口的必要动作。
 - **守卫**：Rust 单测新增 `recalc_writes_formula_cache`（依赖链 A2→A3 重算、缓存写回、错误格只计数不写回），全量 `cargo test --lib` 204 passed + 13 ignored、0 failed（上轮 203→204）；`test-sheet-cli.mjs` 136/136（新增 5 条 recalc CLI 断言、命令计数 13、命令名含 workbook.recalc）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
 
+## 发行说明：v0.371 —— 对标 GridCraft 方向 15：逻辑/信息函数族（本轮不占版本号）
+
+GridCraft 逻辑类 19 个、信息类 22 个；本项目逻辑只有 AND/OR/NOT/IFERROR 四枚，信息类**零覆盖**。这一轮补逻辑多分支与信息判定共 14 枚，函数 81 → 95——纯判定、可测、不碰五本账。
+
+- **多分支逻辑**：`IFS(cond1,val1,cond2,val2,...)`（第一个为真的条件取值，全不中报 `#N/A`）、`SWITCH(expr,v1,r1,...,[default])`（等值匹配，落单末参作 default、无匹配报 `#N/A`）、`CHOOSE(index,v1,...)`（1 基取值，越界报 `#VALUE!`）、`XOR(...)`（真值个数为奇数则为真）、`IFNA(v,fallback)`（只接 `#N/A`，其余错误原样透传）。
+- **信息判定 8 枚**：`ISBLANK`（空串/null）、`ISNUMBER`、`ISTEXT`、`ISLOGICAL`、`ISERROR`、`ISEVEN`、`ISODD`、`N`（数值原样、文本转 0、布尔转 1/0）。
+- **NA()**：返回 `#N/A`，供 IFNA 等配合；也补进清单。
+- **诚实边界**：`ISBLANK` 只认「空串/null」，非空格不算（与 Excel 一致）；`N` 不做日期序列号转换（本求值器无日期类型，日期就是数字）；`SWITCH` 的等值比较复用 `lookup_eq`（数值容差 1e-9、文本按字面）。动态数组/LAMBDA、透视表仍顺延。
+- **为什么是这一轮**：IFS/SWITCH/CHOOSE 是多分支公式的高频替代（嵌套 IF 的痛点），IS* 系列是做数据校验与容错的基础；全部纯标量判定，不动 parser 主干。
+- **守卫**：Rust 单测新增 `eval_logic_info_functions`（IFS/SWITCH/CHOOSE/XOR/IFNA 全路径 + IS* 六种 + N），全量 `cargo test --lib` 205 passed + 13 ignored、0 failed（上轮 204→205）；`test-sheet-cli.mjs` 152/152（新增 16 条逻辑/信息 CLI 断言、函数计数 95）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
+
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。
