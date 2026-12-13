@@ -10792,6 +10792,14 @@ cargo check        # Rust 后端检查（在 src-tauri 下）
 - **两个入口**：`src-tauri/src/bin/sheet-cli.rs` 独立 bin（不进安装包）——CLI 子命令 commands/functions/info/read/set/eval，以及 `sheet-cli mcp` 手写 JSON-RPC 2.0 的 MCP stdio server（initialize / tools/list / tools/call，先 advertise `session.open`/`session.save` 两枚会话工具）。Agent 先 open 再调业务命令，全程无外部依赖。
 - **守卫**：Rust 单测 `cargo test --lib sheet_cmd` 9/9（A1 双向、区域规范化、四则、函数与区域、依赖格重算、循环检测、除零、命令自描述、execute 读写回路）；`scripts/test-sheet-cli.mjs` 27 项（CLI 全子命令 + 真实 xlsx 夹具读写回路 + MCP 6 请求 6 响应），干净 clone 上自行 `cargo build --bin sheet-cli`，已登记 runner 超时 660s。
 - **诚实边界**：不是 313 条命令（现 8 条）、不是 500+ 函数（现 11 枚）；不做动态数组 spilling、不做数据透视表与切片器（属方向 2/3）。五本账 md5 一字未动——本轮新增的是命令面，不碰属性级读写链。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
+## 发行说明：v0.358 —— 对标 GridCraft 方向 2：快速填充 Flash Fill（纯 Rust 例子推断，本轮不占版本号）
+
+四方向依次落地的第 2 项。GridCraft 把 Flash Fill 列在高级分析能力里；本项目 README 此前对「快速填充」零命中。本轮补的是纯算法那一档——从用户手填的 1~2 个例子反推变换规则，应用到整列，不碰编辑引擎与文件读写链。
+
+- **纯函数推断引擎**：新增 `src-tauri/src/flash_fill.rs`，零依赖。支持三类有明确算法语义的变换——大小写、抽数字、按分隔符切分重排拼接（覆盖 "Doe, John"→"John Doe"、"a-b-c"→"c-a" 丢中段这类经典 Flash Fill）。切分重排用带前缀剪枝的排列搜索（段数 ≤5），从第一对例子猜序、再用全部例子验证；只要有一对对不上就换规则。
+- **诚实边界**：例子不足以唯一确定规则时返回 `None`、如实报错「请多给几组」，**不猜一个错答案**。不做正则合成、不做自然语言改写、不做跨列多字段融合——这些是 GridCraft 也没有明确承诺的模糊区。
+- **接进命令层**：`flash.fill` 成为 `sheet_cmd` 第 9 条命令（Agent 传 `examples`/`sources` 进、拿 `rule`/`filled` 出），CLI 加 `flash` 子命令，MCP `tools/list` 自动列出。写不写表交给调用方（可接已有 `cell.set`），保持命令正交。
+- **守卫**：`flash_fill` Rust 单测 6/6（大小写/抽数字/两段重排/三段丢中段/矛盾不猜/批量映射）；`test-sheet-cli.mjs` 扩到含 flash 重排、大小写、矛盾报错、`commands` 计数 9 条；全量 `cargo test --lib` 202 测试 188 passed + 13 ignored、0 failed。五本账 md5 未动，版本四枚仍 0.356.0。
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。
