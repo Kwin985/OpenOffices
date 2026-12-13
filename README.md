@@ -10800,6 +10800,14 @@ cargo check        # Rust 后端检查（在 src-tauri 下）
 - **诚实边界**：例子不足以唯一确定规则时返回 `None`、如实报错「请多给几组」，**不猜一个错答案**。不做正则合成、不做自然语言改写、不做跨列多字段融合——这些是 GridCraft 也没有明确承诺的模糊区。
 - **接进命令层**：`flash.fill` 成为 `sheet_cmd` 第 9 条命令（Agent 传 `examples`/`sources` 进、拿 `rule`/`filled` 出），CLI 加 `flash` 子命令，MCP `tools/list` 自动列出。写不写表交给调用方（可接已有 `cell.set`），保持命令正交。
 - **守卫**：`flash_fill` Rust 单测 6/6（大小写/抽数字/两段重排/三段丢中段/矛盾不猜/批量映射）；`test-sheet-cli.mjs` 扩到含 flash 重排、大小写、矛盾报错、`commands` 计数 9 条；全量 `cargo test --lib` 202 测试 188 passed + 13 ignored、0 failed。五本账 md5 未动，版本四枚仍 0.356.0。
+## 发行说明：v0.359 —— 对标 GridCraft 方向 3：公式函数集扩展到 27 枚（本轮不占版本号）
+
+四方向依次落地的第 3 项。GridCraft 有 500+ 函数，本项目的求值器在 v0.357 只有 11 枚。本轮不重构 parser、不追 500 这个数字，挑高频、可测、纯增量的函数补齐到 27 枚——把「函数库」这一格的差距从数量级缩小到长尾。动态数组 spilling / LAMBDA 这些需要改 AST 与依赖图的，明确不做（见边界）。
+
+- **arg 边界重构**：`sheet_cmd.rs` 的函数实参从 `Vec<Val>` 改为 `Vec<Arg>`（`Scalar` / `Range`），保留区域边界——SUMIF/COUNTIF 才分得清「区域 / 条件 / 求和区域」三个参数。旧聚合函数用 `vals()` 展平，行为逐字不变。
+- **新增 16 枚函数**：数学 POWER/SQRT/MOD/INT；文本 UPPER/LOWER/TRIM/LEFT/RIGHT/MID；逻辑 AND/OR/NOT/IFERROR；条件统计 SUMIF/COUNTIF（支持 `> >= < <= <> =` 与裸值相等，`SUMIF` 可带第三参求和区域）。合计 11+16=27 枚，`functions.list` 自描述同步扩到 27。
+- **诚实边界**：不做动态数组 spilling、不做 LAMBDA/LET 这类需要 AST 与依赖图改造的能力、不做 500 函数全量——这些是本架构下风险最高的一档，留给未来单独立项。SQRT 负数报 `#NUM!`、MOD 除零报 `#DIV/0!`，错误值可被 IFERROR 接住。
+- **守卫**：Rust 单测新增 3 组（数学/文本/逻辑各一组 + SUMIF/COUNTIF 条件统计），全量 `cargo test --lib` 204 测试 191 passed + 13 ignored、0 failed；`test-sheet-cli.mjs` 扩到含 7 条新函数 CLI 断言 + 函数计数 27。五本账 md5 未动，版本四枚仍 0.356.0。
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。
