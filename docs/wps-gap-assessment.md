@@ -1522,3 +1522,22 @@ GridCraft 统计类 110 个；本项目统计侧此前只有 SUM/AVG/MIN/MAX/COU
 **守卫**：Rust 单测新增 `eval_stats_functions_ext`，`cargo test --lib` 208 passed + 13 ignored（上轮
 207→208）；`test-sheet-cli.mjs` 187/187（新增 11 条断言、函数计数 120）；`check-all --skip-slow` 13/13、
 五本账 md5 未动。版本四枚仍 0.356.0。
+## 四十六、对标 GridCraft 方向 19：统计族三期——分布与预测（v0.375）
+
+GridCraft 统计类 110 个；v0.374 补齐分位/组合/相关后，分布函数与预测仍是零覆盖。这一轮补 10 枚，函数
+120 → 130。
+
+**落地**：`sheet_cmd.rs` 新增 NORMDIST/NORMSDIST/NORMINV/NORMSINV（正态密度/CDF 与反函数）；
+BINOMDIST/POISSON/EXPONDIST（离散分布，cumulative 走逐点求和）；FORECAST/RSQ（最小二乘外推与判定系数）；
+GAMMALN（Lanczos g=7）。正态 CDF 用 erf 泰勒级数（|x|<3）+ erfc 连分式（x>=3）双腿，逆正态用 Acklam
+近似 + 两步 Newton；二项/泊松走 lgamma 避免阶乘溢出。零新依赖。
+
+**诚实边界**：累计分布是 O(k) 求和而非不完全 Beta；FORECAST/RSQ 沿用 paired_vals，空格按 Num(0)
+参与配对；极端尾概率受双精度限制；函数名沿用无点写法（NORMDIST/POISSON），未做 NORM.DIST 等别名；
+真机 Excel 对撞仍未做。工程上 `functions` 清单到 130 枚触发 serde_json `json!` 宏递归上限，已改为
+常量数组 + 迭代构造。
+
+**守卫**：Rust 单测新增 `eval_distribution_functions`，`cargo test --lib` 209 passed + 13 ignored（上轮
+208→209）；`test-sheet-cli.mjs` 203/203（新增 16 条断言、函数计数 130）；`check-all --skip-slow` 12/13、
+五本账 md5 未动（干净树项因沙箱黑名单拦 `wmic.exe` 报 `exit=spawn error`、进程未启动，非代码失败；工作树
+tsc 0 错、vite build 成功单跑复核）。版本四枚仍 0.356.0。

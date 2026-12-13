@@ -11003,6 +11003,30 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+## 发行说明：v0.375 —— 对标 GridCraft 方向 19：统计族三期——分布与预测（本轮不占版本号）
+
+GridCraft 统计类 110 个；本项目 v0.374 补齐分位/组合/相关后，分布函数与预测仍是零覆盖。这一轮补 10 枚，
+函数 120 → 130。
+
+- **正态**：`NORMDIST(x,mean,sd,cumulative)`/`NORMSDIST(z)`（sd<=0 报 #NUM!）与
+  `NORMINV(p,mean,sd)`/`NORMSINV(p)`（p 必须落在开区间 (0,1)）。
+- **离散分布**：`BINOMDIST(k,n,p,cumulative)`（k/n 取 floor、越界 #NUM!）、`POISSON(k,mean,cumulative)`、
+  `EXPONDIST(x,lambda,cumulative)`（x<0 或 lambda<=0 #NUM!）。
+- **预测与拟合**：`FORECAST(x,known_y,known_x)`（沿最小二乘直线外推，x 常数列 #DIV/0!）与
+  `RSQ(known_y,known_x)`（皮尔逊相关的平方）。
+- **数学内核**：`GAMMALN(x)`（Lanczos g=7，x<=0 #NUM!）；正态 CDF 用 erf 泰勒级数（|x|<3）+ erfc 连分式
+  （x>=3）双腿，尾部直算 erfc 不做 1−cdf 相减；逆正态用 Acklam 近似 + 两步 Newton；二项/泊松走 lgamma
+  避免阶乘溢出。零新依赖。
+- **诚实边界**：累计分布用逐点求和而非不完全 Beta，超大 n 下是 O(k) 成本；FORECAST/RSQ 沿用 paired_vals，
+  空格按 Num(0) 参与配对；极端尾概率受双精度限制；函数名沿用 Excel 2007 前的无点写法
+  （NORMDIST/POISSON），未做 NORM.DIST/POISSON.DIST 别名。
+- **工程坑**：`functions` 清单到 130 枚触发 serde_json `json!` 宏递归上限，改为常量数组 + 迭代构造。
+- **守卫**：Rust 单测新增 `eval_distribution_functions`（正态 CDF/反解、二项与泊松累计、指数分布、
+  FORECAST/RSQ 完美线性、GAMMALN 整数与半整数、六类非法参数），全量 `cargo test --lib` 209 passed +
+  13 ignored（上轮 208→209）；`test-sheet-cli.mjs` 203/203（新增 16 条断言、函数计数 130）；
+  `check-all --skip-slow` 12/13、五本账 md5 未动（唯一红项「干净树 tsc + vite build」为环境误杀：沙箱黑名单拦
+  `wmic.exe`，`spawnSync` 报 `exit=spawn error`、进程未启动；工作树 `tsc --noEmit` 0 错与 `vite build` 成功
+  单跑复核，入口 267.4 KB / 全量 24.44 MB 与历史口径一致）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。
