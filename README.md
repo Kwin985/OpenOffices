@@ -10858,6 +10858,18 @@ GridCraft 文本类有 48 个函数，本项目此前只有 LEN/CONCAT/UPPER/LOW
 - **为什么是这一轮**：文本拼接/提取/替换是表格日常最高频的一批，纯字符串操作最稳、最好测；不动 parser 主干、不动依赖图、不碰文件读写链。动态数组/LAMBDA、透视表、跨表引用、日期时间族仍顺延。
 - **守卫**：Rust 单测新增 `eval_text_functions`（FIND/SEARCH/SUBSTITUTE 全换与第 N 个/REPLACE/REPT 负数/EXACT/T）与 `eval_textjoin_and_region`（TEXTJOIN 忽略/不忽略空、多参），全量 `cargo test --lib` 198 passed + 13 ignored、0 failed（上轮 196→198）；`test-sheet-cli.mjs` 84/84（新增 11 条文本 CLI 断言、函数计数 50、文本族八函数名校验）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
 
+## 发行说明：v0.365 —— 对标 GridCraft 方向 9：日期时间函数族（本轮不占版本号）
+
+GridCraft 日期时间类有 25 个函数，本项目此前一枚都没有。日期函数需要日期序列号模型（Excel 1900 日期系统），是剩余最大的一类缺口之一；纯 Rust 可落地、固定日期可测（不依赖系统时钟）。这一轮补 DATE/YEAR/MONTH/DAY/WEEKDAY/DAYS/DATEDIF/EDATE/EOMONTH 九枚，函数 50 → 59。
+
+- **序列号模型**：用 Excel 1900 日期系统（序列号 1 = 1900-01-01），`days_from_civil`/`civil_from_days` 纯算法互转，不读系统时钟。**如实处理 Excel 历史 bug**：1900 被 Excel 误当闰年（虚构 1900-02-29），故序列号 60 之后比真实公历多 1 天——`DATE(1900,1,1)=1`、`(1900,2,28)=59`、`(1900,3,1)=61` 全部对上 Excel。
+- **取值/构造**：`DATE(y,m,d)` 造序列号（月份可越界滚动如 `DATE(2024,13,1)=2025-01-01`、非法日如 `DATE(2023,2,29)` 滚到 3-1）；`YEAR/MONTH/DAY(serial)` 拆序列号。
+- **计算**：`WEEKDAY(serial,[type])` 默认 1=周日..7=周六、type=2 时 1=周一..7=周日；`DAYS(end,start)` 相差天数；`DATEDIF(start,end,unit)` 按 Y/M/D 求整年/整月/整日差（end<start 报 `#NUM!`）；`EDATE(serial,months)` 加 N 月保留日、月末夹取；`EOMONTH(serial,months)` 取月末。
+- **诚实边界**：不做 `TODAY/NOW`（依赖运行时时钟，会猜时区，违背「数据不出本机、量具可复现」纪律），也暂不做 `TIME/HOUR/MINUTE/SECOND` 时间部分与 `DATEVALUE`（解析文本日期）。DATEDIF 只支持 Y/M/D，不做 MD/YM 复合单位。动态数组/LAMBDA、透视表、跨表引用仍顺延。
+- **为什么是这一轮**：日期是财务/进度/台账类表格的刚需，且序列号模型一旦建好，后续时间函数都能复用；纯算法可完全离线测。
+- **守卫**：Rust 单测新增 `eval_date_functions`（DATE/YEAR/MONTH/DAY、1900 虚构闰日三点锚、月份越界滚动、非法日滚动、WEEKDAY 两口径、DAYS、DATEDIF、EDATE 夹取、EOMONTH），全量 `cargo test --lib` 199 passed + 13 ignored、0 failed（上轮 198→199）；`test-sheet-cli.mjs` 95/95（新增 11 条日期 CLI 断言、函数计数 59、日期族八函数名校验）；`check-all --skip-slow` 13/13、五本账 md5 未动。版本四枚仍 0.356.0（房规：笔账轮不占版本号）。
+- **已补函数全景**（59 枚）：聚合 SUM/AVG/AVERAGE/MIN/MAX/COUNT；数学 ABS/ROUND/POWER/SQRT/MOD/INT；文本 LEN/CONCAT/UPPER/LOWER/TRIM/LEFT/RIGHT/MID/FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T；逻辑 IF/AND/OR/NOT/IFERROR；条件 SUMIF/COUNTIF/SUMIFS/COUNTIFS/AVERAGEIF；统计 MEDIAN/MODE/STDEV/STDEVP/VAR/VARP/LARGE/SMALL；查找 VLOOKUP/HLOOKUP/INDEX/MATCH；日期 DATE/YEAR/MONTH/DAY/WEEKDAY/DAYS/DATEDIF/EDATE/EOMONTH。
+
 ## 路线图
 
 全文在 [docs/roadmap.md](docs/roadmap.md)：未勾 455 枚、已勾 178 枚（`grep -c '^- \[ \]' docs/roadmap.md` 与 `'^- \[x\]'` 现量；v0.355 把「档里的多行压成一枚空格串」勾掉，v0.356 又把「token 尺反向吃掉作者孤立的数字」勾掉，勾选数累计 +2）。

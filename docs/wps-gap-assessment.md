@@ -1289,3 +1289,27 @@ REPLACE/REPT 负数/EXACT/T）与 `eval_textjoin_and_region`（TEXTJOIN 忽略/�
 全量 `cargo test --lib` 198 passed + 13 ignored（上轮 196→198）；`test-sheet-cli.mjs` 84/84
 （新增 11 条文本 CLI 断言、函数计数 50）；`check-all --skip-slow` 13/13、五本账 md5 未动。
 版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 三十六、对标 GridCraft 方向 9：日期时间函数族（v0.365）
+
+GridCraft 日期时间类有 25 个函数，本项目此前一枚都没有——是剩余最大的一类缺口之一。
+日期函数需要日期序列号模型（Excel 1900 日期系统），纯 Rust 可落地、固定日期可测（不依赖
+系统时钟）。这一轮补 9 枚，函数 50 → 59。
+
+**落地**：`sheet_cmd.rs` 用 Howard Hinnant 的 `days_from_civil`/`civil_from_days` 纯算法
+在公历与 1970 纪元天数间互转，不读系统时钟。**如实处理 Excel 历史 bug**：1900 被 Excel
+误当闰年（虚构 1900-02-29），序列号 60 之后比真实公历多 1 天——`DATE(1900,1,1)=1`、
+`(1900,2,28)=59`、`(1900,3,1)=61` 全部对上 Excel。新增 `DATE`（造序列号，月/日可越界
+滚动）、`YEAR`/`MONTH`/`DAY`（拆序列号）、`WEEKDAY`（默认 1=周日..7=周六、type=2 时
+1=周一..7=周日）、`DAYS`（相差天数）、`DATEDIF`（Y/M/D 整年/整月/整日差）、`EDATE`（加 N
+月保留日、月末夹取）、`EOMONTH`（取月末）。
+
+**诚实边界**：不做 `TODAY/NOW`（依赖运行时时钟、会猜时区，违背「数据不出本机、量具可
+复现」纪律），也暂不做 `TIME/HOUR/MINUTE/SECOND` 时间部分与 `DATEVALUE`（解析文本日期）；
+DATEDIF 只支持 Y/M/D，不做 MD/YM 复合单位。动态数组/LAMBDA、透视表、跨表引用仍顺延。
+
+**守卫**：Rust 单测新增 `eval_date_functions`（DATE/YEAR/MONTH/DAY、1900 虚构闰日三点
+锚、月份越界滚动、非法日滚动、WEEKDAY 两口径、DAYS、DATEDIF、EDATE 夹取、EOMONTH），
+全量 `cargo test --lib` 199 passed + 13 ignored（上轮 198→199）；`test-sheet-cli.mjs` 95/95
+（新增 11 条日期 CLI 断言、函数计数 59）；`check-all --skip-slow` 13/13、五本账 md5 未动。
+版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
