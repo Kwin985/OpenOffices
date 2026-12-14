@@ -128,7 +128,7 @@ pub struct MergeRange {
     pub end_column: u32,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CellPayload {
     pub r: u32,
@@ -492,7 +492,7 @@ pub struct CellLinkPayload {
     pub tip: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetPayload {
     pub name: String,

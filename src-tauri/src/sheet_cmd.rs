@@ -15,9 +15,13 @@
 //! 诚实边界：不是 313 条命令、不是 500+ 函数；函数集刻意收窄到可测的十几枚。
 
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::xlsx::{CellPayload, WorkbookPayload};
+use crate::xlsx::{
+    BorderSide, CellBorder, CellLinkPayload, CellNotePayload, CellPayload, CellStyle,
+    CondFormatPayload, DataValidationPayload, MergeRange, RangeRect, SheetPayload,
+    SheetPrintPayload, WorkbookPayload,
+};
 
 // ---------------------------------------------------------------------------
 // 错误模型
@@ -233,7 +237,34 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, CmdError> {
             }
             continue;
         }
-        let two = if i + 1 < b.len() {
+        // v0.385：命名区域允许 Unicode（「预算」「税率」）。此前分词器只认 ASCII 开头，
+        // 非 ASCII 字节落到下面按 2 字节切 `src[i..i+2]`，在多字节字符中间切断直接 panic。
+        if b[i] >= 0x80 {
+            let ch = src[i..].chars().next().unwrap();
+            if ch.is_alphabetic() {
+                let start = i;
+                let mut j = i;
+                while j < b.len() {
+                    let c = src[j..].chars().next().unwrap();
+                    if c.is_alphanumeric() || c == '_' || c == '.' {
+                        j += c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let word = &src[start..j];
+                if j < b.len() && b[j] == b'!' {
+                    out.push(Tok::SheetName(word.to_string()));
+                    i = j + 1;
+                } else {
+                    out.push(Tok::Ident(word.to_string()));
+                    i = j;
+                }
+                continue;
+            }
+            return Err(CmdError::Eval(format!("不支持的字符 {ch}")));
+        }
+        let two = if i + 1 < b.len() && b[i] < 0x80 && b[i + 1] < 0x80 {
             &src[i..i + 2]
         } else {
             ""
@@ -414,6 +445,23 @@ fn cell_val(
     Ok(out)
 }
 
+// ---------------------------------------------------------------------------
+// 格子索引（v0.389 性能）：按坐标找格不再逐格线性扫
+// ---------------------------------------------------------------------------
+
+/// 坐标 → `cells` 里的下标。命令层按坐标找格的地方不少，逐格 `iter().position()`
+/// 在万格量级是平方复杂度（v0.389 实测 1 万格刷格式 1,651.7 ms）；先建一次索引再查是线性的。
+/// 同一坐标若有重复条目，索引保留**第一条**，与 `iter().find()` 的既有语义逐字一致。
+type CellIndex = HashMap<(u32, u32), usize>;
+
+fn cell_index(sheet: &crate::xlsx::SheetPayload) -> CellIndex {
+    let mut idx = CellIndex::with_capacity(sheet.cells.len());
+    for (i, c) in sheet.cells.iter().enumerate() {
+        idx.entry((c.r, c.c)).or_insert(i);
+    }
+    idx
+}
+
 /// 按表名在整本工作簿里找表；无工作簿上下文或找不到都如实报错。
 fn resolve_sheet<'b>(
     book: Option<&'b crate::xlsx::WorkbookPayload>,
@@ -447,6 +495,20 @@ struct Parser<'a> {
 impl<'a> Parser<'a> {
     fn peek(&self) -> Option<&Tok> {
         self.toks.get(self.pos)
+    }
+    /// 命名区域查找：当前表作用域优先，其次工作簿级；返回 (公式文本, 作用域键)。
+    fn name_lookup(&self, name: &str) -> Option<(String, String)> {
+        let book = self.book?;
+        let local = book.defined_names.iter().find(|d| {
+            d.sheet.as_deref() == Some(self.sheet.name.as_str())
+                && d.name.eq_ignore_ascii_case(name)
+        });
+        let hit = local.or_else(|| {
+            book.defined_names
+                .iter()
+                .find(|d| d.sheet.is_none() && d.name.eq_ignore_ascii_case(name))
+        })?;
+        Some((hit.value.clone(), hit.sheet.clone().unwrap_or_default()))
     }
     fn eat(&mut self, t: &Tok) -> bool {
         if self.peek() == Some(t) {
@@ -586,6 +648,15 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 if self.eat(&Tok::LParen) {
                     self.call(&name)
+                } else if let Some((raw, scope)) = self.name_lookup(&name) {
+                    let key = format!("name:{}!{}", scope.to_lowercase(), name.to_lowercase());
+                    if !self.stack.insert(key.clone()) {
+                        return Err(CmdError::Cycle(key));
+                    }
+                    let expr = raw.strip_prefix('=').unwrap_or(&raw).trim();
+                    let out = eval_opt(expr, self.book, self.sheet, self.stack);
+                    self.stack.remove(&key);
+                    out
                 } else if name.eq_ignore_ascii_case("TRUE") {
                     Ok(Val::Bool(true))
                 } else if name.eq_ignore_ascii_case("FALSE") {
@@ -2719,10 +2790,35 @@ fn cmd_info(s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         .map(|sh| {
             let max_r = sh.cells.iter().map(|c| c.r).max().map(|x| x + 1).unwrap_or(0);
             let max_c = sh.cells.iter().map(|c| c.c).max().map(|x| x + 1).unwrap_or(0);
-            json!({ "name": sh.name, "rows": max_r, "cols": max_c, "cells": sh.cells.len() })
+            // v0.379：布局信息一并回，Agent 不必再读文件就能核对合并/隐藏/尺寸。
+            let heights: serde_json::Map<String, Value> = sh
+                .row_heights
+                .iter()
+                .map(|(r, h)| ((r + 1).to_string(), json!(h)))
+                .collect();
+            let widths: serde_json::Map<String, Value> = sh
+                .col_widths
+                .iter()
+                .map(|(c, w)| ((c + 1).to_string(), json!(w)))
+                .collect();
+            json!({
+                "name": sh.name, "rows": max_r, "cols": max_c, "cells": sh.cells.len(),
+                "merges": sh.merges.len(),
+                "notes": sh.notes.len(), "links": sh.links.len(),
+                "dataValidations": sh.data_validations.len(),
+                "condFormats": sh.cond_formats.len(),
+                "hiddenRows": sh.hidden_rows.iter().map(|x| x + 1).collect::<Vec<_>>(),
+                "hiddenCols": sh.hidden_cols.iter().map(|x| x + 1).collect::<Vec<_>>(),
+                "rowHeights": heights, "colWidths": widths,
+                "freeze": freeze_value(sh),
+                "filter": sh.filter.as_ref().map(|f| rect_a1(&f.range)),
+            })
         })
         .collect();
-    Ok(json!({ "sheets": sheets, "path": s.path, "dirty": s.dirty }))
+    Ok(json!({
+        "sheets": sheets, "path": s.path, "dirty": s.dirty,
+        "definedNames": s.workbook.defined_names.len()
+    }))
 }
 
 fn cmd_sheet_list(s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
@@ -2739,7 +2835,30 @@ fn cmd_read(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
         .iter()
         .map(|row| json!(row.iter().map(|v| v.to_json()).collect::<Vec<_>>()))
         .collect();
-    Ok(json!({ "sheet": name, "range": a1, "values": rows }))
+    let mut out = json!({ "sheet": name, "range": a1, "values": rows });
+    // v0.376：可选样式矩阵。缺省不回样式（保持旧输出形状），styles:true 时每格一枚
+    // CellStyle 对象或 null——与 values 同形，便于 Agent 一格一格对读。
+    if p.get("styles").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let index = cell_index(sh);
+        let mut styles: Vec<Value> = Vec::with_capacity((r2 - r1 + 1) as usize);
+        for r in r1..=r2 {
+            let mut line: Vec<Value> = Vec::with_capacity((c2 - c1 + 1) as usize);
+            for c in c1..=c2 {
+                let st = index
+                    .get(&(r, c))
+                    .map(|&i| &sh.cells[i])
+                    .and_then(|x| x.s.as_ref())
+                    .filter(|x| x.has_any());
+                line.push(match st {
+                    Some(st) => serde_json::to_value(st).unwrap_or(Value::Null),
+                    None => Value::Null,
+                });
+            }
+            styles.push(Value::Array(line));
+        }
+        out["styles"] = Value::Array(styles);
+    }
+    Ok(out)
 }
 
 fn cmd_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
@@ -2774,6 +2893,7 @@ fn cmd_write_range(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
         .as_array()
         .ok_or_else(|| CmdError::BadArgs("values 必须是二维数组".into()))?;
     let sh = s.sheet_mut(&name)?;
+    let mut index = cell_index(sh);
     let mut written = 0usize;
     let mut max_r = r0;
     let mut max_c = c0;
@@ -2787,14 +2907,17 @@ fn cmd_write_range(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
             max_r = max_r.max(r);
             max_c = max_c.max(c);
             // 目标格已存在就复用（避免重复 push），保持与 cell.set 一致的写入位置语义
-            let idx = sh.cells.iter().position(|x| x.r == r && x.c == c);
+            let key = (r, c);
             let (v, f) = cell_from_json(val);
-            match idx {
+            match index.get(&key).copied() {
                 Some(k) => {
                     sh.cells[k].v = v;
                     sh.cells[k].f = f;
                 }
-                None => sh.cells.push(CellPayload { r, c, v, f, s: None }),
+                None => {
+                    index.insert(key, sh.cells.len());
+                    sh.cells.push(CellPayload { r, c, v, f, s: None });
+                }
             }
             written += 1;
         }
@@ -2812,6 +2935,2317 @@ fn cell_from_json(val: &Value) -> (Option<Value>, Option<String>) {
         Value::String(s) if s.starts_with('=') => (None, Some(s.clone())),
         other => (Some(other.clone()), None),
     }
+}
+
+// ---------------------------------------------------------------------------
+// v0.376 区域格式（对标 GridCraft 的 format_range）
+// ---------------------------------------------------------------------------
+
+/// 一格样式的差量：外层 `Option` 管「这一字段有没有出现在参数里」，
+/// 内层管「值是 null（清除）还是真值」。缺省字段一律不动，便于多轮叠加。
+#[derive(Default)]
+struct StylePatch {
+    bold: Option<Option<bool>>,
+    italic: Option<Option<bool>>,
+    font_size: Option<Option<f64>>,
+    font_name: Option<Option<String>>,
+    font_color: Option<Option<String>>,
+    fill_color: Option<Option<String>>,
+    number_format: Option<Option<String>>,
+    h_align: Option<Option<String>>,
+    v_align: Option<Option<String>>,
+    wrap: Option<Option<bool>>,
+    border: Option<Option<(String, Option<String>)>>,
+}
+
+impl StylePatch {
+    fn is_empty(&self) -> bool {
+        self.bold.is_none()
+            && self.italic.is_none()
+            && self.font_size.is_none()
+            && self.font_name.is_none()
+            && self.font_color.is_none()
+            && self.fill_color.is_none()
+            && self.number_format.is_none()
+            && self.h_align.is_none()
+            && self.v_align.is_none()
+            && self.wrap.is_none()
+            && self.border.is_none()
+    }
+
+    fn fields(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.bold.is_some() { out.push("bold"); }
+        if self.italic.is_some() { out.push("italic"); }
+        if self.font_size.is_some() { out.push("fontSize"); }
+        if self.font_name.is_some() { out.push("fontName"); }
+        if self.font_color.is_some() { out.push("fontColor"); }
+        if self.fill_color.is_some() { out.push("fillColor"); }
+        if self.number_format.is_some() { out.push("numberFormat"); }
+        if self.h_align.is_some() { out.push("horizontalAlign"); }
+        if self.v_align.is_some() { out.push("verticalAlign"); }
+        if self.wrap.is_some() { out.push("wrapText"); }
+        if self.border.is_some() { out.push("border"); }
+        out
+    }
+
+    /// 合并进一格现有样式：只覆盖说了话的字段，主题色与显式色互斥（显式色赢）。
+    fn apply(&self, st: &mut CellStyle) {
+        if let Some(v) = self.bold {
+            st.bl = v.unwrap_or(false);
+        }
+        if let Some(v) = self.italic {
+            st.it = v.unwrap_or(false);
+        }
+        if let Some(v) = self.font_size {
+            st.fs = v;
+        }
+        if let Some(v) = &self.font_name {
+            st.ff = v.clone();
+        }
+        if let Some(v) = &self.font_color {
+            st.cl = v.clone();
+            st.cl_theme = None;
+        }
+        if let Some(v) = &self.fill_color {
+            st.bg = v.clone();
+            st.bg_theme = None;
+        }
+        if let Some(v) = &self.number_format {
+            st.nf = v.clone();
+        }
+        if let Some(v) = &self.h_align {
+            st.ho = v.clone();
+        }
+        if let Some(v) = &self.v_align {
+            st.vo = v.clone();
+        }
+        if let Some(v) = self.wrap {
+            st.wb = v.unwrap_or(false);
+        }
+        if let Some(v) = &self.border {
+            match v {
+                Some((style, color)) => {
+                    let side = BorderSide { s: Some(style.clone()), c: color.clone() };
+                    st.bd = Some(CellBorder {
+                        t: Some(side.clone()),
+                        r: Some(side.clone()),
+                        b: Some(side.clone()),
+                        l: Some(side),
+                    });
+                }
+                None => st.bd = None,
+            }
+        }
+    }
+}
+
+fn field_bool(p: &Value, key: &str) -> Result<Option<Option<bool>>, CmdError> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::Bool(b)) => Ok(Some(Some(*b))),
+        Some(_) => Err(CmdError::BadArgs(format!("{key} 必须是布尔值或 null"))),
+    }
+}
+
+fn field_text(p: &Value, key: &str) -> Result<Option<Option<String>>, CmdError> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(Some(s.clone()))),
+        Some(Value::String(_)) => Err(CmdError::BadArgs(format!("{key} 不能是空串"))),
+        Some(_) => Err(CmdError::BadArgs(format!("{key} 必须是字符串或 null"))),
+    }
+}
+
+/// 颜色：`#rrggbb` / `rrggbb` / `#rgb` 三档，统一成小写 `#rrggbb` 落进模型。
+fn norm_hex(raw: &str, key: &str) -> Result<String, CmdError> {
+    let s = raw.trim();
+    let body = s.strip_prefix('#').unwrap_or(s);
+    let is_hex = |x: &str| x.chars().all(|c| c.is_ascii_hexdigit());
+    if body.len() == 3 && is_hex(body) {
+        let mut out = String::from('#');
+        for ch in body.chars() {
+            out.push(ch);
+            out.push(ch);
+        }
+        return Ok(out.to_ascii_lowercase());
+    }
+    if body.len() == 6 && is_hex(body) {
+        return Ok(format!("#{}", body.to_ascii_lowercase()));
+    }
+    Err(CmdError::BadArgs(format!("{key} 必须是 #rrggbb / #rgb 形式的颜色")))
+}
+
+fn field_color(p: &Value, key: &str) -> Result<Option<Option<String>>, CmdError> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) => Ok(Some(Some(norm_hex(s, key)?))),
+        Some(_) => Err(CmdError::BadArgs(format!("{key} 必须是颜色字符串或 null"))),
+    }
+}
+
+fn field_size(p: &Value, key: &str) -> Result<Option<Option<f64>>, CmdError> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(v) => match v.as_f64() {
+            Some(n) if n.is_finite() && n > 0.0 && n <= 409.0 => Ok(Some(Some(n))),
+            _ => Err(CmdError::BadArgs(format!("{key} 必须是 (0,409] 的字号"))),
+        },
+    }
+}
+
+fn field_align(p: &Value, key: &str, allowed: &[&str]) -> Result<Option<Option<String>>, CmdError> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) => {
+            if allowed.contains(&s.as_str()) {
+                Ok(Some(Some(s.clone())))
+            } else {
+                Err(CmdError::BadArgs(format!("{key} 只认 {}", allowed.join(" / "))))
+            }
+        }
+        Some(_) => Err(CmdError::BadArgs(format!("{key} 必须是字符串或 null"))),
+    }
+}
+
+fn field_border(p: &Value) -> Result<Option<Option<(String, Option<String>)>>, CmdError> {
+    match p.get("border") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(style)) => {
+            if crate::xlsx::border_type(style).is_none() {
+                return Err(CmdError::BadArgs(format!("border 不认这种线型 {style}")));
+            }
+            Ok(Some(Some((style.clone(), None))))
+        }
+        Some(Value::Object(obj)) => {
+            let style = match obj.get("style") {
+                None => "thin".to_string(),
+                Some(Value::String(s)) if crate::xlsx::border_type(s).is_some() => s.clone(),
+                Some(Value::String(s)) => {
+                    return Err(CmdError::BadArgs(format!("border.style 不认这种线型 {s}")));
+                }
+                Some(_) => return Err(CmdError::BadArgs("border.style 必须是字符串".into())),
+            };
+            let color = match obj.get("color") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(norm_hex(s, "border.color")?),
+                Some(_) => return Err(CmdError::BadArgs("border.color 必须是颜色字符串".into())),
+            };
+            Ok(Some(Some((style, color))))
+        }
+        Some(_) => Err(CmdError::BadArgs("border 必须是线型字符串、{style,color} 对象或 null".into())),
+    }
+}
+
+impl StylePatch {
+    fn parse(p: &Value) -> Result<Self, CmdError> {
+        Ok(Self {
+            bold: field_bool(p, "bold")?,
+            italic: field_bool(p, "italic")?,
+            font_size: field_size(p, "fontSize")?,
+            font_name: field_text(p, "fontName")?,
+            font_color: field_color(p, "fontColor")?,
+            fill_color: field_color(p, "fillColor")?,
+            number_format: field_text(p, "numberFormat")?,
+            h_align: field_align(p, "horizontalAlign", &["left", "center", "right", "justify"])?,
+            v_align: field_align(p, "verticalAlign", &["top", "middle", "bottom"])?,
+            wrap: field_bool(p, "wrapText")?,
+            border: field_border(p)?,
+        })
+    }
+}
+
+/// range.format：把一组格式差量铺到区域里每一格（含空格的「只带样式」格），
+/// 只改内存工作簿，写盘仍由 workbook.save 决定。与 GridCraft format_range 同形：
+/// 缺省字段不动、显式 null 清除，多轮叠加不会把上一轮的字色/底色洗掉。
+fn cmd_format(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "range")?.to_string();
+    let (r1, c1, r2, c2) = parse_range(&a1)?;
+    let patch = StylePatch::parse(p)?;
+    if patch.is_empty() {
+        return Err(CmdError::BadArgs(
+            "没有可应用的格式字段（支持 bold/italic/fontSize/fontName/fontColor/fillColor/numberFormat/horizontalAlign/verticalAlign/wrapText/border）".into(),
+        ));
+    }
+    // 防一枚 "A1:XFD1048576" 把内存铺穿：格式是「逐格长格」，比读/写更怕大区域
+    let count = (u64::from(r2) - u64::from(r1) + 1) * (u64::from(c2) - u64::from(c1) + 1);
+    if count > 100_000 {
+        return Err(CmdError::BadArgs(format!(
+            "区域 {a1} 有 {count} 格，超过单次格式上限 100000；请分块调用"
+        )));
+    }
+    let sh = s.sheet_mut(&name)?;
+    let mut index = cell_index(sh);
+    let mut touched = 0usize;
+    for r in r1..=r2 {
+        for c in c1..=c2 {
+            let key = (r, c);
+            let k = match index.get(&key).copied() {
+                Some(k) => k,
+                None => {
+                    index.insert(key, sh.cells.len());
+                    sh.cells.push(CellPayload { r, c, v: None, f: None, s: None });
+                    sh.cells.len() - 1
+                }
+            };
+            let cell = &mut sh.cells[k];
+            let mut st = cell.s.take().unwrap_or_default();
+            patch.apply(&mut st);
+            // 全清之后不留一枚空样式：has_any=false 的 s 会让写手多写一张 s= 索引
+            cell.s = if st.has_any() { Some(st) } else { None };
+            touched += 1;
+        }
+    }
+    s.dirty = true;
+    Ok(json!({
+        "sheet": name, "range": a1,
+        "covered": format!("{}:{}", a1_of(r1, c1), a1_of(r2, c2)),
+        "cells": touched,
+        "fields": patch.fields(),
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// v0.384 工作簿起点与导出：create / exportCsv / cell.get
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// v0.385 命名区域：name.set / name.list / name.delete
+// ---------------------------------------------------------------------------
+
+fn check_defined_name(name: &str) -> Result<(), CmdError> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err(CmdError::BadArgs("name 不能为空".into()));
+    }
+    if n.chars().count() > 255 {
+        return Err(CmdError::BadArgs("name 最长 255 个字符".into()));
+    }
+    let mut it = n.chars();
+    let first = it.next().unwrap();
+    if !(first.is_alphabetic() || first == '_') {
+        return Err(CmdError::BadArgs(
+            "name 必须以字母或下划线开头".into(),
+        ));
+    }
+    if !n
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.')
+    {
+        return Err(CmdError::BadArgs(
+            "name 只能含字母、数字、下划线与点".into(),
+        ));
+    }
+    let bare = n.replace('$', "");
+    if parse_a1(&bare).is_ok() {
+        return Err(CmdError::BadArgs("name 不能长得像单元格引用".into()));
+    }
+    let up = n.to_ascii_uppercase();
+    if up == "R" || up == "C" {
+        return Err(CmdError::BadArgs("name 不能是 R 或 C".into()));
+    }
+    if let Some(rest) = up.strip_prefix('R') {
+        if let Some((row, col)) = rest.split_once('C') {
+            if !row.is_empty()
+                && !col.is_empty()
+                && row.chars().all(|c| c.is_ascii_digit())
+                && col.chars().all(|c| c.is_ascii_digit())
+            {
+                return Err(CmdError::BadArgs("name 不能是 R1C1 引用".into()));
+            }
+        }
+    }
+    if up == "TRUE" || up == "FALSE" {
+        return Err(CmdError::BadArgs("name 不能是 TRUE/FALSE".into()));
+    }
+    Ok(())
+}
+
+fn name_scope(s: &Session, p: &Value) -> Result<Option<String>, CmdError> {
+    match p.get("sheet") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let name = raw.trim();
+            if name.is_empty() {
+                return Err(CmdError::BadArgs("sheet 为空；要工作簿级名字请省略".into()));
+            }
+            if !s.workbook.sheets.iter().any(|x| x.name == name) {
+                return Err(CmdError::NoSheet(name.to_string()));
+            }
+            Ok(Some(name.to_string()))
+        }
+        Some(_) => Err(CmdError::BadArgs("sheet 必须是字符串或 null".into())),
+    }
+}
+
+fn cmd_name_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "name")?.trim().to_string();
+    check_defined_name(&name)?;
+    let scope = name_scope(s, p)?;
+    let raw = param_str(p, "value")?.trim();
+    let value = raw.strip_prefix('=').unwrap_or(raw).trim().to_string();
+    if value.is_empty() {
+        return Err(CmdError::BadArgs("value 不能为空".into()));
+    }
+    if value.chars().count() > 8192 {
+        return Err(CmdError::BadArgs("value 最长 8192 个字符".into()));
+    }
+    let hidden = match p.get("hidden") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(CmdError::BadArgs("hidden 必须是布尔".into())),
+    };
+    let comment = opt_text(p, "comment", 255)?;
+    let d = crate::xlsx_names::DefinedName {
+        name: name.clone(),
+        value,
+        sheet: scope.clone(),
+        hidden,
+        comment,
+    };
+    let pos = s
+        .workbook
+        .defined_names
+        .iter()
+        .position(|x| x.name.eq_ignore_ascii_case(&name) && x.sheet == scope);
+    let created = pos.is_none();
+    match pos {
+        Some(i) => s.workbook.defined_names[i] = d,
+        None => s.workbook.defined_names.push(d),
+    }
+    s.dirty = true;
+    Ok(json!({
+        "name": name, "sheet": scope, "created": created,
+        "total": s.workbook.defined_names.len()
+    }))
+}
+
+fn cmd_name_list(s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
+    let mut list: Vec<&crate::xlsx_names::DefinedName> = s.workbook.defined_names.iter().collect();
+    list.sort_by(|a, b| {
+        a.sheet
+            .as_deref()
+            .unwrap_or("")
+            .to_lowercase()
+            .cmp(&b.sheet.as_deref().unwrap_or("").to_lowercase())
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    let items: Vec<Value> = list
+        .iter()
+        .map(|d| {
+            json!({
+                "name": d.name, "value": d.value, "sheet": d.sheet,
+                "hidden": d.hidden, "comment": d.comment
+            })
+        })
+        .collect();
+    Ok(json!({ "count": items.len(), "names": items }))
+}
+
+fn cmd_name_delete(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "name")?.trim().to_string();
+    if name.is_empty() {
+        return Err(CmdError::BadArgs("name 不能为空".into()));
+    }
+    let scope = name_scope(s, p)?;
+    let pos = s
+        .workbook
+        .defined_names
+        .iter()
+        .position(|x| x.name.eq_ignore_ascii_case(&name) && x.sheet == scope);
+    let Some(i) = pos else {
+        return Err(CmdError::BadArgs(format!(
+            "没有名字「{name}」{}",
+            scope.as_deref().map(|x| format!("（作用域 {x}）")).unwrap_or_default()
+        )));
+    };
+    s.workbook.defined_names.remove(i);
+    s.dirty = true;
+    Ok(json!({
+        "name": name, "sheet": scope, "removed": true,
+        "total": s.workbook.defined_names.len()
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// v0.386 冻结窗格：freeze.get / freeze.set / freeze.clear
+// ---------------------------------------------------------------------------
+
+fn freeze_value(sh: &crate::xlsx::SheetPayload) -> Value {
+    match &sh.freeze {
+        Some(f) => json!({
+            "rows": f.rows, "cols": f.cols,
+            // 冻结带右下角就是可滚动区的左上格；rows=1,cols=0 → A2
+            "cell": a1_of(f.rows, f.cols)
+        }),
+        None => Value::Null,
+    }
+}
+
+fn freeze_axis(p: &Value, key: &str, max: u64) -> Result<u32, CmdError> {
+    let n = match p.get(key) {
+        None | Some(Value::Null) => 0,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| CmdError::BadArgs(format!("{key} 必须是 0 基非负整数")))?,
+    };
+    if n > max {
+        return Err(CmdError::BadArgs(format!("{key} 超出上限 {max}")));
+    }
+    Ok(n as u32)
+}
+
+fn cmd_freeze_get(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?;
+    let sh = s.sheet(name)?;
+    Ok(json!({ "sheet": name, "freeze": freeze_value(sh) }))
+}
+
+fn cmd_freeze_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let rows = freeze_axis(p, "rows", 1_048_575)?;
+    let cols = freeze_axis(p, "cols", 16_383)?;
+    if rows == 0 && cols == 0 {
+        return Err(CmdError::BadArgs(
+            "rows 与 cols 至少要有一个 >0；清冻请用 freeze.clear".into(),
+        ));
+    }
+    let sh = s.sheet_mut(&name)?;
+    sh.freeze = Some(crate::xlsx::Freeze { rows, cols });
+    let fz = freeze_value(sh);
+    s.dirty = true;
+    Ok(json!({ "sheet": name, "freeze": fz, "changed": true }))
+}
+
+fn cmd_freeze_clear(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let sh = s.sheet_mut(&name)?;
+    let changed = sh.freeze.take().is_some();
+    if changed {
+        s.dirty = true;
+    }
+    Ok(json!({ "sheet": name, "freeze": Value::Null, "cleared": changed }))
+}
+
+// ---------------------------------------------------------------------------
+// v0.387 自动筛选：filter.get / filter.set / filter.clear
+// ---------------------------------------------------------------------------
+
+fn filter_scalar_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn filter_op_ok(op: &str) -> bool {
+    matches!(
+        op,
+        "equal"
+            | "notEqual"
+            | "greaterThan"
+            | "greaterThanOrEqual"
+            | "lessThan"
+            | "lessThanOrEqual"
+            | "beginsWith"
+            | "notBeginsWith"
+            | "doesNotBeginWith"
+            | "endsWith"
+            | "notEndsWith"
+            | "doesNotEndWith"
+            | "contains"
+            | "notContains"
+            | "doesNotContain"
+    )
+}
+
+fn filter_out_a1(out: &Option<Vec<u32>>) -> Value {
+    match out {
+        Some(rows) => json!(rows.iter().map(|r| r + 1).collect::<Vec<_>>()),
+        None => Value::Null,
+    }
+}
+
+fn filter_value(sh: &crate::xlsx::SheetPayload) -> Value {
+    let Some(f) = &sh.filter else {
+        return Value::Null;
+    };
+    let columns: Vec<Value> = f
+        .columns
+        .iter()
+        .map(|fc| {
+            let rel = fc.col.saturating_sub(f.range.start_column) + 1;
+            json!({
+                "col": rel,
+                "list": fc.list.clone(),
+                "blank": fc.blank,
+                "custom": fc.custom.as_ref().map(|cu| json!({
+                    "and": cu.and,
+                    "items": cu.items.iter().map(|it| json!({"op": it.op.clone(), "v": it.v.clone()})).collect::<Vec<_>>()
+                }))
+            })
+        })
+        .collect();
+    json!({
+        "range": rect_a1(&f.range),
+        "columns": columns,
+        "filteredOut": filter_out_a1(&f.filtered_out),
+    })
+}
+
+fn cmd_filter_get(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?;
+    let sh = s.sheet(name)?;
+    Ok(json!({ "sheet": name, "filter": filter_value(sh) }))
+}
+
+fn cmd_filter_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "range")?.to_string();
+    let (r1, c1, r2, c2) = parse_range(&a1)?;
+    let width = c2 - c1 + 1;
+    let items = match p.get("columns") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(a)) => a.as_slice(),
+        Some(_) => return Err(CmdError::BadArgs("columns 必须是数组".into())),
+    };
+    let mut columns: Vec<crate::xlsx::FilterColumnPayload> = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+    for item in items {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| CmdError::BadArgs("columns 的每一项必须是对象".into()))?;
+        let rel = obj
+            .get("col")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| CmdError::BadArgs("每列必须给 1 基 col".into()))?;
+        if rel == 0 || rel > u64::from(width) {
+            return Err(CmdError::BadArgs(format!(
+                "col={rel} 超出筛选区列数 {width}"
+            )));
+        }
+        let abs = c1 + (rel - 1) as u32;
+        if !seen.insert(abs) {
+            return Err(CmdError::BadArgs(format!("col={rel} 重复")));
+        }
+        let mut fc = crate::xlsx::FilterColumnPayload {
+            col: abs,
+            ..Default::default()
+        };
+        let list = match obj.get("list") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(a)) => {
+                if a.is_empty() {
+                    return Err(CmdError::BadArgs("list 不能是空数组".into()));
+                }
+                let mut vals = Vec::new();
+                for v in a {
+                    let s = filter_scalar_text(v)
+                        .ok_or_else(|| CmdError::BadArgs("list 只能放字符串/数字/布尔".into()))?;
+                    vals.push(s);
+                }
+                Some(vals)
+            }
+            Some(_) => return Err(CmdError::BadArgs("list 必须是数组".into())),
+        };
+        let blank = match obj.get("blank") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => return Err(CmdError::BadArgs("blank 必须是布尔".into())),
+        };
+        let custom = match obj.get("custom") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let cu = v
+                    .as_object()
+                    .ok_or_else(|| CmdError::BadArgs("custom 必须是对象".into()))?;
+                let its = cu
+                    .get("items")
+                    .and_then(|x| x.as_array())
+                    .ok_or_else(|| CmdError::BadArgs("custom.items 必须是数组".into()))?;
+                if its.is_empty() || its.len() > 2 {
+                    return Err(CmdError::BadArgs(
+                        "custom.items 需要 1~2 条（OOXML 上限两条）".into(),
+                    ));
+                }
+                let mut out_items = Vec::new();
+                for it in its {
+                    let io = it
+                        .as_object()
+                        .ok_or_else(|| CmdError::BadArgs("custom.items 的每条必须是对象".into()))?;
+                    let op = match io.get("op") {
+                        None | Some(Value::Null) => "equal".to_string(),
+                        Some(Value::String(s)) if filter_op_ok(s) => s.clone(),
+                        Some(Value::String(_)) => {
+                            return Err(CmdError::BadArgs(
+                                "custom.op 不认；可用 equal/notEqual/greaterThan/…/contains".into(),
+                            ))
+                        }
+                        Some(_) => return Err(CmdError::BadArgs("custom.op 必须是字符串".into())),
+                    };
+                    let val = io
+                        .get("v")
+                        .and_then(filter_scalar_text)
+                        .ok_or_else(|| CmdError::BadArgs("custom.items 每条要给 v".into()))?;
+                    out_items.push(crate::xlsx::CustomFilterItem {
+                        op: Some(op),
+                        v: val,
+                    });
+                }
+                let and = match cu.get("and") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(b)) => Some(*b),
+                    Some(_) => return Err(CmdError::BadArgs("custom.and 必须是布尔".into())),
+                };
+                Some(crate::xlsx::CustomFilters {
+                    and,
+                    items: out_items,
+                })
+            }
+        };
+        if list.is_some() && custom.is_some() {
+            return Err(CmdError::BadArgs(
+                "同一列不能同时给 list 与 custom（OOXML 只装得下一类）".into(),
+            ));
+        }
+        let has = list.is_some() || custom.is_some() || blank == Some(true);
+        if !has {
+            return Err(CmdError::BadArgs(
+                "每列至少给 list、custom 或 blank:true 之一".into(),
+            ));
+        }
+        fc.list = list;
+        fc.blank = blank;
+        fc.custom = custom;
+        columns.push(fc);
+    }
+    let sh = s.sheet_mut(&name)?;
+    // 旧筛选藏起来的行先放回来；用户自己藏的行不在 filtered_out 里，保持原样。
+    if let Some(old) = sh.filter.take() {
+        if let Some(out) = old.filtered_out {
+            let gone: HashSet<u32> = out.into_iter().collect();
+            sh.hidden_rows.retain(|r| !gone.contains(r));
+        }
+    }
+    sh.filter = Some(crate::xlsx::SheetFilterPayload {
+        range: rect_of(r1, c1, r2, c2),
+        columns,
+        filtered_out: None,
+    });
+    let fv = filter_value(sh);
+    s.dirty = true;
+    Ok(json!({ "sheet": name, "filter": fv, "changed": true }))
+}
+
+fn cmd_filter_clear(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let sh = s.sheet_mut(&name)?;
+    let Some(old) = sh.filter.take() else {
+        return Ok(json!({ "sheet": name, "filter": Value::Null, "cleared": false }));
+    };
+    if let Some(out) = old.filtered_out {
+        let gone: HashSet<u32> = out.into_iter().collect();
+        sh.hidden_rows.retain(|r| !gone.contains(r));
+    }
+    s.dirty = true;
+    Ok(json!({ "sheet": name, "filter": Value::Null, "cleared": true }))
+}
+
+fn cmd_workbook_create(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let path = param_str(p, "path")?.to_string();
+    let mut names: Vec<String> = match p.get("sheets") {
+        None | Some(Value::Null) => vec!["Sheet1".into()],
+        Some(Value::Array(a)) => {
+            let mut out = Vec::new();
+            for v in a {
+                let name = v
+                    .as_str()
+                    .ok_or_else(|| CmdError::BadArgs("sheets 里必须全是字符串".into()))?;
+                check_sheet_name(name)?;
+                out.push(name.to_string());
+            }
+            out
+        }
+        Some(_) => return Err(CmdError::BadArgs("sheets 必须是字符串数组".into())),
+    };
+    if names.is_empty() {
+        names.push("Sheet1".into());
+    }
+    let mut seen = HashSet::new();
+    names.retain(|n| seen.insert(n.to_lowercase()));
+    let sheets: Vec<SheetPayload> = names
+        .iter()
+        .map(|n| SheetPayload { name: n.clone(), ..Default::default() })
+        .collect();
+    s.workbook = WorkbookPayload { sheets, ..Default::default() };
+    s.path = Some(path.clone());
+    s.dirty = true;
+    Ok(json!({ "path": path, "sheets": names }))
+}
+
+fn cmd_export_csv(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let path = param_str(p, "path")?.to_string();
+    let sh = resolve_sheet(Some(&s.workbook), &name)?;
+    let mut temp = WorkbookPayload::default();
+    temp.sheets.push(sh.clone());
+    let text = crate::csv::to_csv(&temp);
+    let bytes = text.len();
+    let rows = sh.cells.iter().map(|c| c.r + 1).max().unwrap_or(0);
+    let cols = sh.cells.iter().map(|c| c.c + 1).max().unwrap_or(0);
+    std::fs::write(&path, text.as_bytes()).map_err(|e| CmdError::Io(e.to_string()))?;
+    Ok(json!({ "sheet": name, "path": path, "rows": rows, "cols": cols, "bytes": bytes }))
+}
+
+fn cmd_cell_get(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let cell = param_str(p, "cell")?.to_string();
+    let (r, c) = parse_a1(&cell)?;
+    let sh = resolve_sheet(Some(&s.workbook), &name)?;
+    let found = sh.cells.iter().find(|x| x.r == r && x.c == c);
+    let value = read_matrix(sh, Some(&s.workbook), r, c, r, c)?[0][0].to_json();
+    let note = sh.notes.iter().find(|n| n.r == r && n.c == c);
+    let link = sh.links.iter().find(|l| l.r == r && l.c == c);
+    let val_rules: Vec<Value> = sh
+        .data_validations
+        .iter()
+        .filter(|d| d.ranges.iter().any(|m| r >= m.start_row && r <= m.end_row && c >= m.start_column && c <= m.end_column))
+        .map(|d| {
+            let mut v = serde_json::to_value(d).unwrap_or(Value::Null);
+            v["ranges"] = json!(d.ranges.iter().map(rect_a1).collect::<Vec<_>>());
+            v
+        })
+        .collect();
+    let cf_rules: Vec<Value> = sh
+        .cond_formats
+        .iter()
+        .filter(|d| d.ranges.iter().any(|m| r >= m.start_row && r <= m.end_row && c >= m.start_column && c <= m.end_column))
+        .map(|d| {
+            let mut v = serde_json::to_value(d).unwrap_or(Value::Null);
+            v["ranges"] = json!(d.ranges.iter().map(rect_a1).collect::<Vec<_>>());
+            v
+        })
+        .collect();
+    Ok(json!({
+        "sheet": name, "cell": cell, "present": found.is_some(),
+        "value": value,
+        "formula": found.and_then(|x| x.f.clone()),
+        "style": found.and_then(|x| x.s.clone()),
+        "note": note.map(|n| json!({"text": n.text, "author": n.author})),
+        "link": link.map(|l| json!({"url": l.url, "location": l.location, "tip": l.tip})),
+        "validations": val_rules,
+        "condFormats": cf_rules,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// v0.383 打印设置：get / set / clear（对标 GridCraft 的 page setup）
+// ---------------------------------------------------------------------------
+
+fn print_value(sh: &SheetPayload) -> Value {
+    match &sh.print {
+        Some(p) => {
+            let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
+            // 三枚 bool 在载荷里是「false 就省略」；回给 Agent 时补齐，
+            // 免得把「没勾」读成 null 再猜。
+            if let Some(obj) = v.as_object_mut() {
+                for key in ["fitToPage", "oddEven", "firstDiffers"] {
+                    obj.entry(key.to_string()).or_insert(json!(false));
+                }
+            }
+            v
+        }
+        None => Value::Null,
+    }
+}
+
+fn cmd_print_get(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let sh = resolve_sheet(Some(&s.workbook), &name)?;
+    Ok(json!({ "sheet": name, "print": print_value(sh) }))
+}
+
+fn cmd_print_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let obj = p
+        .as_object()
+        .ok_or_else(|| CmdError::BadArgs("参数必须是对象".into()))?;
+    let mut patch = obj.clone();
+    patch.remove("sheet");
+    // printArea 收 A1 串或 {startRow…} 对象两形；串形在这里换成 RangeRect
+    if let Some(v) = patch.get("printArea").cloned() {
+        if let Some(a1) = v.as_str() {
+            let (r1, c1, r2, c2) = parse_range(a1)?;
+            patch.insert("printArea".into(), json!({
+                "startRow": r1, "startColumn": c1, "endRow": r2, "endColumn": c2,
+            }));
+        }
+    }
+    let sh = s.sheet_mut(&name)?;
+    let mut merged = match &sh.print {
+        Some(x) => serde_json::to_value(x)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default(),
+        None => serde_json::Map::new(),
+    };
+    for (k, v) in patch {
+        if v.is_null() {
+            merged.remove(&k);
+        } else {
+            merged.insert(k, v);
+        }
+    }
+    let payload: SheetPrintPayload = serde_json::from_value(Value::Object(merged))
+        .map_err(|e| CmdError::BadArgs(format!("打印设置形状不对: {e}")))?;
+    if let Some(o) = &payload.orientation {
+        if !matches!(o.as_str(), "landscape" | "portrait") {
+            return Err(CmdError::BadArgs("orientation 只认 landscape / portrait".into()));
+        }
+    }
+    if let Some(sc) = payload.scale {
+        if !(10..=400).contains(&sc) {
+            return Err(CmdError::BadArgs("scale 必须在 10~400".into()));
+        }
+    }
+    if let Some(po) = &payload.page_order {
+        if !matches!(po.as_str(), "downThenOver" | "overThenDown") {
+            return Err(CmdError::BadArgs("pageOrder 只认 downThenOver / overThenDown".into()));
+        }
+    }
+    if let Some(a) = payload.title_rows {
+        if a[0] > a[1] {
+            return Err(CmdError::BadArgs("titleRows 的起止顺序反了".into()));
+        }
+    }
+    if let Some(b) = payload.title_cols {
+        if b[0] > b[1] {
+            return Err(CmdError::BadArgs("titleCols 的起止顺序反了".into()));
+        }
+    }
+    let cleared = payload.is_empty();
+    sh.print = if cleared { None } else { Some(payload) };
+    let out = print_value(sh);
+    s.dirty = true;
+    Ok(json!({ "sheet": name, "cleared": cleared, "print": out }))
+}
+
+fn cmd_print_clear(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let sh = s.sheet_mut(&name)?;
+    let had = sh.print.is_some();
+    sh.print = None;
+    if had {
+        s.dirty = true;
+    }
+    Ok(json!({ "sheet": name, "cleared": had }))
+}
+
+// ---------------------------------------------------------------------------
+// v0.382 条件格式：add / list / clear（对标 GridCraft 的 conditional formatting）
+// ---------------------------------------------------------------------------
+
+const CF_KINDS: [&str; 4] = ["cell", "colorScale", "dataBar", "iconSet"];
+const CF_CELL_SUBS: [&str; 8] = [
+    "number", "text", "timePeriod", "rank", "average",
+    "uniqueValues", "duplicateValues", "formula",
+];
+
+fn cmd_condfmt_add(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "range")?.to_string();
+    let (r1, c1, r2, c2) = parse_range(&a1)?;
+    let obj = p
+        .as_object()
+        .ok_or_else(|| CmdError::BadArgs("参数必须是对象".into()))?;
+    let mut rule = obj.clone();
+    rule.remove("sheet");
+    rule.remove("range");
+    rule.insert(
+        "ranges".into(),
+        json!([{
+            "startRow": r1, "startColumn": c1, "endRow": r2, "endColumn": c2,
+        }]),
+    );
+    let rule_val = Value::Object(rule);
+    let cf: CondFormatPayload = serde_json::from_value(rule_val.clone())
+        .map_err(|e| CmdError::BadArgs(format!("规则形状不对: {e}")))?;
+    if !CF_KINDS.contains(&cf.kind.as_str()) {
+        return Err(CmdError::BadArgs(format!("kind 只认 {}", CF_KINDS.join(" / "))));
+    }
+    match cf.kind.as_str() {
+        "cell" => {
+            let sub = cf
+                .sub
+                .as_deref()
+                .ok_or_else(|| CmdError::BadArgs("cell 规则必须给 sub".into()))?;
+            if !CF_CELL_SUBS.contains(&sub) {
+                return Err(CmdError::BadArgs(format!("sub 只认 {}", CF_CELL_SUBS.join(" / "))));
+            }
+            let has_fmt = rule_val
+                .get("fmt")
+                .and_then(|v| v.as_object())
+                .map(|m| !m.is_empty())
+                .unwrap_or(false);
+            if !has_fmt {
+                return Err(CmdError::BadArgs("cell 规则必须给非空 fmt（如 {\"bg\":\"#ffcccc\"}）".into()));
+            }
+        }
+        "colorScale" => {
+            if cf.scale.as_ref().map(|s| s.len() < 2).unwrap_or(true) {
+                return Err(CmdError::BadArgs("colorScale 的 scale 至少要两档".into()));
+            }
+        }
+        "dataBar" => {
+            if cf.bar.is_none() {
+                return Err(CmdError::BadArgs("dataBar 必须给 bar".into()));
+            }
+        }
+        _ => {
+            if cf.icon_style.as_deref().map(|x| x.trim().is_empty()).unwrap_or(true) {
+                return Err(CmdError::BadArgs("iconSet 必须给 iconStyle".into()));
+            }
+        }
+    }
+    let sh = s.sheet_mut(&name)?;
+    sh.cond_formats.push(cf);
+    let count = sh.cond_formats.len();
+    s.dirty = true;
+    Ok(json!({ "sheet": name, "range": a1, "rules": count, "index": count - 1 }))
+}
+
+fn cmd_condfmt_list(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let bounds = match p.get("range") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let a1 = v.as_str().ok_or_else(|| CmdError::BadArgs("range 必须是 A1 区域串".into()))?;
+            let (r1, c1, r2, c2) = parse_range(a1)?;
+            Some(rect_of(r1, c1, r2, c2))
+        }
+    };
+    let sh = resolve_sheet(Some(&s.workbook), &name)?;
+    let items: Vec<Value> = sh
+        .cond_formats
+        .iter()
+        .filter(|d| match &bounds {
+            None => true,
+            Some(b) => d.ranges.iter().any(|x| rect_intersects(x, b)),
+        })
+        .map(|d| {
+            let mut v = serde_json::to_value(d).unwrap_or_else(|_| json!({}));
+            v["ranges"] = json!(d.ranges.iter().map(rect_a1).collect::<Vec<_>>());
+            v
+        })
+        .collect();
+    Ok(json!({ "sheet": name, "count": items.len(), "rules": items }))
+}
+
+fn cmd_condfmt_clear(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "range")?.to_string();
+    let (r1, c1, r2, c2) = parse_range(&a1)?;
+    let target = rect_of(r1, c1, r2, c2);
+    let sh = s.sheet_mut(&name)?;
+    let before = sh.cond_formats.len();
+    sh.cond_formats
+        .retain(|d| !d.ranges.iter().any(|x| rect_intersects(x, &target)));
+    let removed = before - sh.cond_formats.len();
+    let count = sh.cond_formats.len();
+    if removed > 0 {
+        s.dirty = true;
+    }
+    Ok(json!({ "sheet": name, "range": a1, "removed": removed, "rules": count }))
+}
+
+// ---------------------------------------------------------------------------
+// v0.381 数据验证：set / list / clear（对标 GridCraft 的 data validation）
+// ---------------------------------------------------------------------------
+
+const DV_TYPES: [&str; 6] = ["whole", "decimal", "textLength", "list", "date", "custom"];
+const DV_OPS: [&str; 8] = [
+    "between", "notBetween", "equal", "notEqual",
+    "greaterThan", "greaterThanOrEqual", "lessThan", "lessThanOrEqual",
+];
+
+fn rect_of(r1: u32, c1: u32, r2: u32, c2: u32) -> RangeRect {
+    RangeRect { start_row: r1, start_column: c1, end_row: r2, end_column: c2 }
+}
+
+fn rect_a1(m: &RangeRect) -> String {
+    format!("{}:{}", a1_of(m.start_row, m.start_column), a1_of(m.end_row, m.end_column))
+}
+
+fn rect_intersects(a: &RangeRect, b: &RangeRect) -> bool {
+    !(a.end_row < b.start_row
+        || a.start_row > b.end_row
+        || a.end_column < b.start_column
+        || a.start_column > b.end_column)
+}
+
+fn cmd_validation_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "range")?.to_string();
+    let (r1, c1, r2, c2) = parse_range(&a1)?;
+    let dv_type = param_str(p, "type")?.to_string();
+    if !DV_TYPES.contains(&dv_type.as_str()) {
+        return Err(CmdError::BadArgs(format!(
+            "type 只认 {}",
+            DV_TYPES.join(" / ")
+        )));
+    }
+    let is_list = dv_type == "list";
+    let is_custom = dv_type == "custom";
+    let op = if is_list || is_custom {
+        None
+    } else {
+        let o = p.get("op").and_then(|v| v.as_str()).unwrap_or("between").to_string();
+        if !DV_OPS.contains(&o.as_str()) {
+            return Err(CmdError::BadArgs(format!("op 只认 {}", DV_OPS.join(" / "))));
+        }
+        Some(o)
+    };
+    let f1 = match p.get("f1").and_then(|v| v.as_str()).map(|x| x.trim()).filter(|x| !x.is_empty()) {
+        Some(x) => x.to_string(),
+        None => return Err(CmdError::BadArgs("f1 必填（list/custom 是判定串或表达式）".into())),
+    };
+    if f1.chars().count() > 255 && !is_custom {
+        return Err(CmdError::BadArgs("f1 超过 255 字".into()));
+    }
+    let needs_two = matches!(op.as_deref(), Some("between") | Some("notBetween"));
+    let f2 = if needs_two {
+        match p.get("f2").and_then(|v| v.as_str()).map(|x| x.trim()).filter(|x| !x.is_empty()) {
+            Some(x) => Some(x.to_string()),
+            None => return Err(CmdError::BadArgs("between/notBetween 需要 f2".into())),
+        }
+    } else {
+        None
+    };
+    let bool_field = |key: &str| -> Result<Option<bool>, CmdError> {
+        match p.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(CmdError::BadArgs(format!("{key} 必须是布尔"))),
+        }
+    };
+    let blank = bool_field("blank")?;
+    let dropdown = if is_list { bool_field("dropdown")? } else { None };
+    let err_style = opt_text(p, "errStyle", 20)?;
+    if let Some(e) = &err_style {
+        if !matches!(e.as_str(), "stop" | "warning" | "information") {
+            return Err(CmdError::BadArgs("errStyle 只认 stop / warning / information".into()));
+        }
+    }
+    let err_title = opt_text(p, "errTitle", 32)?;
+    let err = opt_text(p, "err", 255)?;
+    let prompt_title = opt_text(p, "promptTitle", 32)?;
+    let prompt = opt_text(p, "prompt", 255)?;
+
+    let dv = DataValidationPayload {
+        ranges: vec![rect_of(r1, c1, r2, c2)],
+        dv_type: dv_type.clone(),
+        op,
+        f1: Some(f1),
+        f2,
+        blank,
+        dropdown,
+        err_style,
+        err_title,
+        err,
+        prompt_title,
+        prompt,
+    };
+    let sh = s.sheet_mut(&name)?;
+    let before = sh.data_validations.len();
+    sh.data_validations
+        .retain(|d| !d.ranges.iter().any(|x| rect_intersects(x, &dv.ranges[0])));
+    let replaced = before - sh.data_validations.len();
+    sh.data_validations.push(dv);
+    let count = sh.data_validations.len();
+    s.dirty = true;
+    Ok(json!({
+        "sheet": name, "range": a1, "type": dv_type,
+        "validations": count, "replaced": replaced,
+    }))
+}
+
+fn cmd_validation_list(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let bounds = match p.get("range") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let a1 = v.as_str().ok_or_else(|| CmdError::BadArgs("range 必须是 A1 区域串".into()))?;
+            let (r1, c1, r2, c2) = parse_range(a1)?;
+            Some(rect_of(r1, c1, r2, c2))
+        }
+    };
+    let sh = resolve_sheet(Some(&s.workbook), &name)?;
+    let mut list: Vec<&DataValidationPayload> = sh
+        .data_validations
+        .iter()
+        .filter(|d| match &bounds {
+            None => true,
+            Some(b) => d.ranges.iter().any(|x| rect_intersects(x, b)),
+        })
+        .collect();
+    list.sort_by_key(|d| d.ranges.first().map(|x| (x.start_row, x.start_column)).unwrap_or((0, 0)));
+    let items: Vec<Value> = list
+        .iter()
+        .map(|d| {
+            // OOXML 的 operator 缺省就是 between，crate 落笔时会省掉这枚属性；
+            // 列表回读时归一成 between，免得 Agent 看到 null 以为「没设判定符」。
+            let op = d.op.clone().or_else(|| {
+                if matches!(d.dv_type.as_str(), "list" | "custom") {
+                    None
+                } else {
+                    Some("between".to_string())
+                }
+            });
+            json!({
+                "ranges": d.ranges.iter().map(rect_a1).collect::<Vec<_>>(),
+                "type": d.dv_type, "op": op, "f1": d.f1, "f2": d.f2,
+                "blank": d.blank, "dropdown": d.dropdown,
+                "errStyle": d.err_style, "errTitle": d.err_title, "err": d.err,
+                "promptTitle": d.prompt_title, "prompt": d.prompt,
+            })
+        })
+        .collect();
+    Ok(json!({ "sheet": name, "count": items.len(), "validations": items }))
+}
+
+fn cmd_validation_clear(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "range")?.to_string();
+    let (r1, c1, r2, c2) = parse_range(&a1)?;
+    let target = rect_of(r1, c1, r2, c2);
+    let sh = s.sheet_mut(&name)?;
+    let before = sh.data_validations.len();
+    sh.data_validations
+        .retain(|d| !d.ranges.iter().any(|x| rect_intersects(x, &target)));
+    let removed = before - sh.data_validations.len();
+    let count = sh.data_validations.len();
+    if removed > 0 {
+        s.dirty = true;
+    }
+    Ok(json!({ "sheet": name, "range": a1, "removed": removed, "validations": count }))
+}
+
+// ---------------------------------------------------------------------------
+// v0.380 批注与链接：写入 + 列表（对标 GridCraft 的 comments / hyperlinks）
+// ---------------------------------------------------------------------------
+
+fn opt_text(p: &Value, key: &str, max: usize) -> Result<Option<String>, CmdError> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return Ok(None);
+            }
+            if t.chars().count() > max {
+                return Err(CmdError::BadArgs(format!("{key} 超过 {max} 字")));
+            }
+            if t.contains('\n') || t.contains('\r') {
+                return Err(CmdError::BadArgs(format!("{key} 不能含换行")));
+            }
+            Ok(Some(t.to_string()))
+        }
+        Some(_) => Err(CmdError::BadArgs(format!("{key} 必须是字符串"))),
+    }
+}
+
+fn cmd_note_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let cell = param_str(p, "cell")?.to_string();
+    let (r, c) = parse_a1(&cell)?;
+    let text = param_str(p, "text")?.trim().to_string();
+    if text.is_empty() {
+        return Err(CmdError::BadArgs("text 不能为空；删批注请用 range.clear what=comments".into()));
+    }
+    if text.chars().count() > 32767 {
+        return Err(CmdError::BadArgs("text 超过 Excel 批注上限 32767 字".into()));
+    }
+    let author = opt_text(p, "author", 255)?;
+    let width = field_num(p, "width", 1.0, 1000.0)?;
+    let height = field_num(p, "height", 1.0, 1000.0)?;
+    let show = match p.get("show") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(CmdError::BadArgs("show 必须是布尔".into())),
+    };
+    let sh = s.sheet_mut(&name)?;
+    let created = match sh.notes.iter_mut().find(|n| n.r == r && n.c == c) {
+        Some(n) => {
+            n.text = text;
+            if author.is_some() {
+                n.author = author;
+            }
+            if width.is_some() {
+                n.width = width;
+            }
+            if height.is_some() {
+                n.height = height;
+            }
+            if show.is_some() {
+                n.show = show;
+            }
+            false
+        }
+        None => {
+            sh.notes.push(CellNotePayload {
+                r,
+                c,
+                text,
+                author,
+                width,
+                height,
+                show,
+            });
+            true
+        }
+    };
+    let count = sh.notes.len();
+    s.dirty = true;
+    Ok(json!({ "sheet": name, "cell": cell, "created": created, "notes": count }))
+}
+
+fn cmd_note_list(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let bounds = match p.get("range") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let a1 = v.as_str().ok_or_else(|| CmdError::BadArgs("range 必须是 A1 区域串".into()))?;
+            Some(parse_range(a1)?)
+        }
+    };
+    let sh = resolve_sheet(Some(&s.workbook), &name)?;
+    let mut list: Vec<&CellNotePayload> = sh
+        .notes
+        .iter()
+        .filter(|n| match bounds {
+            None => true,
+            Some((r1, c1, r2, c2)) => n.r >= r1 && n.r <= r2 && n.c >= c1 && n.c <= c2,
+        })
+        .collect();
+    list.sort_by_key(|n| (n.r, n.c));
+    let items: Vec<Value> = list
+        .iter()
+        .map(|n| {
+            json!({
+                "cell": a1_of(n.r, n.c), "text": n.text, "author": n.author,
+                "width": n.width, "height": n.height, "show": n.show,
+            })
+        })
+        .collect();
+    Ok(json!({ "sheet": name, "count": items.len(), "notes": items }))
+}
+
+fn cmd_link_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let cell = param_str(p, "cell")?.to_string();
+    let (r, c) = parse_a1(&cell)?;
+    let url = opt_text(p, "url", 2083)?;
+    let location = opt_text(p, "location", 500)?;
+    let tip = opt_text(p, "tip", 255)?;
+    if url.is_none() && location.is_none() {
+        return Err(CmdError::BadArgs(
+            "url 与 location 至少给一个；删链接请用 range.clear what=hyperlinks".into(),
+        ));
+    }
+    if let Some(u) = &url {
+        if u.to_ascii_lowercase().starts_with("javascript:") {
+            return Err(CmdError::BadArgs("不接受 javascript: 链接".into()));
+        }
+    }
+    let sh = s.sheet_mut(&name)?;
+    let created = match sh.links.iter_mut().find(|l| l.r == r && l.c == c) {
+        Some(l) => {
+            l.url = url;
+            l.location = location;
+            l.tip = tip;
+            false
+        }
+        None => {
+            sh.links.push(CellLinkPayload { r, c, url, location, tip });
+            true
+        }
+    };
+    let count = sh.links.len();
+    s.dirty = true;
+    Ok(json!({ "sheet": name, "cell": cell, "created": created, "links": count }))
+}
+
+fn cmd_link_list(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let bounds = match p.get("range") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let a1 = v.as_str().ok_or_else(|| CmdError::BadArgs("range 必须是 A1 区域串".into()))?;
+            Some(parse_range(a1)?)
+        }
+    };
+    let sh = resolve_sheet(Some(&s.workbook), &name)?;
+    let mut list: Vec<&CellLinkPayload> = sh
+        .links
+        .iter()
+        .filter(|l| match bounds {
+            None => true,
+            Some((r1, c1, r2, c2)) => l.r >= r1 && l.r <= r2 && l.c >= c1 && l.c <= c2,
+        })
+        .collect();
+    list.sort_by_key(|l| (l.r, l.c));
+    let items: Vec<Value> = list
+        .iter()
+        .map(|l| {
+            json!({
+                "cell": a1_of(l.r, l.c), "url": l.url, "location": l.location, "tip": l.tip,
+            })
+        })
+        .collect();
+    Ok(json!({ "sheet": name, "count": items.len(), "links": items }))
+}
+
+// ---------------------------------------------------------------------------
+// v0.379 布局族：合并区 + 行列尺寸/隐藏（对标 GridCraft 的 merge / set_row_height…）
+// ---------------------------------------------------------------------------
+
+fn cmd_range_merge(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "range")?.to_string();
+    let (r1, c1, r2, c2) = parse_range(&a1)?;
+    if r1 == r2 && c1 == c2 {
+        return Err(CmdError::BadArgs("合并区至少要两格".into()));
+    }
+    let (already, merges) = {
+        let sh = s.sheet_mut(&name)?;
+        let nr = MergeRange { start_row: r1, start_column: c1, end_row: r2, end_column: c2 };
+        let same = |m: &MergeRange| {
+            m.start_row == r1 && m.start_column == c1 && m.end_row == r2 && m.end_column == c2
+        };
+        let overlaps = |m: &MergeRange| {
+            !(r2 < m.start_row || r1 > m.end_row || c2 < m.start_column || c1 > m.end_column)
+        };
+        if sh.merges.iter().any(same) {
+            (true, sh.merges.len())
+        } else {
+            if let Some(m) = sh.merges.iter().find(|m| overlaps(m)) {
+                return Err(CmdError::BadArgs(format!(
+                    "与已有合并区 R{}C{}:R{}C{} 相交",
+                    m.start_row + 1, m.start_column + 1, m.end_row + 1, m.end_column + 1
+                )));
+            }
+            sh.merges.push(nr);
+            (false, sh.merges.len())
+        }
+    };
+    if !already {
+        s.dirty = true;
+    }
+    Ok(json!({ "sheet": name, "range": a1, "already": already, "merges": merges }))
+}
+
+fn cmd_range_unmerge(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "range")?.to_string();
+    let (r1, c1, r2, c2) = parse_range(&a1)?;
+    let (removed, merges) = {
+        let sh = s.sheet_mut(&name)?;
+        let before = sh.merges.len();
+        sh.merges.retain(|m| {
+            r2 < m.start_row || r1 > m.end_row || c2 < m.start_column || c1 > m.end_column
+        });
+        (before - sh.merges.len(), sh.merges.len())
+    };
+    if removed > 0 {
+        s.dirty = true;
+    }
+    Ok(json!({ "sheet": name, "range": a1, "removed": removed, "merges": merges }))
+}
+
+// ---------------------------------------------------------------------------
+// v0.388 区域复制（对标 GridCraft 的 copy_range）
+// ---------------------------------------------------------------------------
+
+/// 把源矩形里的内容复制到目标左上格。`what`：
+/// - `all`（缺省）：值/公式/样式/批注/链接，以及**完全落在源矩形内**的合并区；
+/// - `values`：只搬值与公式，目标原有样式、批注、链接、合并区不动；
+/// - `formats`：只搬样式，目标原值、批注、链接、合并区不动。
+///
+/// 目标矩形先按 `what` 清空再写。公式原样搬，不做相对引用平移（没有 Excel 的剪贴板语义）；
+/// 行高/列宽、数据验证、条件格式不跟着走。
+fn cmd_range_copy(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let src_name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "range")?.to_string();
+    let (r1, c1, r2, c2) = parse_range(&a1)?;
+    let dst_name = p
+        .get("toSheet")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&src_name)
+        .to_string();
+    let to = param_str(p, "to")?.to_string();
+    let (dr, dc) = parse_a1(&to)?;
+    let what = p.get("what").and_then(|v| v.as_str()).unwrap_or("all");
+    if !matches!(what, "all" | "values" | "formats") {
+        return Err(CmdError::BadArgs(
+            "what 只认 all / values / formats".into(),
+        ));
+    }
+
+    // Excel 的边界：0 基行 ≤ 1,048,575，0 基列 ≤ 16,383。源和目标都查，避免把不可能的区域搬进模型。
+    if r2 > 1_048_575 || c2 > 16_383 {
+        return Err(CmdError::BadArgs("源区域超出 Excel 表格界限".into()));
+    }
+    let h = u64::from(r2 - r1) + 1;
+    let w = u64::from(c2 - c1) + 1;
+    if u64::from(dr) + h > 1_048_576 || u64::from(dc) + w > 16_384 {
+        return Err(CmdError::BadArgs("目标区域超出 Excel 表格界限".into()));
+    }
+
+    let (src_idx, dst_idx) = {
+        let src = s
+            .workbook
+            .sheets
+            .iter()
+            .position(|sh| sh.name == src_name)
+            .ok_or_else(|| CmdError::NoSheet(src_name.clone()))?;
+        let dst = s
+            .workbook
+            .sheets
+            .iter()
+            .position(|sh| sh.name == dst_name)
+            .ok_or_else(|| CmdError::NoSheet(dst_name.clone()))?;
+        (src, dst)
+    };
+
+    // 先克隆源，再动目标：同表重叠复制时清目标会把源格扫掉。
+    let src_sheet = &s.workbook.sheets[src_idx];
+    let src_cells: Vec<CellPayload> = src_sheet
+        .cells
+        .iter()
+        .filter(|x| x.r >= r1 && x.r <= r2 && x.c >= c1 && x.c <= c2)
+        .cloned()
+        .collect();
+    let src_notes: Vec<CellNotePayload> = src_sheet
+        .notes
+        .iter()
+        .filter(|x| x.r >= r1 && x.r <= r2 && x.c >= c1 && x.c <= c2)
+        .cloned()
+        .collect();
+    let src_links: Vec<CellLinkPayload> = src_sheet
+        .links
+        .iter()
+        .filter(|x| x.r >= r1 && x.r <= r2 && x.c >= c1 && x.c <= c2)
+        .cloned()
+        .collect();
+    let src_merges: Vec<MergeRange> = src_sheet
+        .merges
+        .iter()
+        .filter(|m| {
+            m.start_row >= r1
+                && m.start_row <= r2
+                && m.end_row >= r1
+                && m.end_row <= r2
+                && m.start_column >= c1
+                && m.start_column <= c2
+                && m.end_column >= c1
+                && m.end_column <= c2
+        })
+        .copied()
+        .collect();
+    let source_rect = rect_of(r1, c1, r2, c2);
+    let skipped_merges = if what == "all" {
+        src_sheet
+            .merges
+            .iter()
+            .filter(|m| {
+                !(m.start_row >= r1
+                    && m.start_row <= r2
+                    && m.end_row >= r1
+                    && m.end_row <= r2
+                    && m.start_column >= c1
+                    && m.start_column <= c2
+                    && m.end_column >= c1
+                    && m.end_column <= c2)
+                    && rect_intersects(
+                        &rect_of(m.start_row, m.start_column, m.end_row, m.end_column),
+                        &source_rect,
+                    )
+            })
+            .count()
+    } else {
+        0
+    };
+
+    let target = rect_of(dr, dc, dr + (h - 1) as u32, dc + (w - 1) as u32);
+    let in_target = |r: u32, c: u32| {
+        r >= target.start_row
+            && r <= target.end_row
+            && c >= target.start_column
+            && c <= target.end_column
+    };
+    let sh = &mut s.workbook.sheets[dst_idx];
+
+    // 目标格：all 整格删掉；values/formats 只清对应那一层，另一层留在原格上。
+    if what == "all" {
+        sh.cells.retain(|x| !in_target(x.r, x.c));
+    } else if what == "values" {
+        for x in &mut sh.cells {
+            if in_target(x.r, x.c) {
+                x.v = None;
+                x.f = None;
+            }
+        }
+        sh.cells
+            .retain(|x| !(in_target(x.r, x.c) && x.s.is_none() && x.v.is_none() && x.f.is_none()));
+    } else {
+        for x in &mut sh.cells {
+            if in_target(x.r, x.c) {
+                x.s = None;
+            }
+        }
+        sh.cells
+            .retain(|x| !(in_target(x.r, x.c) && x.s.is_none() && x.v.is_none() && x.f.is_none()));
+    }
+
+    let mut copied_cells = 0usize;
+    // 目标表在这之前刚做过 retain/清层，索引要在那之后再建；all 分支只 push 不查，用不上它
+    let mut didx = cell_index(sh);
+    for sc in &src_cells {
+        let nr = dr + (sc.r - r1);
+        let nc = dc + (sc.c - c1);
+        match what {
+            "all" => {
+                sh.cells.push(CellPayload {
+                    r: nr,
+                    c: nc,
+                    v: sc.v.clone(),
+                    f: sc.f.clone(),
+                    s: sc.s.clone(),
+                });
+                copied_cells += 1;
+            }
+            "values" => {
+                if sc.v.is_none() && sc.f.is_none() {
+                    continue;
+                }
+                match didx.get(&(nr, nc)).copied() {
+                    Some(k) => {
+                        sh.cells[k].v = sc.v.clone();
+                        sh.cells[k].f = sc.f.clone();
+                    }
+                    None => {
+                        didx.insert((nr, nc), sh.cells.len());
+                        sh.cells.push(CellPayload {
+                            r: nr,
+                            c: nc,
+                            v: sc.v.clone(),
+                            f: sc.f.clone(),
+                            s: None,
+                        });
+                    }
+                }
+                copied_cells += 1;
+            }
+            _ => {
+                let Some(style) = sc.s.clone() else { continue };
+                match didx.get(&(nr, nc)).copied() {
+                    Some(k) => sh.cells[k].s = Some(style),
+                    None => {
+                        didx.insert((nr, nc), sh.cells.len());
+                        sh.cells.push(CellPayload {
+                            r: nr,
+                            c: nc,
+                            v: None,
+                            f: None,
+                            s: Some(style),
+                        });
+                    }
+                }
+                copied_cells += 1;
+            }
+        }
+    }
+
+    let mut copied_notes = 0usize;
+    let mut copied_links = 0usize;
+    let mut copied_merges = 0usize;
+    if what == "all" {
+        sh.notes.retain(|n| !in_target(n.r, n.c));
+        for n in &src_notes {
+            sh.notes.push(CellNotePayload {
+                r: dr + (n.r - r1),
+                c: dc + (n.c - c1),
+                ..n.clone()
+            });
+            copied_notes += 1;
+        }
+        sh.links.retain(|l| !in_target(l.r, l.c));
+        for l in &src_links {
+            sh.links.push(CellLinkPayload {
+                r: dr + (l.r - r1),
+                c: dc + (l.c - c1),
+                ..l.clone()
+            });
+            copied_links += 1;
+        }
+        sh.merges.retain(|m| !rect_intersects(&rect_of(m.start_row, m.start_column, m.end_row, m.end_column), &target));
+        for m in &src_merges {
+            sh.merges.push(MergeRange {
+                start_row: dr + (m.start_row - r1),
+                start_column: dc + (m.start_column - c1),
+                end_row: dr + (m.end_row - r1),
+                end_column: dc + (m.end_column - c1),
+            });
+            copied_merges += 1;
+        }
+    }
+
+    s.dirty = true;
+    let covered = format!(
+        "{}:{}",
+        a1_of(dr, dc),
+        a1_of(dr + (h - 1) as u32, dc + (w - 1) as u32)
+    );
+    Ok(json!({
+        "sheet": src_name,
+        "range": a1,
+        "toSheet": dst_name,
+        "to": to,
+        "covered": covered,
+        "what": what,
+        "cells": copied_cells,
+        "notes": copied_notes,
+        "links": copied_links,
+        "merges": copied_merges,
+        "skippedMerges": skipped_merges,
+    }))
+}
+
+fn field_num(p: &Value, key: &str, lo: f64, hi: f64) -> Result<Option<f64>, CmdError> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_f64() {
+            Some(n) if n.is_finite() && n >= lo && n <= hi => Ok(Some(n)),
+            _ => Err(CmdError::BadArgs(format!("{key} 必须落在 [{lo},{hi}]"))),
+        },
+    }
+}
+
+fn cmd_rows_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let start = param(p, "start")?.as_u64().ok_or_else(|| CmdError::BadArgs("start 必须是 1 基整数".into()))?;
+    if start == 0 {
+        return Err(CmdError::BadArgs("start 是 1 基，不能是 0".into()));
+    }
+    let count = match p.get("count") {
+        None | Some(Value::Null) => 1u64,
+        Some(v) => v.as_u64().filter(|n| *n > 0).ok_or_else(|| CmdError::BadArgs("count 必须是正整数".into()))?,
+    };
+    let idx = (start - 1) as u32;
+    if u64::from(idx) + count > 1_048_576 {
+        return Err(CmdError::BadArgs("行号超出 Excel 上限 1048576".into()));
+    }
+    let height = field_num(p, "height", 1.0, 1000.0)?;
+    let hidden = match p.get("hidden") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(CmdError::BadArgs("hidden 必须是布尔".into())),
+    };
+    if height.is_none() && hidden.is_none() {
+        return Err(CmdError::BadArgs("height 与 hidden 至少要给一个".into()));
+    }
+    let sh = s.sheet_mut(&name)?;
+    for r in idx..idx + count as u32 {
+        if let Some(h) = height {
+            sh.row_heights.insert(r, h);
+        }
+        if let Some(h) = hidden {
+            if h {
+                if !sh.hidden_rows.contains(&r) {
+                    sh.hidden_rows.push(r);
+                }
+            } else {
+                sh.hidden_rows.retain(|x| *x != r);
+            }
+        }
+    }
+    sh.hidden_rows.sort_unstable();
+    sh.hidden_rows.dedup();
+    let hidden_now: Vec<u32> = sh.hidden_rows.iter().map(|x| x + 1).collect();
+    s.dirty = true;
+    Ok(json!({
+        "sheet": name, "start": start, "count": count,
+        "height": height, "hidden": hidden, "hiddenRows": hidden_now,
+    }))
+}
+
+fn cmd_cols_set(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let start = param(p, "start")?.as_u64().ok_or_else(|| CmdError::BadArgs("start 必须是 1 基整数".into()))?;
+    if start == 0 {
+        return Err(CmdError::BadArgs("start 是 1 基，不能是 0".into()));
+    }
+    let count = match p.get("count") {
+        None | Some(Value::Null) => 1u64,
+        Some(v) => v.as_u64().filter(|n| *n > 0).ok_or_else(|| CmdError::BadArgs("count 必须是正整数".into()))?,
+    };
+    let idx = (start - 1) as u32;
+    if u64::from(idx) + count > 16_384 {
+        return Err(CmdError::BadArgs("列号超出 Excel 上限 16384".into()));
+    }
+    let width = field_num(p, "width", 1.0, 2000.0)?;
+    let hidden = match p.get("hidden") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(CmdError::BadArgs("hidden 必须是布尔".into())),
+    };
+    if width.is_none() && hidden.is_none() {
+        return Err(CmdError::BadArgs("width 与 hidden 至少要给一个".into()));
+    }
+    let sh = s.sheet_mut(&name)?;
+    for c in idx..idx + count as u32 {
+        if let Some(w) = width {
+            sh.col_widths.insert(c, w);
+        }
+        if let Some(h) = hidden {
+            if h {
+                if !sh.hidden_cols.contains(&c) {
+                    sh.hidden_cols.push(c);
+                }
+            } else {
+                sh.hidden_cols.retain(|x| *x != c);
+            }
+        }
+    }
+    sh.hidden_cols.sort_unstable();
+    sh.hidden_cols.dedup();
+    let hidden_now: Vec<u32> = sh.hidden_cols.iter().map(|x| x + 1).collect();
+    s.dirty = true;
+    Ok(json!({
+        "sheet": name, "start": start, "count": count,
+        "width": width, "hidden": hidden, "hiddenCols": hidden_now,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// v0.378 区域清扫与查找替换（对标 GridCraft 的 clear_range / find_replace）
+// ---------------------------------------------------------------------------
+
+fn cmd_range_clear(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let a1 = param_str(p, "range")?.to_string();
+    let (r1, c1, r2, c2) = parse_range(&a1)?;
+    let what = p.get("what").and_then(|v| v.as_str()).unwrap_or("all");
+    if !matches!(what, "all" | "contents" | "formats" | "comments" | "hyperlinks") {
+        return Err(CmdError::BadArgs(
+            "what 只认 all / contents / formats / comments / hyperlinks".into(),
+        ));
+    }
+    let in_range = |r: u32, c: u32| r >= r1 && r <= r2 && c >= c1 && c <= c2;
+    let sh = s.sheet_mut(&name)?;
+    let mut cells = 0usize;
+    if what != "comments" && what != "hyperlinks" {
+        for cell in &mut sh.cells {
+            if !in_range(cell.r, cell.c) {
+                continue;
+            }
+            let had = cell.v.is_some() || cell.f.is_some() || cell.s.is_some();
+            match what {
+                "all" => {
+                    cell.v = None;
+                    cell.f = None;
+                    cell.s = None;
+                }
+                "contents" => {
+                    cell.v = None;
+                    cell.f = None;
+                }
+                "formats" => cell.s = None,
+                _ => {}
+            }
+            if had {
+                cells += 1;
+            }
+        }
+        // 清完只剩空壳的格子直接摘掉，别在文件里留一堆 <c/>
+        sh.cells
+            .retain(|c| !(in_range(c.r, c.c) && c.v.is_none() && c.f.is_none() && c.s.is_none()));
+    }
+    let notes_before = sh.notes.len();
+    let links_before = sh.links.len();
+    if what == "all" || what == "comments" {
+        sh.notes.retain(|n| !in_range(n.r, n.c));
+    }
+    if what == "all" || what == "hyperlinks" {
+        sh.links.retain(|l| !in_range(l.r, l.c));
+    }
+    let notes_removed = notes_before - sh.notes.len();
+    let links_removed = links_before - sh.links.len();
+    if cells > 0 || notes_removed > 0 || links_removed > 0 {
+        s.dirty = true;
+    }
+    Ok(json!({
+        "sheet": name, "range": a1, "what": what, "cells": cells,
+        "notesRemoved": notes_removed, "linksRemoved": links_removed,
+    }))
+}
+
+/// 一段文本里的替换：wholeCell 只认整格相等；matchCase=false 时按字符做大小写不敏感，
+/// 保留原文里没命中的那段。返回（新串, 命中次数）。
+fn replace_in_text(text: &str, find: &str, rep: &str, match_case: bool, whole: bool) -> (String, usize) {
+    if find.is_empty() {
+        return (text.to_string(), 0);
+    }
+    if whole {
+        let same = if match_case {
+            text == find
+        } else {
+            text.to_lowercase() == find.to_lowercase()
+        };
+        return if same { (rep.to_string(), 1) } else { (text.to_string(), 0) };
+    }
+    let hay: Vec<char> = text.chars().collect();
+    let ndl: Vec<char> = find.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let mut hits = 0usize;
+    while i < hay.len() {
+        let mut hit = i + ndl.len() <= hay.len();
+        if hit {
+            for k in 0..ndl.len() {
+                let a = hay[i + k];
+                let b = ndl[k];
+                let eq = if match_case { a == b } else { a.to_lowercase().eq(b.to_lowercase()) };
+                if !eq {
+                    hit = false;
+                    break;
+                }
+            }
+        }
+        if hit {
+            out.push_str(rep);
+            i += ndl.len();
+            hits += 1;
+        } else {
+            out.push(hay[i]);
+            i += 1;
+        }
+    }
+    (out, hits)
+}
+
+fn cmd_range_replace(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let find = param_str(p, "find")?.to_string();
+    if find.is_empty() {
+        return Err(CmdError::BadArgs("find 不能是空串".into()));
+    }
+    let rep = p.get("replace").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let match_case = p.get("matchCase").and_then(|v| v.as_bool()).unwrap_or(false);
+    let whole = p.get("wholeCell").and_then(|v| v.as_bool()).unwrap_or(false);
+    let in_formulas = p.get("inFormulas").and_then(|v| v.as_bool()).unwrap_or(false);
+    let sh = s.sheet_mut(&name)?;
+    let (r1, c1, r2, c2) = match p.get("range").and_then(|v| v.as_str()) {
+        Some(a1) => parse_range(a1)?,
+        None => {
+            if sh.cells.is_empty() {
+                return Ok(json!({ "sheet": name, "range": "", "replacements": 0, "cells": 0, "inFormulas": in_formulas }));
+            }
+            let r1 = sh.cells.iter().map(|c| c.r).min().unwrap_or(0);
+            let c1 = sh.cells.iter().map(|c| c.c).min().unwrap_or(0);
+            let r2 = sh.cells.iter().map(|c| c.r).max().unwrap_or(0);
+            let c2 = sh.cells.iter().map(|c| c.c).max().unwrap_or(0);
+            (r1, c1, r2, c2)
+        }
+    };
+    let mut replacements = 0usize;
+    let mut cells = 0usize;
+    for cell in &mut sh.cells {
+        if cell.r < r1 || cell.r > r2 || cell.c < c1 || cell.c > c2 {
+            continue;
+        }
+        if in_formulas {
+            if let Some(f) = cell.f.as_mut() {
+                let (nf, n) = replace_in_text(f, &find, &rep, match_case, whole);
+                if n > 0 {
+                    *f = nf;
+                    replacements += n;
+                    cells += 1;
+                }
+            }
+        } else if let Some(Value::String(t)) = cell.v.as_mut() {
+            let (nt, n) = replace_in_text(t, &find, &rep, match_case, whole);
+            if n > 0 {
+                *t = nt;
+                replacements += n;
+                cells += 1;
+            }
+        }
+    }
+    if replacements > 0 {
+        s.dirty = true;
+    }
+    Ok(json!({
+        "sheet": name,
+        "range": format!("{}:{}", a1_of(r1, c1), a1_of(r2, c2)),
+        "replacements": replacements, "cells": cells, "inFormulas": in_formulas,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// v0.377 工作表结构族（对标 GridCraft 的 sheet.add/rename/delete/duplicate/reorder）
+// ---------------------------------------------------------------------------
+
+/// Excel 的表名分寸：非空、≤31 字、不含 `[]:*?/\`、不以单引号收尾。
+fn check_sheet_name(name: &str) -> Result<(), CmdError> {
+    let t = name.trim();
+    if t.is_empty() {
+        return Err(CmdError::BadArgs("表名不能为空".into()));
+    }
+    if t.chars().count() > 31 {
+        return Err(CmdError::BadArgs("表名最长 31 个字符".into()));
+    }
+    if t.chars().any(|c| matches!(c, '[' | ']' | ':' | '*' | '?' | '/' | '\\')) {
+        return Err(CmdError::BadArgs("表名不能含 [ ] : * ? / \\ 这几个字符".into()));
+    }
+    if t.starts_with('\'') || t.ends_with('\'') {
+        return Err(CmdError::BadArgs("表名不能以单引号开头或结尾".into()));
+    }
+    Ok(())
+}
+
+/// 表名比对的唯一口径：Excel 表名大小写不敏感，中文按原样比。
+fn same_sheet_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn sheet_name_taken(wb: &WorkbookPayload, name: &str, except: Option<&str>) -> bool {
+    wb.sheets
+        .iter()
+        .any(|s| Some(s.name.as_str()) != except && same_sheet_name(&s.name, name))
+}
+
+fn default_sheet_name(wb: &WorkbookPayload) -> String {
+    for n in 1..=9999u32 {
+        let cand = format!("Sheet{n}");
+        if !sheet_name_taken(wb, &cand, None) {
+            return cand;
+        }
+    }
+    "Sheet".to_string()
+}
+
+/// 复制出来的默认名：`原名 (2)`、`原名 (3)`…… 超 31 字时截原名让位给后缀。
+fn default_copy_name(wb: &WorkbookPayload, base: &str) -> String {
+    for n in 2..=9999u32 {
+        let suffix = format!(" ({n})");
+        let keep: String = base
+            .chars()
+            .take(31usize.saturating_sub(suffix.chars().count()))
+            .collect();
+        let cand = format!("{keep}{suffix}");
+        if !sheet_name_taken(wb, &cand, None) {
+            return cand;
+        }
+    }
+    base.to_string()
+}
+
+/// 写进公式里的表名：只有「字母/下划线开头，且全是字母数字下划线点」才裸写，其余加引号。
+fn quote_sheet_name(name: &str) -> String {
+    let mut it = name.chars();
+    let simple = it
+        .next()
+        .map(|c| c.is_alphabetic() || c == '_')
+        .unwrap_or(false)
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+    if simple {
+        name.to_string()
+    } else {
+        format!("'{}'", name.replace('\'', "''"))
+    }
+}
+
+/// 把公式里的 `旧表名!` / `'旧 表名'!` 换成新名，**不进双引号字面量**。
+/// 返回（新公式, 替换次数）。删除表时用 old→old 只数不换，算「悬空公式」。
+fn rewrite_sheet_refs(src: &str, old: &str, new: &str) -> (String, usize) {
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len() + 8);
+    let mut i = 0usize;
+    let mut hits = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            out.push(c);
+            i += 1;
+            while i < chars.len() {
+                let d = chars[i];
+                out.push(d);
+                i += 1;
+                if d == '"' {
+                    if i < chars.len() && chars[i] == '"' {
+                        out.push('"');
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c == '\'' {
+            let start = i;
+            i += 1;
+            let mut name = String::new();
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '\'' {
+                    if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                        name.push('\'');
+                        i += 2;
+                    } else {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    name.push(chars[i]);
+                    i += 1;
+                }
+            }
+            if closed && i < chars.len() && chars[i] == '!' {
+                i += 1;
+                if same_sheet_name(&name, old) {
+                    out.push_str(&quote_sheet_name(new));
+                    out.push('!');
+                    hits += 1;
+                } else {
+                    out.extend(chars[start..i].iter());
+                }
+                continue;
+            }
+            out.extend(chars[start..i].iter());
+            continue;
+        }
+        if c.is_alphabetic() || c == '_' {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '.') {
+                i += 1;
+            }
+            if i < chars.len() && chars[i] == '!' {
+                let name: String = chars[start..i].iter().collect();
+                i += 1;
+                if same_sheet_name(&name, old) {
+                    out.push_str(&quote_sheet_name(new));
+                    out.push('!');
+                    hits += 1;
+                } else {
+                    out.extend(chars[start..i].iter());
+                }
+                continue;
+            }
+            out.extend(chars[start..i].iter());
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    (out, hits)
+}
+
+fn rewrite_book_refs(wb: &mut WorkbookPayload, old: &str, new: &str) -> usize {
+    let mut hits = 0usize;
+    for sh in &mut wb.sheets {
+        for cell in &mut sh.cells {
+            if let Some(old_f) = cell.f.take() {
+                let (nf, n) = rewrite_sheet_refs(&old_f, old, new);
+                if n > 0 {
+                    hits += n;
+                    cell.f = Some(nf);
+                } else {
+                    cell.f = Some(old_f);
+                }
+            }
+        }
+    }
+    hits
+}
+
+fn param_sheet_name(p: &Value, key: &str) -> Result<String, CmdError> {
+    let name = param_str(p, key)?.to_string();
+    check_sheet_name(&name)?;
+    Ok(name)
+}
+
+fn cmd_sheet_add(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = match p.get("name").and_then(|v| v.as_str()) {
+        Some(n) => {
+            check_sheet_name(n)?;
+            if sheet_name_taken(&s.workbook, n, None) {
+                return Err(CmdError::BadArgs(format!("表名已存在: {n}")));
+            }
+            n.to_string()
+        }
+        None => default_sheet_name(&s.workbook),
+    };
+    let len = s.workbook.sheets.len();
+    let index = match p.get("index") {
+        None => len,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| CmdError::BadArgs("index 必须是非负整数".into()))? as usize,
+    };
+    if index > len {
+        return Err(CmdError::BadArgs(format!("index 超出范围 0..={len}")));
+    }
+    s.workbook
+        .sheets
+        .insert(index, SheetPayload { name: name.clone(), ..Default::default() });
+    s.dirty = true;
+    Ok(json!({
+        "sheet": name, "index": index,
+        "sheets": s.workbook.sheets.iter().map(|x| &x.name).collect::<Vec<_>>(),
+    }))
+}
+
+fn cmd_sheet_rename(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let old = param_str(p, "sheet")?.to_string();
+    let new = param_sheet_name(p, "name")?;
+    let pos = s
+        .workbook
+        .sheets
+        .iter()
+        .position(|x| x.name == old)
+        .ok_or_else(|| CmdError::NoSheet(old.clone()))?;
+    if sheet_name_taken(&s.workbook, &new, Some(&old)) {
+        return Err(CmdError::BadArgs(format!("表名已存在: {new}")));
+    }
+    // 先把所有公式里的旧名换掉，再改表名——反过来的话扫描时已经找不到旧名
+    let formulas = rewrite_book_refs(&mut s.workbook, &old, &new);
+    s.workbook.sheets[pos].name = new.clone();
+    s.dirty = true;
+    Ok(json!({
+        "sheet": new, "renamedFrom": old, "formulas": formulas,
+        "sheets": s.workbook.sheets.iter().map(|x| &x.name).collect::<Vec<_>>(),
+    }))
+}
+
+fn cmd_sheet_delete(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let pos = s
+        .workbook
+        .sheets
+        .iter()
+        .position(|x| x.name == name)
+        .ok_or_else(|| CmdError::NoSheet(name.clone()))?;
+    if s.workbook.sheets.len() == 1 {
+        return Err(CmdError::BadArgs("不能删掉最后一枚工作表".into()));
+    }
+    // old→old 只数不换：告诉调用方有多少公式会悬空（本轮不把引用改写成 #REF!）。
+    // 只数「留下来的表」——被删表自己身上的公式跟着表一起走，不算悬空。
+    let mut dangling = 0usize;
+    for sh in s.workbook.sheets.iter().filter(|x| x.name != name) {
+        for cell in &sh.cells {
+            if let Some(f) = &cell.f {
+                dangling += rewrite_sheet_refs(f, &name, &name).1;
+            }
+        }
+    }
+    s.workbook.sheets.remove(pos);
+    s.dirty = true;
+    Ok(json!({
+        "sheet": name, "deleted": true, "danglingFormulas": dangling,
+        "sheets": s.workbook.sheets.iter().map(|x| &x.name).collect::<Vec<_>>(),
+    }))
+}
+
+fn cmd_sheet_duplicate(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let from = param_str(p, "sheet")?.to_string();
+    let src_pos = s
+        .workbook
+        .sheets
+        .iter()
+        .position(|x| x.name == from)
+        .ok_or_else(|| CmdError::NoSheet(from.clone()))?;
+    let name = match p.get("name").and_then(|v| v.as_str()) {
+        Some(n) => {
+            check_sheet_name(n)?;
+            if sheet_name_taken(&s.workbook, n, None) {
+                return Err(CmdError::BadArgs(format!("表名已存在: {n}")));
+            }
+            n.to_string()
+        }
+        None => default_copy_name(&s.workbook, &from),
+    };
+    let len = s.workbook.sheets.len();
+    let index = match p.get("index") {
+        None => src_pos + 1,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| CmdError::BadArgs("index 必须是非负整数".into()))? as usize,
+    };
+    if index > len {
+        return Err(CmdError::BadArgs(format!("index 超出范围 0..={len}")));
+    }
+    let mut copy = s.workbook.sheets[src_pos].clone();
+    copy.name = name.clone();
+    // 复制品内部指向自己那一半要跟着改名；指向别的表原样留着
+    let mut formulas = 0usize;
+    for cell in &mut copy.cells {
+        if let Some(old_f) = cell.f.take() {
+            let (nf, n) = rewrite_sheet_refs(&old_f, &from, &name);
+            if n > 0 {
+                formulas += n;
+                cell.f = Some(nf);
+            } else {
+                cell.f = Some(old_f);
+            }
+        }
+    }
+    let cells = copy.cells.len();
+    s.workbook.sheets.insert(index, copy);
+    s.dirty = true;
+    Ok(json!({
+        "sheet": name, "duplicatedFrom": from, "index": index, "cells": cells, "formulas": formulas,
+        "sheets": s.workbook.sheets.iter().map(|x| &x.name).collect::<Vec<_>>(),
+    }))
+}
+
+fn cmd_sheet_move(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
+    let name = param_str(p, "sheet")?.to_string();
+    let pos = s
+        .workbook
+        .sheets
+        .iter()
+        .position(|x| x.name == name)
+        .ok_or_else(|| CmdError::NoSheet(name.clone()))?;
+    let len = s.workbook.sheets.len();
+    let index = param(p, "index")?
+        .as_u64()
+        .ok_or_else(|| CmdError::BadArgs("index 必须是非负整数".into()))? as usize;
+    if index >= len {
+        return Err(CmdError::BadArgs(format!("index 超出范围 0..={}", len - 1)));
+    }
+    if pos != index {
+        let sh = s.workbook.sheets.remove(pos);
+        s.workbook.sheets.insert(index, sh);
+        s.dirty = true;
+    }
+    Ok(json!({
+        "sheet": name, "index": index,
+        "sheets": s.workbook.sheets.iter().map(|x| &x.name).collect::<Vec<_>>(),
+    }))
 }
 
 /// workbook.recalc：把整本工作簿所有公式格现算一遍，把数值结果写回缓存 v。
@@ -2949,11 +5383,25 @@ fn read_matrix(
     r2: u32,
     c2: u32,
 ) -> Result<Vec<Vec<Val>>, CmdError> {
-    let mut rows = Vec::new();
+    let index = cell_index(sheet);
+    let mut rows = Vec::with_capacity((r2 - r1 + 1) as usize);
     for r in r1..=r2 {
-        let mut row = Vec::new();
+        let mut row = Vec::with_capacity((c2 - c1 + 1) as usize);
         for c in c1..=c2 {
-            row.push(cell_val(book, sheet, r, c, &mut HashSet::new())?);
+            let v = match index.get(&(r, c)) {
+                None => Val::Num(0.0),
+                Some(&i) => {
+                    let cp = &sheet.cells[i];
+                    // 无公式的格直接取缓存值——与 cell_val 的非公式分支同义，省掉一次按坐标的线性查找。
+                    // 公式格仍走完整求值（循环检测与跨表引用都在那条路上）。
+                    if cp.f.is_some() {
+                        cell_val(book, sheet, r, c, &mut HashSet::new())?
+                    } else {
+                        cp.v.as_ref().map(json_to_val).unwrap_or(Val::Num(0.0))
+                    }
+                }
+            };
+            row.push(v);
         }
         rows.push(row);
     }
@@ -3046,9 +5494,47 @@ pub fn catalog() -> Vec<CommandSpec> {
         CommandSpec { id: "functions.list", label: "列举可用函数", run: cmd_functions },
         CommandSpec { id: "workbook.info", label: "工作簿信息", run: cmd_info },
         CommandSpec { id: "sheet.list", label: "列举工作表", run: cmd_sheet_list },
+        CommandSpec { id: "sheet.add", label: "新建工作表（可指定名字与插入位置）", run: cmd_sheet_add },
+        CommandSpec { id: "sheet.rename", label: "重命名工作表并跟改公式里的表名", run: cmd_sheet_rename },
+        CommandSpec { id: "sheet.delete", label: "删除工作表（报悬空公式数）", run: cmd_sheet_delete },
+        CommandSpec { id: "sheet.duplicate", label: "复制工作表（可指定新名与位置）", run: cmd_sheet_duplicate },
+        CommandSpec { id: "sheet.move", label: "调整工作表顺序", run: cmd_sheet_move },
         CommandSpec { id: "range.read", label: "读单元格区域", run: cmd_read },
         CommandSpec { id: "cell.set", label: "写单个单元格", run: cmd_set },
         CommandSpec { id: "range.write", label: "批量写区域（值/公式）", run: cmd_write_range },
+        CommandSpec { id: "range.format", label: "区域格式（粗斜体/字号/字族/颜色/数字格式/对齐/换行/边框）", run: cmd_format },
+        CommandSpec { id: "range.clear", label: "区域清扫（内容/格式/批注/链接）", run: cmd_range_clear },
+        CommandSpec { id: "range.replace", label: "区域查找替换（可选大小写/整格/公式）", run: cmd_range_replace },
+        CommandSpec { id: "range.merge", label: "合并单元格区域", run: cmd_range_merge },
+        CommandSpec { id: "range.unmerge", label: "取消与区域相交的合并", run: cmd_range_unmerge },
+        CommandSpec { id: "range.copy", label: "复制区域（值/公式/样式/批注/链接/合并；可跨表）", run: cmd_range_copy },
+        CommandSpec { id: "rows.set", label: "行高/隐藏（1 基 start + count）", run: cmd_rows_set },
+        CommandSpec { id: "cols.set", label: "列宽/隐藏（1 基 start + count）", run: cmd_cols_set },
+        CommandSpec { id: "note.set", label: "写单元格批注（同格再写即改）", run: cmd_note_set },
+        CommandSpec { id: "note.list", label: "列批注（可按区域过滤）", run: cmd_note_list },
+        CommandSpec { id: "link.set", label: "写单元格超链接（url 或本簿 location）", run: cmd_link_set },
+        CommandSpec { id: "link.list", label: "列超链接（可按区域过滤）", run: cmd_link_list },
+        CommandSpec { id: "validation.set", label: "写数据验证（list/whole/decimal/textLength/date/custom）", run: cmd_validation_set },
+        CommandSpec { id: "validation.list", label: "列数据验证（可按区域过滤）", run: cmd_validation_list },
+        CommandSpec { id: "validation.clear", label: "清与区域相交的数据验证", run: cmd_validation_clear },
+        CommandSpec { id: "condfmt.add", label: "加条件格式（cell/colorScale/dataBar/iconSet）", run: cmd_condfmt_add },
+        CommandSpec { id: "condfmt.list", label: "列条件格式（可按区域过滤）", run: cmd_condfmt_list },
+        CommandSpec { id: "condfmt.clear", label: "清与区域相交的条件格式", run: cmd_condfmt_clear },
+        CommandSpec { id: "print.get", label: "读打印设置", run: cmd_print_get },
+        CommandSpec { id: "print.set", label: "改打印设置（增量，null 清字段）", run: cmd_print_set },
+        CommandSpec { id: "print.clear", label: "清整张表的打印设置", run: cmd_print_clear },
+        CommandSpec { id: "name.set", label: "定义/替换命名区域（工作簿级或工作表级）", run: cmd_name_set },
+        CommandSpec { id: "name.list", label: "列命名区域（按作用域与名字排序）", run: cmd_name_list },
+        CommandSpec { id: "name.delete", label: "删除指定作用域的命名区域", run: cmd_name_delete },
+        CommandSpec { id: "freeze.get", label: "读冻结窗格（rows/cols 与可滚动区左上格）", run: cmd_freeze_get },
+        CommandSpec { id: "freeze.set", label: "设冻结窗格（rows/cols 均 0 基计数）", run: cmd_freeze_set },
+        CommandSpec { id: "freeze.clear", label: "清冻结窗格", run: cmd_freeze_clear },
+        CommandSpec { id: "filter.get", label: "读自动筛选（区域/列条件/被筛掉行）", run: cmd_filter_get },
+        CommandSpec { id: "filter.set", label: "设自动筛选（区域 + 列条件）", run: cmd_filter_set },
+        CommandSpec { id: "filter.clear", label: "清自动筛选并放回筛掉的行", run: cmd_filter_clear },
+        CommandSpec { id: "workbook.create", label: "新建空工作簿（内存，存盘由调用方做）", run: cmd_workbook_create },
+        CommandSpec { id: "workbook.exportCsv", label: "把一张表导出成 CSV", run: cmd_export_csv },
+        CommandSpec { id: "cell.get", label: "读单格：值/公式/样式/批注/链接/规则", run: cmd_cell_get },
         CommandSpec { id: "formula.eval", label: "求值公式", run: cmd_eval },
         CommandSpec { id: "workbook.recalc", label: "全表重算（公式结果写回缓存）", run: cmd_recalc },
         CommandSpec { id: "flash.fill", label: "快速填充（从例子推断变换）", run: cmd_flash_fill },
@@ -3929,6 +6415,859 @@ mod tests {
     }
 
     #[test]
+    fn range_format_merges_and_clears() {
+        let mut s = session(vec![(0, 0, json!(1), None), (1, 0, json!(2), None)]);
+        // A2 先带一枚底色：后面的 patch 不能把它洗掉
+        s.workbook.sheets[0].cells[1].s = Some(crate::xlsx::CellStyle {
+            bg: Some("#eeeeee".into()),
+            ..Default::default()
+        });
+        let r = execute(
+            &mut s,
+            "range.format",
+            &json!({
+                "sheet":"Sheet1","range":"A1:B2",
+                "bold":true,"fontSize":14,"fontColor":"#FF0000","numberFormat":"0.00",
+                "horizontalAlign":"center","wrapText":true,"border":"thin"
+            }),
+        )
+        .unwrap();
+        assert_eq!(r["cells"], 4);
+        assert_eq!(r["covered"], "A1:B2");
+        assert_eq!(r["fields"].as_array().unwrap().len(), 7);
+        // 空 B1/B2 也长出「只带样式」的格
+        let sh = &s.workbook.sheets[0];
+        assert_eq!(sh.cells.len(), 4);
+        for cell in &sh.cells {
+            let st = cell.s.as_ref().expect("每格都该有样式");
+            assert!(st.bl && st.wb);
+            assert_eq!(st.fs, Some(14.0));
+            assert_eq!(st.cl.as_deref(), Some("#ff0000"));
+            assert_eq!(st.ho.as_deref(), Some("center"));
+            assert_eq!(st.nf.as_deref(), Some("0.00"));
+            let bd = st.bd.as_ref().expect("四边都该有线型");
+            assert!(bd.t.as_ref().unwrap().s.as_deref() == Some("thin"));
+            assert!(bd.l.as_ref().unwrap().s.as_deref() == Some("thin"));
+        }
+        // A2 原有底色仍在
+        let a2 = sh.cells.iter().find(|x| x.r == 1 && x.c == 0).unwrap();
+        assert_eq!(a2.s.as_ref().unwrap().bg.as_deref(), Some("#eeeeee"));
+        // 显式 null 只清 bold，其余字段留着
+        execute(&mut s, "range.format", &json!({"sheet":"Sheet1","range":"A1","bold":null})).unwrap();
+        let a1 = s.workbook.sheets[0].cells.iter().find(|x| x.r == 0 && x.c == 0).unwrap();
+        let st = a1.s.as_ref().unwrap();
+        assert!(!st.bl);
+        assert_eq!(st.fs, Some(14.0));
+        // 空 patch 不能悄悄成功
+        assert!(execute(&mut s, "range.format", &json!({"sheet":"Sheet1","range":"A1"})).is_err());
+        assert!(execute(
+            &mut s,
+            "range.format",
+            &json!({"sheet":"Sheet1","range":"A1","horizontalAlign":"middle"})
+        )
+        .is_err());
+        assert!(execute(
+            &mut s,
+            "range.format",
+            &json!({"sheet":"Sheet1","range":"A1","fontColor":"red"})
+        )
+        .is_err());
+        assert!(execute(
+            &mut s,
+            "range.format",
+            &json!({"sheet":"Sheet1","range":"A1","fontSize":0})
+        )
+        .is_err());
+        assert!(execute(
+            &mut s,
+            "range.format",
+            &json!({"sheet":"Sheet1","range":"A1","border":"wavy"})
+        )
+        .is_err());
+        // 大区域要挡住，不能按格铺开
+        assert!(execute(
+            &mut s,
+            "range.format",
+            &json!({"sheet":"Sheet1","range":"A1:A200000","bold":true})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn range_read_styles_matrix() {
+        let mut s = session(vec![(0, 0, json!(3), None)]);
+        execute(
+            &mut s,
+            "range.format",
+            &json!({"sheet":"Sheet1","range":"A1","italic":true,"fillColor":"#abc"}),
+        )
+        .unwrap();
+        let r = execute(
+            &mut s,
+            "range.read",
+            &json!({"sheet":"Sheet1","range":"A1:A2","styles":true}),
+        )
+        .unwrap();
+        assert_eq!(r["styles"][0][0]["it"], json!(true));
+        assert_eq!(r["styles"][0][0]["bg"], json!("#aabbcc"));
+        assert_eq!(r["styles"][1][0], Value::Null);
+        // 不传 styles 时输出形状不变
+        let plain = execute(&mut s, "range.read", &json!({"sheet":"Sheet1","range":"A1"})).unwrap();
+        assert!(plain.get("styles").is_none());
+    }
+
+    #[test]
+    fn range_clear_and_replace() {
+        let mut s = session(vec![
+            (0, 0, json!("Apple"), None),
+            (0, 1, json!("apple pie"), None),
+            (1, 0, json!("APPLE"), None),
+            (1, 1, json!(0), Some("=A1".into())),
+        ]);
+        execute(
+            &mut s,
+            "range.format",
+            &json!({"sheet":"Sheet1","range":"A1","fillColor":"#abc","bold":true}),
+        )
+        .unwrap();
+        // 批注/链接各一枚，验证 comments/hyperlinks 两档只清自己那一味
+        s.workbook.sheets[0].notes.push(crate::xlsx::CellNotePayload {
+            r: 0,
+            c: 0,
+            text: "n".into(),
+            ..Default::default()
+        });
+        s.workbook.sheets[0].links.push(crate::xlsx::CellLinkPayload {
+            r: 0,
+            c: 0,
+            url: Some("https://example.com".into()),
+            ..Default::default()
+        });
+        let cnote = execute(
+            &mut s,
+            "range.clear",
+            &json!({"sheet":"Sheet1","range":"A1:B2","what":"comments"}),
+        )
+        .unwrap();
+        assert_eq!(cnote["notesRemoved"], 1);
+        assert_eq!(cnote["linksRemoved"], 0);
+        let clink = execute(
+            &mut s,
+            "range.clear",
+            &json!({"sheet":"Sheet1","range":"A1:B2","what":"hyperlinks"}),
+        )
+        .unwrap();
+        assert_eq!(clink["linksRemoved"], 1);
+        // 清内容：字与公式走，样式留
+        let c1 = execute(
+            &mut s,
+            "range.clear",
+            &json!({"sheet":"Sheet1","range":"A1:B2","what":"contents"}),
+        )
+        .unwrap();
+        assert_eq!(c1["cells"], 4);
+        let a1 = s.workbook.sheets[0].cells.iter().find(|x| x.r == 0 && x.c == 0).unwrap();
+        assert!(a1.v.is_none() && a1.f.is_none());
+        assert_eq!(a1.s.as_ref().unwrap().bg.as_deref(), Some("#aabbcc"));
+        // 清格式：样式走，内容不动（先写回一枚值）
+        execute(&mut s, "cell.set", &json!({"sheet":"Sheet1","cell":"A1","value":"keep"})).unwrap();
+        let c2 = execute(
+            &mut s,
+            "range.clear",
+            &json!({"sheet":"Sheet1","range":"A1","what":"formats"}),
+        )
+        .unwrap();
+        assert_eq!(c2["cells"], 1);
+        let a1b = s.workbook.sheets[0].cells.iter().find(|x| x.r == 0 && x.c == 0).unwrap();
+        assert_eq!(a1b.v, Some(json!("keep")));
+        assert!(a1b.s.is_none());
+        // 非法 what
+        assert!(execute(&mut s, "range.clear", &json!({"sheet":"Sheet1","range":"A1","what":"colors"})).is_err());
+        // 替换：默认大小写不敏感、不碰公式
+        execute(
+            &mut s,
+            "range.write",
+            &json!({"sheet":"Sheet1","range":"A1:B2","values":[["Apple","apple pie"],["APPLE","=A1"]]}),
+        )
+        .unwrap();
+        let rep = execute(
+            &mut s,
+            "range.replace",
+            &json!({"sheet":"Sheet1","range":"A1:B2","find":"apple","replace":"Pear"}),
+        )
+        .unwrap();
+        assert_eq!(rep["replacements"], 3);
+        assert_eq!(rep["cells"], 3);
+        let vals = execute(&mut s, "range.read", &json!({"sheet":"Sheet1","range":"A1:B2"})).unwrap();
+        assert_eq!(vals["values"][0][0], json!("Pear"));
+        assert_eq!(vals["values"][0][1], json!("Pear pie"));
+        assert_eq!(vals["values"][1][0], json!("Pear"));
+        let b2 = s.workbook.sheets[0].cells.iter().find(|x| x.r == 1 && x.c == 1).unwrap();
+        assert_eq!(b2.f.as_deref(), Some("=A1"));
+        // wholeCell 只认整格
+        let rep2 = execute(
+            &mut s,
+            "range.replace",
+            &json!({"sheet":"Sheet1","range":"A1:B2","find":"pear pie","replace":"Tart","wholeCell":true}),
+        )
+        .unwrap();
+        assert_eq!(rep2["replacements"], 1);
+        // matchCase 只认大写 P 的那两格
+        let rep3 = execute(
+            &mut s,
+            "range.replace",
+            &json!({"sheet":"Sheet1","range":"A1:B1","find":"Pear","replace":"Plum","matchCase":true}),
+        )
+        .unwrap();
+        assert_eq!(rep3["replacements"], 1);
+        // 公式里替换
+        let rep4 = execute(
+            &mut s,
+            "range.replace",
+            &json!({"sheet":"Sheet1","range":"B2","find":"A1","replace":"B1","inFormulas":true}),
+        )
+        .unwrap();
+        assert_eq!(rep4["replacements"], 1);
+        let b2b = s.workbook.sheets[0].cells.iter().find(|x| x.r == 1 && x.c == 1).unwrap();
+        assert_eq!(b2b.f.as_deref(), Some("=B1"));
+        // 空 find 要报错
+        assert!(execute(&mut s, "range.replace", &json!({"sheet":"Sheet1","find":"","replace":"x"})).is_err());
+    }
+
+    #[test]
+    fn range_copy_commands() {
+        let mut s = session(vec![
+            (0, 0, json!("甲"), None),
+            (0, 1, json!(90), None),
+            (1, 0, json!("乙"), None),
+            (1, 1, json!(0), Some("=A1".into())),
+        ]);
+        execute(&mut s, "sheet.add", &json!({"name":"Data"})).unwrap();
+        execute(&mut s, "range.format", &json!({"sheet":"Sheet1","range":"A1:B1","bold":true})).unwrap();
+        execute(&mut s, "note.set", &json!({"sheet":"Sheet1","cell":"A1","text":"源批注"})).unwrap();
+        execute(&mut s, "link.set", &json!({"sheet":"Sheet1","cell":"B1","url":"https://example.com"})).unwrap();
+        execute(&mut s, "range.merge", &json!({"sheet":"Sheet1","range":"A1:B1"})).unwrap();
+
+        // all：值与公式、样式、批注、链接、合并区一起跨表搬
+        let all = execute(&mut s, "range.copy", &json!({
+            "sheet":"Sheet1","range":"A1:B2","toSheet":"Data","to":"D4"
+        })).unwrap();
+        assert_eq!(all["what"], "all");
+        assert_eq!(all["covered"], "D4:E5");
+        assert_eq!(all["cells"], 4);
+        assert_eq!(all["notes"], 1);
+        assert_eq!(all["links"], 1);
+        assert_eq!(all["merges"], 1);
+        let one = execute(&mut s, "cell.get", &json!({"sheet":"Data","cell":"D4"})).unwrap();
+        assert_eq!(one["value"], "甲");
+        assert_eq!(one["style"]["bl"], true);
+        assert_eq!(one["note"]["text"], "源批注");
+        let link = execute(&mut s, "cell.get", &json!({"sheet":"Data","cell":"E4"})).unwrap();
+        assert_eq!(link["link"]["url"], "https://example.com");
+        let f = execute(&mut s, "cell.get", &json!({"sheet":"Data","cell":"E5"})).unwrap();
+        assert_eq!(f["formula"], "=A1");
+
+        // values：只搬值与公式，目标已有样式留下；批注/链接/合并区不跟
+        execute(&mut s, "range.format", &json!({"sheet":"Data","range":"G4","italic":true})).unwrap();
+        let vals = execute(&mut s, "range.copy", &json!({
+            "sheet":"Sheet1","range":"A1:B2","toSheet":"Data","to":"G4","what":"values"
+        })).unwrap();
+        assert_eq!(vals["notes"], 0);
+        assert_eq!(vals["links"], 0);
+        assert_eq!(vals["merges"], 0);
+        let g4 = execute(&mut s, "cell.get", &json!({"sheet":"Data","cell":"G4"})).unwrap();
+        assert_eq!(g4["value"], "甲");
+        assert_eq!(g4["style"]["it"], true);
+        assert_eq!(g4["note"], Value::Null);
+
+        // formats：只搬样式，目标原值留下
+        execute(&mut s, "cell.set", &json!({"sheet":"Data","cell":"J4","value":"保留"})).unwrap();
+        let fmts = execute(&mut s, "range.copy", &json!({
+            "sheet":"Sheet1","range":"A1:B2","toSheet":"Data","to":"J4","what":"formats"
+        })).unwrap();
+        assert_eq!(fmts["cells"], 2);
+        let j4 = execute(&mut s, "cell.get", &json!({"sheet":"Data","cell":"J4"})).unwrap();
+        assert_eq!(j4["value"], "保留");
+        assert_eq!(j4["style"]["bl"], true);
+
+        // 同表重叠：先克隆源再清目标，不能把源格扫掉
+        let overlap = execute(&mut s, "range.copy", &json!({
+            "sheet":"Sheet1","range":"A1:B2","to":"B2","what":"values"
+        })).unwrap();
+        assert_eq!(overlap["cells"], 4);
+        let b2 = execute(&mut s, "cell.get", &json!({"sheet":"Sheet1","cell":"B2"})).unwrap();
+        assert_eq!(b2["value"], "甲");
+
+        // 源合并区只探进源矩形一半就不复制，报在 skippedMerges 上
+        execute(&mut s, "range.merge", &json!({"sheet":"Sheet1","range":"A3:B3"})).unwrap();
+        let partial = execute(&mut s, "range.copy", &json!({
+            "sheet":"Sheet1","range":"A3","toSheet":"Data","to":"M4"
+        })).unwrap();
+        assert_eq!(partial["merges"], 0);
+        assert_eq!(partial["skippedMerges"], 1);
+
+        // 目标已有合并区先摘掉再落新合并
+        execute(&mut s, "range.merge", &json!({"sheet":"Data","range":"P5:Q5"})).unwrap();
+        let replace = execute(&mut s, "range.copy", &json!({
+            "sheet":"Sheet1","range":"A1:B2","toSheet":"Data","to":"P4"
+        })).unwrap();
+        let merges = execute(&mut s, "range.merge", &json!({"sheet":"Data","range":"P5:Q5"})).unwrap();
+        assert_eq!(merges["already"], false, "旧合并应已被目标清场摘掉");
+        assert_eq!(replace["merges"], 1);
+
+        // 参数与边界
+        assert!(execute(&mut s, "range.copy", &json!({"sheet":"Sheet1","range":"A1","to":"B2","what":"wat"})).is_err());
+        assert!(execute(&mut s, "range.copy", &json!({"sheet":"Sheet1","range":"A1","toSheet":"NoSuch","to":"B2"})).is_err());
+        assert!(execute(&mut s, "range.copy", &json!({"sheet":"Sheet1","range":"A1","to":"A1048577"})).is_err());
+        assert!(execute(&mut s, "range.copy", &json!({"sheet":"Sheet1","range":"A1048577:B1048577","to":"C1"})).is_err());
+        assert!(execute(&mut s, "range.copy", &json!({"sheet":"Sheet1","range":"A1"})).is_err());
+    }
+
+    #[test]
+    fn sheet_add_rename_and_move() {
+        let mut s = session(vec![]);
+        let r = execute(&mut s, "sheet.add", &json!({"name":"Data"})).unwrap();
+        assert_eq!(r["index"], 1);
+        assert_eq!(r["sheets"], json!(["Sheet1", "Data"]));
+        // 插到头部
+        let r2 = execute(&mut s, "sheet.add", &json!({"name":"Cover","index":0})).unwrap();
+        assert_eq!(r2["sheets"], json!(["Cover", "Sheet1", "Data"]));
+        // 重名/非法名/越界都要挡住
+        assert!(execute(&mut s, "sheet.add", &json!({"name":"Cover"})).is_err());
+        assert!(execute(&mut s, "sheet.add", &json!({"name":"A[B]"})).is_err());
+        assert!(execute(&mut s, "sheet.add", &json!({"index":99})).is_err());
+        // 缺省名 SheetN
+        let r3 = execute(&mut s, "sheet.add", &json!({})).unwrap();
+        assert_eq!(r3["sheet"], "Sheet2");
+        // 在 Data 写 A1=7，Sheet1 B1 引用它；改名后公式跟着换，且求值仍对
+        execute(&mut s, "cell.set", &json!({"sheet":"Data","cell":"A1","value":7})).unwrap();
+        execute(
+            &mut s,
+            "range.write",
+            &json!({"sheet":"Sheet1","range":"B1","values":[["=Data!A1"]]}),
+        )
+        .unwrap();
+        let rn = execute(&mut s, "sheet.rename", &json!({"sheet":"Data","name":"月 报"})).unwrap();
+        assert_eq!(rn["formulas"], 1);
+        let f = s.workbook.sheets.iter().find(|x| x.name == "Sheet1").unwrap()
+            .cells.iter().find(|x| x.r == 0 && x.c == 1).unwrap().f.clone().unwrap();
+        assert_eq!(f, "='月 报'!A1");
+        let ev = execute(&mut s, "formula.eval", &json!({"sheet":"Sheet1","formula":"='月 报'!A1"})).unwrap();
+        assert_eq!(ev["result"], json!(7.0));
+        // 只改大小写也允许
+        let rn2 = execute(&mut s, "sheet.rename", &json!({"sheet":"Sheet1","name":"SHEET1"})).unwrap();
+        assert_eq!(rn2["sheets"], json!(["Cover", "SHEET1", "月 报", "Sheet2"]));
+        // 移到末尾
+        let mv = execute(&mut s, "sheet.move", &json!({"sheet":"Cover","index":3})).unwrap();
+        assert_eq!(mv["sheets"], json!(["SHEET1", "月 报", "Sheet2", "Cover"]));
+        assert!(execute(&mut s, "sheet.move", &json!({"sheet":"Cover","index":4})).is_err());
+    }
+
+    #[test]
+    fn sheet_duplicate_and_delete() {
+        let mut s = session(vec![(0, 0, json!(5), None), (0, 1, json!(0), Some("=Sheet1!A1+1".into()))]);
+        let d = execute(&mut s, "sheet.duplicate", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(d["sheet"], "Sheet1 (2)");
+        assert_eq!(d["index"], 1);
+        assert_eq!(d["formulas"], 1);
+        // 复制品内部引用改成自己；源表一个字没动
+        let copy = s.workbook.sheets.iter().find(|x| x.name == "Sheet1 (2)").unwrap();
+        assert_eq!(copy.cells.iter().find(|x| x.r == 0 && x.c == 1).unwrap().f.as_deref(), Some("='Sheet1 (2)'!A1+1"));
+        execute(&mut s, "cell.set", &json!({"sheet":"Sheet1 (2)","cell":"A1","value":9})).unwrap();
+        let src = s.workbook.sheets.iter().find(|x| x.name == "Sheet1").unwrap();
+        assert_eq!(src.cells.iter().find(|x| x.r == 0 && x.c == 0).unwrap().v, Some(json!(5)));
+        // 源表再引用复制品：删复制品时报一枚悬空公式
+        execute(
+            &mut s,
+            "range.write",
+            &json!({"sheet":"Sheet1","range":"C1","values":[["='Sheet1 (2)'!A1"]]}),
+        )
+        .unwrap();
+        let del = execute(&mut s, "sheet.delete", &json!({"sheet":"Sheet1 (2)"})).unwrap();
+        assert_eq!(del["danglingFormulas"], 1);
+        assert_eq!(del["sheets"], json!(["Sheet1"]));
+        // 最后一枚不能删
+        assert!(execute(&mut s, "sheet.delete", &json!({"sheet":"Sheet1"})).is_err());
+        // 表名不能和别的表撞（大小写不敏感）
+        execute(&mut s, "sheet.add", &json!({"name":"Data"})).unwrap();
+        assert!(execute(&mut s, "sheet.rename", &json!({"sheet":"Data","name":"sheet1"})).is_err());
+    }
+
+    #[test]
+    fn filter_commands() {
+        let mut s = session(vec![(0, 0, json!("姓名"), None), (0, 1, json!("分数"), None)]);
+        assert_eq!(
+            execute(&mut s, "filter.get", &json!({"sheet":"Sheet1"}))
+                .unwrap()["filter"],
+            Value::Null
+        );
+        let set = execute(&mut s, "filter.set", &json!({
+            "sheet":"Sheet1","range":"A1:B4",
+            "columns":[{"col":2,"list":[90,70]}]
+        })).unwrap();
+        assert_eq!(set["filter"]["range"], "A1:B4");
+        assert_eq!(set["filter"]["columns"][0]["col"], 2);
+        assert_eq!(set["filter"]["columns"][0]["list"][0], "90");
+        assert_eq!(
+            execute(&mut s, "workbook.info", &json!({}))
+                .unwrap()["sheets"][0]["filter"],
+            "A1:B4"
+        );
+        let custom = execute(&mut s, "filter.set", &json!({
+            "sheet":"Sheet1","range":"A1:B4",
+            "columns":[{"col":2,"custom":{"and":false,"items":[
+                {"op":"greaterThanOrEqual","v":70},{"op":"lessThan","v":95}
+            ]}}]
+        })).unwrap();
+        assert_eq!(custom["filter"]["columns"][0]["custom"]["items"][0]["op"], "greaterThanOrEqual");
+        assert_eq!(custom["filter"]["columns"][0]["custom"]["items"][1]["v"], "95");
+        let blank = execute(&mut s, "filter.set", &json!({
+            "sheet":"Sheet1","range":"A1:B4",
+            "columns":[{"col":1,"blank":true}]
+        })).unwrap();
+        assert_eq!(blank["filter"]["columns"][0]["blank"], true);
+        for bad in [
+            json!({"col":0}),
+            json!({"col":3,"list":["x"]}),
+            json!({"col":1,"list":[]}),
+            json!({"col":1,"list":["x"],"custom":{"items":[{"v":"x"}]}}),
+            json!({"col":1}),
+            json!({"col":1,"custom":{"items":[{"op":"wat","v":"x"}]}}),
+            json!({"col":1,"custom":{"items":[{"v":"a"},{"v":"b"},{"v":"c"}]}}),
+        ] {
+            assert!(
+                execute(&mut s, "filter.set", &json!({"sheet":"Sheet1","range":"A1:B4","columns":[bad]})).is_err()
+            );
+        }
+        let clear = execute(&mut s, "filter.clear", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(clear["cleared"], true);
+        assert_eq!(clear["filter"], Value::Null);
+        assert_eq!(
+            execute(&mut s, "filter.clear", &json!({"sheet":"Sheet1"}))
+                .unwrap()["cleared"],
+            false
+        );
+    }
+
+    #[test]
+    fn freeze_commands() {
+        let mut s = session(vec![(0, 0, json!(2), None)]);
+        assert_eq!(
+            execute(&mut s, "freeze.get", &json!({"sheet":"Sheet1"}))
+                .unwrap()["freeze"],
+            Value::Null
+        );
+        let set = execute(&mut s, "freeze.set", &json!({"sheet":"Sheet1","rows":1})).unwrap();
+        assert_eq!(set["freeze"]["rows"], 1);
+        assert_eq!(set["freeze"]["cols"], 0);
+        assert_eq!(set["freeze"]["cell"], "A2");
+        assert_eq!(
+            execute(&mut s, "freeze.get", &json!({"sheet":"Sheet1"}))
+                .unwrap()["freeze"]["cell"],
+            "A2"
+        );
+        let both = execute(&mut s, "freeze.set", &json!({"sheet":"Sheet1","rows":1,"cols":1})).unwrap();
+        assert_eq!(both["freeze"]["cell"], "B2");
+        let info = execute(&mut s, "workbook.info", &json!({})).unwrap();
+        assert_eq!(info["sheets"][0]["freeze"]["rows"], 1);
+        assert_eq!(info["sheets"][0]["freeze"]["cols"], 1);
+        assert!(execute(&mut s, "freeze.set", &json!({"sheet":"Sheet1"})).is_err());
+        assert!(execute(&mut s, "freeze.set", &json!({"sheet":"Sheet1","rows":-1})).is_err());
+        assert!(execute(&mut s, "freeze.set", &json!({"sheet":"Sheet1","cols":20000})).is_err());
+        assert!(execute(&mut s, "freeze.set", &json!({"sheet":"Sheet1","rows":"一"})).is_err());
+        let clear = execute(&mut s, "freeze.clear", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(clear["cleared"], true);
+        assert_eq!(clear["freeze"], Value::Null);
+        assert_eq!(
+            execute(&mut s, "freeze.clear", &json!({"sheet":"Sheet1"}))
+                .unwrap()["cleared"],
+            false
+        );
+    }
+
+    #[test]
+    fn defined_names_commands_and_eval() {
+        let mut s = session(vec![
+            (0, 0, json!(2), None),
+            (1, 0, json!(3), None),
+            (2, 0, json!("=A1+A2"), None),
+        ]);
+        // 工作簿级名字 → 单元格；规则：value 可带前导 =
+        execute(&mut s, "name.set", &json!({
+            "name": "预算", "value": "=Sheet1!$A$1"
+        })).unwrap();
+        assert_eq!(
+            execute(&mut s, "formula.eval", &json!({"sheet":"Sheet1","formula":"=预算"}))
+                .unwrap()["result"],
+            json!(2.0)
+        );
+        // 表级优先于工作簿级
+        execute(&mut s, "name.set", &json!({"name":"税率","value":"0.1","sheet":"Sheet1"})).unwrap();
+        execute(&mut s, "name.set", &json!({"name":"税率","value":"0.2"})).unwrap();
+        assert_eq!(
+            execute(&mut s, "formula.eval", &json!({"sheet":"Sheet1","formula":"=税率"}))
+                .unwrap()["result"],
+            json!(0.1)
+        );
+        // 名字指向区域，可直接进 SUM
+        execute(&mut s, "name.set", &json!({"name":"数据","value":"Sheet1!$A$1:$A$2"})).unwrap();
+        assert_eq!(
+            execute(&mut s, "formula.eval", &json!({"sheet":"Sheet1","formula":"=SUM(数据)"}))
+                .unwrap()["result"],
+            json!(5.0)
+        );
+        let list = execute(&mut s, "name.list", &json!({})).unwrap();
+        assert_eq!(list["count"], 4);
+        // 同名同作用域再写是改，不是加
+        let upd = execute(&mut s, "name.set", &json!({"name":"预算","value":"7","comment":"说明"})).unwrap();
+        assert_eq!(upd["created"], false);
+        assert_eq!(upd["total"], 4);
+        assert_eq!(
+            execute(&mut s, "formula.eval", &json!({"sheet":"Sheet1","formula":"=预算"}))
+                .unwrap()["result"],
+            json!(7.0)
+        );
+        // 删错作用域不能误删另一条
+        let del = execute(&mut s, "name.delete", &json!({"name":"预算"})).unwrap();
+        assert_eq!(del["removed"], true);
+        assert_eq!(del["total"], 3);
+        assert!(execute(&mut s, "name.delete", &json!({"name":"预算"})).is_err());
+        for bad in ["A1", "R1C1", "1x", "A B", "TRUE"] {
+            assert!(
+                execute(&mut s, "name.set", &json!({"name":bad,"value":"1"})).is_err(),
+                "{bad} 应被挡"
+            );
+        }
+        // 名字互指成环要报 Cycle，而不是栈溢出
+        execute(&mut s, "name.set", &json!({"name":"甲","value":"=乙"})).unwrap();
+        execute(&mut s, "name.set", &json!({"name":"乙","value":"=甲"})).unwrap();
+        assert!(
+            execute(&mut s, "formula.eval", &json!({"sheet":"Sheet1","formula":"=甲"}))
+                .unwrap_err()
+                .to_string()
+                .contains("循环")
+        );
+        assert_eq!(execute(&mut s, "name.list", &json!({})).unwrap()["count"], 5);
+    }
+
+    #[test]
+    fn workbook_create_export_and_cell_get() {
+        let dir = std::env::temp_dir();
+        let xlsx = dir.join(format!("oo-create-{}.xlsx", std::process::id()));
+        let csv = dir.join(format!("oo-create-{}.csv", std::process::id()));
+        let xp = xlsx.to_string_lossy().to_string();
+        let mut s = Session {
+            workbook: Default::default(),
+            path: None,
+            dirty: false,
+        };
+        let c = execute(&mut s, "workbook.create", &json!({
+            "path": xp, "sheets":["Sheet1","Data","sheet1"]
+        })).unwrap();
+        assert_eq!(c["sheets"], json!(["Sheet1", "Data"]));
+        assert_eq!(s.workbook.sheets.len(), 2);
+        assert!(s.dirty);
+        // 单格详情：值/公式/样式/批注/链接
+        execute(&mut s, "cell.set", &json!({"sheet":"Sheet1","cell":"A1","value":2})).unwrap();
+        execute(&mut s, "cell.set", &json!({"sheet":"Sheet1","cell":"A2","value":3})).unwrap();
+        execute(&mut s, "range.write", &json!({"sheet":"Sheet1","range":"B1","values":[["=A1+A2"]]})).unwrap();
+        execute(&mut s, "range.format", &json!({"sheet":"Sheet1","range":"B1","bold":true})).unwrap();
+        execute(&mut s, "note.set", &json!({"sheet":"Sheet1","cell":"B1","text":"看这里"})).unwrap();
+        execute(&mut s, "link.set", &json!({"sheet":"Sheet1","cell":"B1","url":"https://example.com"})).unwrap();
+        let one = execute(&mut s, "cell.get", &json!({"sheet":"Sheet1","cell":"B1"})).unwrap();
+        assert_eq!(one["present"], true);
+        assert_eq!(one["value"], json!(5.0));
+        assert_eq!(one["formula"], "=A1+A2");
+        assert_eq!(one["style"]["bl"], true);
+        assert_eq!(one["note"]["text"], "看这里");
+        assert_eq!(one["link"]["url"], "https://example.com");
+        let absent = execute(&mut s, "cell.get", &json!({"sheet":"Sheet1","cell":"D9"})).unwrap();
+        assert_eq!(absent["present"], false);
+
+        // CSV 导出：只导选中的表，值按 CSV 引号规则
+        execute(&mut s, "cell.set", &json!({"sheet":"Data","cell":"A1","value":"甲,乙"})).unwrap();
+        execute(&mut s, "cell.set", &json!({"sheet":"Data","cell":"B2","value":"丙"})).unwrap();
+        let cp = csv.to_string_lossy().to_string();
+        let ex = execute(&mut s, "workbook.exportCsv", &json!({"sheet":"Data","path":cp})).unwrap();
+        assert_eq!(ex["rows"], 2);
+        assert_eq!(ex["cols"], 2);
+        let text = std::fs::read_to_string(&csv).unwrap();
+        assert!(text.contains("\"甲,乙\""));
+        assert!(text.contains("丙"));
+        assert!(ex["bytes"].as_u64().unwrap() > 0);
+        std::fs::remove_file(&csv).ok();
+        std::fs::write(&xlsx, b"x").ok();
+        std::fs::remove_file(&xlsx).ok();
+    }
+
+    #[test]
+    fn print_commands() {
+        let mut s = session(vec![]);
+        let empty = execute(&mut s, "print.get", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(empty["print"], Value::Null);
+        let set = execute(&mut s, "print.set", &json!({
+            "sheet":"Sheet1","orientation":"landscape","paperSize":9,
+            "fitToPage":true,"fitToWidth":1,"printArea":"A1:F20",
+            "titleRows":[0,0],"margins":{"top":0.5,"left":0.4},
+            "gridLines":false,"hCentered":true
+        })).unwrap();
+        assert_eq!(set["cleared"], false);
+        let got = execute(&mut s, "print.get", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(got["print"]["orientation"], "landscape");
+        assert_eq!(got["print"]["paperSize"], 9);
+        assert_eq!(got["print"]["fitToWidth"], 1);
+        assert_eq!(got["print"]["printArea"]["startRow"], 0);
+        assert_eq!(got["print"]["printArea"]["endColumn"], 5);
+        assert_eq!(got["print"]["titleRows"], json!([0, 0]));
+        assert_eq!(got["print"]["margins"]["top"], 0.5);
+        assert_eq!(got["print"]["gridLines"], false);
+        // 增量：只改 scale，并把 fitToPage 用 null 摘掉
+        execute(&mut s, "print.set", &json!({
+            "sheet":"Sheet1","scale":80,"fitToPage":null
+        })).unwrap();
+        let got2 = execute(&mut s, "print.get", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(got2["print"]["scale"], 80);
+        assert_eq!(got2["print"]["fitToPage"], false);
+        assert_eq!(got2["print"]["orientation"], "landscape");
+        // 守卫
+        assert!(execute(&mut s, "print.set", &json!({"sheet":"Sheet1","orientation":"diagonal"})).is_err());
+        assert!(execute(&mut s, "print.set", &json!({"sheet":"Sheet1","scale":5})).is_err());
+        assert!(execute(&mut s, "print.set", &json!({"sheet":"Sheet1","titleRows":[3,1]})).is_err());
+        // 清
+        let cl = execute(&mut s, "print.clear", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(cl["cleared"], true);
+        let after = execute(&mut s, "print.get", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(after["print"], Value::Null);
+    }
+
+    #[test]
+    fn condfmt_commands() {
+        let mut s = session(vec![]);
+        let c1 = execute(&mut s, "condfmt.add", &json!({
+            "sheet":"Sheet1","range":"A1:A10","kind":"cell","sub":"number",
+            "op":"greaterThan","v1":90,"fmt":{"bg":"#ffcccc","cl":"#990000"}
+        })).unwrap();
+        assert_eq!(c1["rules"], 1);
+        assert_eq!(c1["index"], 0);
+        let list = execute(&mut s, "condfmt.list", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(list["count"], 1);
+        assert_eq!(list["rules"][0]["ranges"], json!(["A1:A10"]));
+        assert_eq!(list["rules"][0]["kind"], "cell");
+        assert_eq!(list["rules"][0]["sub"], "number");
+        assert_eq!(list["rules"][0]["fmt"]["bg"], "#ffcccc");
+
+        // 四条族都能落
+        execute(&mut s, "condfmt.add", &json!({
+            "sheet":"Sheet1","range":"A1:A10","kind":"colorScale",
+            "scale":[{"color":"#63be7b","t":"min"},{"color":"#f8696b","t":"max"}]
+        })).unwrap();
+        execute(&mut s, "condfmt.add", &json!({
+            "sheet":"Sheet1","range":"A1:A10","kind":"dataBar",
+            "bar":{"min":{"t":"min"},"max":{"t":"max"},"pos":"#638ec6"}
+        })).unwrap();
+        execute(&mut s, "condfmt.add", &json!({
+            "sheet":"Sheet1","range":"A1:A10","kind":"iconSet","iconStyle":"3TrafficLights1"
+        })).unwrap();
+        let four = execute(&mut s, "condfmt.list", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(four["count"], 4);
+        assert_eq!(four["rules"][3]["kind"], "iconSet");
+        // 区域过滤
+        let empty = execute(&mut s, "condfmt.list", &json!({"sheet":"Sheet1","range":"B1:B2"})).unwrap();
+        assert_eq!(empty["count"], 0);
+        // 形状守卫
+        assert!(execute(&mut s, "condfmt.add", &json!({"sheet":"Sheet1","range":"C1","kind":"sparkline"})).is_err());
+        assert!(execute(&mut s, "condfmt.add", &json!({"sheet":"Sheet1","range":"C1","kind":"cell","fmt":{"bg":"#fff"}})).is_err());
+        assert!(execute(&mut s, "condfmt.add", &json!({"sheet":"Sheet1","range":"C1","kind":"cell","sub":"number"})).is_err());
+        assert!(execute(&mut s, "condfmt.add", &json!({"sheet":"Sheet1","range":"C1","kind":"colorScale","scale":[{"color":"#fff","t":"min"}]})).is_err());
+        assert!(execute(&mut s, "condfmt.add", &json!({"sheet":"Sheet1","range":"C1","kind":"dataBar"})).is_err());
+        assert!(execute(&mut s, "condfmt.add", &json!({"sheet":"Sheet1","range":"C1","kind":"iconSet"})).is_err());
+        // 清
+        let cleared = execute(&mut s, "condfmt.clear", &json!({"sheet":"Sheet1","range":"A1:A10"})).unwrap();
+        assert_eq!(cleared["removed"], 4);
+        assert_eq!(cleared["rules"], 0);
+        let info = execute(&mut s, "workbook.info", &json!({})).unwrap();
+        assert_eq!(info["sheets"][0]["condFormats"], 0);
+    }
+
+    #[test]
+    fn validation_commands() {
+        let mut s = session(vec![]);
+        let v1 = execute(&mut s, "validation.set", &json!({
+            "sheet":"Sheet1","range":"A1:A5","type":"list","f1":"甲,乙,丙",
+            "blank":true,"dropdown":false,"errStyle":"warning",
+            "errTitle":"输入有误","err":"请从下拉里选","promptTitle":"选择","prompt":"甲乙丙"
+        })).unwrap();
+        assert_eq!(v1["validations"], 1);
+        let list = execute(&mut s, "validation.list", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(list["count"], 1);
+        assert_eq!(list["validations"][0]["ranges"], json!(["A1:A5"]));
+        assert_eq!(list["validations"][0]["type"], "list");
+        assert_eq!(list["validations"][0]["f1"], "甲,乙,丙");
+        assert_eq!(list["validations"][0]["dropdown"], false);
+        assert_eq!(list["validations"][0]["errStyle"], "warning");
+
+        // whole 缺省 between，两枚判定值都记下
+        execute(&mut s, "validation.set", &json!({
+            "sheet":"Sheet1","range":"B1:B3","type":"whole","f1":"1","f2":"10"
+        })).unwrap();
+        let two = execute(&mut s, "validation.list", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(two["count"], 2);
+        assert_eq!(two["validations"][1]["op"], "between");
+        assert_eq!(two["validations"][1]["f2"], "10");
+
+        // 相交写会替换旧规则而不是叠一层
+        let v3 = execute(&mut s, "validation.set", &json!({
+            "sheet":"Sheet1","range":"A1:A2","type":"list","f1":"是,否"
+        })).unwrap();
+        assert_eq!(v3["replaced"], 1);
+        assert_eq!(v3["validations"], 2);
+        let after = execute(&mut s, "validation.list", &json!({"sheet":"Sheet1","range":"A2:A2"})).unwrap();
+        assert_eq!(after["count"], 1);
+        assert_eq!(after["validations"][0]["f1"], "是,否");
+
+        // custom 不要求 op
+        execute(&mut s, "validation.set", &json!({
+            "sheet":"Sheet1","range":"C1:C2","type":"custom","f1":"=LEN(C1)>0"
+        })).unwrap();
+        // 参数守卫
+        assert!(execute(&mut s, "validation.set", &json!({"sheet":"Sheet1","range":"D1","type":"number","f1":"1"})).is_err());
+        assert!(execute(&mut s, "validation.set", &json!({"sheet":"Sheet1","range":"D1","type":"whole","f1":"1","f2":"2","op":"between","errStyle":"loud"})).is_err());
+        assert!(execute(&mut s, "validation.set", &json!({"sheet":"Sheet1","range":"D1","type":"whole","f1":"1"})).is_err());
+        assert!(execute(&mut s, "validation.set", &json!({"sheet":"Sheet1","range":"D1","type":"list"})).is_err());
+
+        // 区域过滤按相交算；clear 摘掉相交规则
+        let filtered = execute(&mut s, "validation.list", &json!({"sheet":"Sheet1","range":"B2:B2"})).unwrap();
+        assert_eq!(filtered["count"], 1);
+        let cleared = execute(&mut s, "validation.clear", &json!({"sheet":"Sheet1","range":"A1:A5"})).unwrap();
+        assert_eq!(cleared["removed"], 1);
+        assert_eq!(cleared["validations"], 2);
+        let info = execute(&mut s, "workbook.info", &json!({})).unwrap();
+        assert_eq!(info["sheets"][0]["dataValidations"], 2);
+    }
+
+    #[test]
+    fn note_and_link_commands() {
+        let mut s = session(vec![]);
+        // 批注：新建 → 同格再写是改，不传的字段保留
+        let n1 = execute(&mut s, "note.set", &json!({
+            "sheet":"Sheet1","cell":"A1","text":"复核这一列","author":"Ana","width":160,"height":80
+        })).unwrap();
+        assert_eq!(n1["created"], true);
+        assert_eq!(n1["notes"], 1);
+        let n2 = execute(&mut s, "note.set", &json!({
+            "sheet":"Sheet1","cell":"A1","text":"复核这一列（改）"
+        })).unwrap();
+        assert_eq!(n2["created"], false);
+        let list = execute(&mut s, "note.list", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(list["count"], 1);
+        assert_eq!(list["notes"][0]["cell"], "A1");
+        assert_eq!(list["notes"][0]["text"], "复核这一列（改）");
+        assert_eq!(list["notes"][0]["author"], "Ana");
+        assert_eq!(list["notes"][0]["width"], json!(160.0));
+        // 区域过滤
+        let empty = execute(&mut s, "note.list", &json!({"sheet":"Sheet1","range":"B1:B2"})).unwrap();
+        assert_eq!(empty["count"], 0);
+        assert!(execute(&mut s, "note.set", &json!({"sheet":"Sheet1","cell":"A1","text":"  "})).is_err());
+        assert!(execute(&mut s, "note.set", &json!({"sheet":"Sheet1","cell":"A1","text":"x","author":"a\nb"})).is_err());
+
+        // 链接：外链 → 改成内跳转（url 被清掉是预期）
+        let l1 = execute(&mut s, "link.set", &json!({
+            "sheet":"Sheet1","cell":"B2","url":"https://example.com","tip":"官网"
+        })).unwrap();
+        assert_eq!(l1["created"], true);
+        assert_eq!(l1["links"], 1);
+        let l2 = execute(&mut s, "link.set", &json!({
+            "sheet":"Sheet1","cell":"B2","location":"Sheet1!A1"
+        })).unwrap();
+        assert_eq!(l2["created"], false);
+        let links = execute(&mut s, "link.list", &json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(links["count"], 1);
+        assert_eq!(links["links"][0]["cell"], "B2");
+        assert_eq!(links["links"][0]["url"], Value::Null);
+        assert_eq!(links["links"][0]["location"], "Sheet1!A1");
+        // 两味都给也不行，javascript: 要挡
+        assert!(execute(&mut s, "link.set", &json!({"sheet":"Sheet1","cell":"B2"})).is_err());
+        assert!(execute(&mut s, "link.set", &json!({
+            "sheet":"Sheet1","cell":"B2","url":"javascript:alert(1)"
+        })).is_err());
+        // 清扫命令仍能把两味单独摘掉
+        execute(&mut s, "range.clear", &json!({"sheet":"Sheet1","range":"A1","what":"comments"})).unwrap();
+        execute(&mut s, "range.clear", &json!({"sheet":"Sheet1","range":"B2","what":"hyperlinks"})).unwrap();
+        let after = execute(&mut s, "workbook.info", &json!({})).unwrap();
+        assert_eq!(after["sheets"][0]["notes"], 0);
+        assert_eq!(after["sheets"][0]["links"], 0);
+    }
+
+    #[test]
+    fn layout_merge_and_row_cols() {
+        let mut s = session(vec![]);
+        // 单格不能合并
+        assert!(execute(&mut s, "range.merge", &json!({"sheet":"Sheet1","range":"A1"})).is_err());
+        let m = execute(&mut s, "range.merge", &json!({"sheet":"Sheet1","range":"A1:B2"})).unwrap();
+        assert_eq!(m["merges"], 1);
+        assert_eq!(m["already"], false);
+        // 同一块再来一次：幂等，不报错
+        let m2 = execute(&mut s, "range.merge", &json!({"sheet":"Sheet1","range":"A1:B2"})).unwrap();
+        assert_eq!(m2["already"], true);
+        // 相交挡掉，相邻放行
+        assert!(execute(&mut s, "range.merge", &json!({"sheet":"Sheet1","range":"B2:C3"})).is_err());
+        execute(&mut s, "range.merge", &json!({"sheet":"Sheet1","range":"C1:D2"})).unwrap();
+        let info = execute(&mut s, "workbook.info", &json!({})).unwrap();
+        assert_eq!(info["sheets"][0]["merges"], 2);
+        // 取消 B2:C3 会同时命中两块
+        let u = execute(&mut s, "range.unmerge", &json!({"sheet":"Sheet1","range":"B2:C3"})).unwrap();
+        assert_eq!(u["removed"], 2);
+        assert_eq!(u["merges"], 0);
+
+        // 行高 + 隐藏两行
+        let r = execute(&mut s, "rows.set", &json!({"sheet":"Sheet1","start":2,"count":2,"height":30,"hidden":true})).unwrap();
+        assert_eq!(r["hiddenRows"], json!([2, 3]));
+        let info = execute(&mut s, "workbook.info", &json!({})).unwrap();
+        assert_eq!(info["sheets"][0]["rowHeights"]["2"], json!(30.0));
+        assert_eq!(info["sheets"][0]["rowHeights"]["3"], json!(30.0));
+        // 单独取消第 2 行隐藏，高度留着
+        execute(&mut s, "rows.set", &json!({"sheet":"Sheet1","start":2,"hidden":false})).unwrap();
+        let info = execute(&mut s, "workbook.info", &json!({})).unwrap();
+        assert_eq!(info["sheets"][0]["hiddenRows"], json!([3]));
+        assert_eq!(info["sheets"][0]["rowHeights"]["2"], json!(30.0));
+
+        // 列宽 + 隐藏 A:C
+        let c = execute(&mut s, "cols.set", &json!({"sheet":"Sheet1","start":1,"count":3,"width":120,"hidden":true})).unwrap();
+        assert_eq!(c["hiddenCols"], json!([1, 2, 3]));
+        let info = execute(&mut s, "workbook.info", &json!({})).unwrap();
+        assert_eq!(info["sheets"][0]["colWidths"]["2"], json!(120.0));
+        assert_eq!(info["sheets"][0]["hiddenCols"], json!([1, 2, 3]));
+
+        // 参数守卫
+        assert!(execute(&mut s, "rows.set", &json!({"sheet":"Sheet1","start":0})).is_err());
+        assert!(execute(&mut s, "rows.set", &json!({"sheet":"Sheet1","start":1,"count":0,"height":20})).is_err());
+        assert!(execute(&mut s, "rows.set", &json!({"sheet":"Sheet1","start":1,"height":0})).is_err());
+        assert!(execute(&mut s, "rows.set", &json!({"sheet":"Sheet1","start":1})).is_err());
+        assert!(execute(&mut s, "rows.set", &json!({"sheet":"Sheet1","start":1048576,"count":2,"height":20})).is_err());
+        assert!(execute(&mut s, "cols.set", &json!({"sheet":"Sheet1","start":1,"width":-1})).is_err());
+        assert!(execute(&mut s, "cols.set", &json!({"sheet":"Sheet1","start":16384,"count":2,"width":80})).is_err());
+    }
+
+    #[test]
+    fn rewrite_sheet_refs_keeps_string_literals() {
+        // 双引号里的文字不是引用
+        let (out, n) = rewrite_sheet_refs("=\"Sheet1!A1\"&Sheet1!A1", "Sheet1", "Data");
+        assert_eq!(out, "=\"Sheet1!A1\"&Data!A1");
+        assert_eq!(n, 1);
+        // 带空格/引号的表名要重新加引号，内部单引号翻倍
+        let (out2, n2) = rewrite_sheet_refs("='My Sheet'!A1+'It''s'!B2", "My Sheet", "New Name");
+        assert_eq!(out2, "='New Name'!A1+'It''s'!B2");
+        assert_eq!(n2, 1);
+        let (out3, n3) = rewrite_sheet_refs("='It''s'!A1", "It's", "Now");
+        assert_eq!(out3, "=Now!A1");
+        assert_eq!(n3, 1);
+        // 函数名后面没有 !，不能被当成表名
+        let (out4, n4) = rewrite_sheet_refs("SUM(Sheet1!A1:A2)", "Sheet1", "S");
+        assert_eq!(out4, "SUM(S!A1:A2)");
+        assert_eq!(n4, 1);
+    }
+
+    #[test]
     fn read_write_and_eval_via_execute() {
         let mut s = session(vec![(0, 0, json!(2), None), (1, 0, json!(3), None)]);
         execute(&mut s, "cell.set", &json!({"sheet":"Sheet1","cell":"C1","value":99})).unwrap();
@@ -3939,5 +7278,67 @@ mod tests {
         assert_eq!(ev["result"], json!(104.0));
         assert!(execute(&mut s, "nope", &json!({})).is_err());
         assert!(execute(&mut s, "range.read", &json!({"sheet":"Nope","range":"A1"})).is_err());
+    }
+
+    /// 性能基准（默认 ignore，不进常规门禁）：
+    /// `cargo test --lib -- --ignored bench_cell_ops --nocapture`
+    ///
+    /// 量四件常做的事：写一万格、读一万格、给一万格刷格式、复制一万格。
+    /// 只打毫秒数、不做断言——它的用途是同一台机器上「改前 / 改后」的对照。
+    #[test]
+    #[ignore]
+    fn bench_cell_ops() {
+        use std::time::Instant;
+        const ROWS: u32 = 200;
+        const COLS: u32 = 50;
+        let mut s = session(vec![]);
+        execute(&mut s, "sheet.add", &json!({"name":"Data"})).unwrap();
+
+        let values: Vec<Vec<Value>> = (0..ROWS)
+            .map(|r| (0..COLS).map(|c| json!(u64::from(r) * 50 + u64::from(c) + 1)).collect())
+            .collect();
+        let area = format!("A1:{}", a1_of(ROWS - 1, COLS - 1));
+
+        let t = Instant::now();
+        let w = execute(
+            &mut s,
+            "range.write",
+            &json!({"sheet":"Sheet1","range":"A1","values":values}),
+        )
+        .unwrap();
+        println!(
+            "bench write {} cells: {:.1} ms",
+            w["written"],
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+
+        let t = Instant::now();
+        let rd = execute(&mut s, "range.read", &json!({"sheet":"Sheet1","range":area})).unwrap();
+        println!(
+            "bench read {} rows x {COLS} cols: {:.1} ms",
+            rd["values"].as_array().map(|a| a.len()).unwrap_or(0),
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+
+        let t = Instant::now();
+        execute(&mut s, "range.format", &json!({"sheet":"Sheet1","range":area,"bold":true})).unwrap();
+        println!(
+            "bench format {} cells: {:.1} ms",
+            ROWS * COLS,
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+
+        let t = Instant::now();
+        let cp = execute(
+            &mut s,
+            "range.copy",
+            &json!({"sheet":"Sheet1","range":area,"toSheet":"Data","to":"A1"}),
+        )
+        .unwrap();
+        println!(
+            "bench copy {} cells: {:.1} ms",
+            cp["cells"],
+            t.elapsed().as_secs_f64() * 1000.0
+        );
     }
 }

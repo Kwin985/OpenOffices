@@ -527,9 +527,12 @@ fn parse_sheet(xml: &str, book: &StyleBook) -> SheetFmt {
                 let min = attr_str(e, "min").and_then(|v| v.parse::<u32>().ok()).unwrap_or(1);
                 let max = attr_str(e, "max").and_then(|v| v.parse::<u32>().ok()).unwrap_or(min);
                 let range = min..=max.max(min).min(min + 2047);
-                if matches!(attr_str(e, "hidden").as_deref(), Some("1") | Some("true")) {
-                    out.hidden_cols.extend(range.filter(|c| *c >= 1).map(|c| c - 1));
-                } else if let Some(w) = attr_str(e, "width").and_then(|v| v.parse::<f64>().ok()) {
+                let hidden = matches!(attr_str(e, "hidden").as_deref(), Some("1") | Some("true"));
+                if hidden {
+                    out.hidden_cols.extend(range.clone().filter(|c| *c >= 1).map(|c| c - 1));
+                }
+                // v0.379：隐藏列照样收宽度（与行同一处分寸），否则 cols.set(width+hidden) 会掉宽
+                if let Some(w) = attr_str(e, "width").and_then(|v| v.parse::<f64>().ok()) {
                     let px = chars_to_px(w);
                     for c in range {
                         if c >= 1 {
@@ -539,14 +542,15 @@ fn parse_sheet(xml: &str, book: &StyleBook) -> SheetFmt {
                 }
             } else if nm == "row" {
                 if let Some(r) = attr_str(e, "r").and_then(|v| v.parse::<u32>().ok()) {
-                    if matches!(attr_str(e, "hidden").as_deref(), Some("1") | Some("true")) {
-                        if r >= 1 {
+                    if r >= 1 {
+                        if matches!(attr_str(e, "hidden").as_deref(), Some("1") | Some("true")) {
                             out.hidden_rows.push(r - 1);
                         }
-                    } else if let Some(ht) =
-                        attr_str(e, "ht").and_then(|v| v.parse::<f64>().ok())
-                    {
-                        if r >= 1 {
+                        // v0.379：隐藏行的 ht 照样记——Excel 允许「隐藏但仍有行高」，
+                        // 早先的 else-if 会让 rows.set(height+hidden) 存盘重开后只剩隐藏。
+                        if let Some(ht) =
+                            attr_str(e, "ht").and_then(|v| v.parse::<f64>().ok())
+                        {
                             out.row_heights.insert(r - 1, pt_to_px(ht));
                         }
                     }

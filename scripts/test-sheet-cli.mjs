@@ -5,7 +5,7 @@
 // 断言命令自描述、读写往返、公式求值、循环检测、MCP tools/call 全链路。
 
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -123,9 +123,22 @@ if (binExists) {
   const cmds = run(['commands'])
   check('commands 子命令退出 0', cmds.status === 0, cmds.stderr?.slice(0, 120))
   const cmdList = JSON.parse(cmds.stdout || '[]')
-  check('commands 含 13 条命令', cmdList.length >= 13)
+  check('commands 含 51 条命令', cmdList.length >= 51, `实得 ${cmdList.length}`)
+  check('commands 含命名区域族', ['name.set', 'name.list', 'name.delete'].every((x) => cmdList.some((c) => c.id === x)))
+  check('commands 含冻结窗格族', ['freeze.get', 'freeze.set', 'freeze.clear'].every((x) => cmdList.some((c) => c.id === x)))
+  check('commands 含自动筛选族', ['filter.get', 'filter.set', 'filter.clear'].every((x) => cmdList.some((c) => c.id === x)))
+  check('commands 含工作簿起点/CSV/单格', ['workbook.create', 'workbook.exportCsv', 'cell.get'].every((x) => cmdList.some((c) => c.id === x)))
   check('commands 含排序/筛选', ['range.sort', 'range.filter'].every((x) => cmdList.some((c) => c.id === x)))
   check('commands 含批量写 range.write', cmdList.some((c) => c.id === 'range.write'))
+  check('commands 含区域格式 range.format', cmdList.some((c) => c.id === 'range.format'))
+  check('commands 含清扫与替换', ['range.clear', 'range.replace'].every((x) => cmdList.some((c) => c.id === x)))
+  check('commands 含区域复制', cmdList.some((c) => c.id === 'range.copy'))
+  check('commands 含布局族', ['range.merge', 'range.unmerge', 'rows.set', 'cols.set'].every((x) => cmdList.some((c) => c.id === x)))
+  check('commands 含批注与链接族', ['note.set', 'note.list', 'link.set', 'link.list'].every((x) => cmdList.some((c) => c.id === x)))
+  check('commands 含数据验证族', ['validation.set', 'validation.list', 'validation.clear'].every((x) => cmdList.some((c) => c.id === x)))
+  check('commands 含条件格式族', ['condfmt.add', 'condfmt.list', 'condfmt.clear'].every((x) => cmdList.some((c) => c.id === x)))
+  check('commands 含打印设置族', ['print.get', 'print.set', 'print.clear'].every((x) => cmdList.some((c) => c.id === x)))
+  check('commands 含工作表结构族', ['sheet.add', 'sheet.rename', 'sheet.delete', 'sheet.duplicate', 'sheet.move'].every((x) => cmdList.some((c) => c.id === x)))
   check('commands 含全表重算 workbook.recalc', cmdList.some((c) => c.id === 'workbook.recalc'))
   check('commands 自描述含 id/label', cmdList.every((c) => c.id && c.label))
 
@@ -423,37 +436,537 @@ if (binExists) {
   const recalcRead = JSON.parse(run(['read', fixtures3, 'Sheet1', 'E1']).stdout || '{}')
   check('recalc 后读回 E1=3', recalcRead.values?.[0]?.[0] === 3)
 
+  // --- v0.376 区域格式 range.format + range.read styles ---
+  const fixture4 = await makeXlsx()
+  const styleArg = JSON.stringify({
+    bold: true,
+    italic: true,
+    fontSize: 14,
+    fontColor: '#FF0000',
+    fillColor: '#abc',
+    numberFormat: '0.00',
+    horizontalAlign: 'center',
+    verticalAlign: 'middle',
+    wrapText: true,
+    border: { style: 'thin', color: '#0000FF' },
+  })
+  const fmt = run(['format', fixture4, 'Sheet1', 'A1:B2', styleArg])
+  check('format 退出 0', fmt.status === 0, fmt.stderr?.slice(0, 160))
+  const fmtObj = JSON.parse(fmt.stdout || '{}')
+  check('format 覆盖 4 格', fmtObj.cells === 4)
+  check('format 覆盖 A1:B2', fmtObj.covered === 'A1:B2')
+  check('format 回 10 个字段', Array.isArray(fmtObj.fields) && fmtObj.fields.length === 10, `实得 ${fmtObj.fields}`)
+  const fmtRead = JSON.parse(run(['read', fixture4, 'Sheet1', 'A1:B2', 'styles']).stdout || '{}')
+  const s11 = fmtRead.styles?.[0]?.[0] ?? {}
+  check('styles A1 粗体', s11.bl === true)
+  check('styles A1 斜体', s11.it === true)
+  check('styles A1 字号 14', s11.fs === 14)
+  check('styles A1 字色小写', s11.cl === '#ff0000')
+  check('styles A1 底色展开 #abc', s11.bg === '#aabbcc')
+  check('styles A1 数字格式', s11.nf === '0.00')
+  check('styles A1 水平居中', s11.ho === 'center')
+  check('styles A1 垂直居中', s11.vo === 'middle')
+  check('styles A1 自动换行', s11.wb === true)
+  check('styles A1 四边细线', ['t', 'r', 'b', 'l'].every((k) => s11.bd?.[k]?.s === 'thin'))
+  check('styles A1 边框色', s11.bd?.t?.c === '#0000ff')
+  check('styles 空格 B2 也带格式', fmtRead.styles?.[1]?.[1]?.bl === true)
+  // 存盘后重开：样式要还在（format 子命令写后即 save）
+  const reopenRead = JSON.parse(run(['read', fixture4, 'Sheet1', 'A1:B2', 'styles']).stdout || '{}')
+  check('重开后 A1 粗体仍在', reopenRead.styles?.[0]?.[0]?.bl === true)
+  check('重开后 A1 底色仍在', reopenRead.styles?.[0]?.[0]?.bg === '#aabbcc')
+  check('重开后 A1 数字格式仍在', reopenRead.styles?.[0]?.[0]?.nf === '0.00')
+  check('重开后 A1 边框仍在', reopenRead.styles?.[0]?.[0]?.bd?.t?.s === 'thin')
+  // 格式落到原本空着的 B2：样式要留，但值不能被写成空串（读回仍按空格 = 0）
+  const blankVal = JSON.parse(run(['read', fixture4, 'Sheet1', 'B2']).stdout || '{}').values?.[0]?.[0]
+  check('格式化空格读回仍是空（0）', blankVal === 0, `实得 ${JSON.stringify(blankVal)}`)
+  // 显式 null 只清说到的字段
+  const clear = run(['format', fixture4, 'Sheet1', 'A1', JSON.stringify({ bold: null, border: null })])
+  check('format 清除退出 0', clear.status === 0, clear.stderr?.slice(0, 160))
+  const cleared = JSON.parse(run(['read', fixture4, 'Sheet1', 'A1', 'styles']).stdout || '{}')
+  const c11 = cleared.styles?.[0]?.[0] ?? {}
+  check('清除后无粗体', c11.bl === undefined)
+  check('清除后无边框', c11.bd === undefined)
+  check('清除后字号留着', c11.fs === 14)
+  check('清除后底色留着', c11.bg === '#aabbcc')
+  // 非法字段要报错而不是悄悄吞掉
+  const badFmt = run(['format', fixture4, 'Sheet1', 'A1', JSON.stringify({ horizontalAlign: 'middle' })])
+  check('非法对齐报错（status≠0）', badFmt.status !== 0)
+  const emptyFmt = run(['format', fixture4, 'Sheet1', 'A1', JSON.stringify({})])
+  check('空格式报错（status≠0）', emptyFmt.status !== 0)
+
+  // --- v0.378 区域清扫与查找替换 ---
+  const fixture6 = await makeXlsx()
+  run(['format', fixture6, 'Sheet1', 'A1', JSON.stringify({ fillColor: '#abc', bold: true })])
+  const clr1 = run(['clear', fixture6, 'Sheet1', 'A1', 'contents'])
+  check('clear contents 退出 0', clr1.status === 0, clr1.stderr?.slice(0, 160))
+  check('clear contents 回 1 格', JSON.parse(clr1.stdout || '{}').cells === 1)
+  check('clear contents 清掉值', JSON.parse(run(['read', fixture6, 'Sheet1', 'A1']).stdout || '{}').values?.[0]?.[0] === 0)
+  check('clear contents 留下样式', JSON.parse(run(['read', fixture6, 'Sheet1', 'A1', 'styles']).stdout || '{}').styles?.[0]?.[0]?.bg === '#aabbcc')
+  const clr2 = run(['clear', fixture6, 'Sheet1', 'A1', 'formats'])
+  check('clear formats 清掉样式', JSON.parse(run(['read', fixture6, 'Sheet1', 'A1', 'styles']).stdout || '{}').styles?.[0]?.[0] === null)
+  check('clear 非法 what 报错', run(['clear', fixture6, 'Sheet1', 'A1', 'colors']).status !== 0)
+  // 替换
+  run(['write', fixture6, 'Sheet1', 'A1:B2', JSON.stringify([['Apple', 'apple pie'], ['APPLE', '=A1']])])
+  const rep1 = run(['replace', fixture6, 'Sheet1', 'A1:B2', 'apple', 'Pear'])
+  check('replace 退出 0', rep1.status === 0, rep1.stderr?.slice(0, 160))
+  check('replace 默认不区分大小写、命中 3 处', JSON.parse(rep1.stdout || '{}').replacements === 3)
+  const vals6 = JSON.parse(run(['read', fixture6, 'Sheet1', 'A1:B2']).stdout || '{}').values
+  check('replace 改写 A1', vals6?.[0]?.[0] === 'Pear')
+  check('replace 改写半截 A2', vals6?.[0]?.[1] === 'Pear pie')
+  check('replace 改写全大写 A3', vals6?.[1]?.[0] === 'Pear')
+  const rep2 = run(['replace', fixture6, 'Sheet1', 'A1:B2', 'pear pie', 'Tart', '0', '1'])
+  check('replace wholeCell 只命中整格', JSON.parse(rep2.stdout || '{}').replacements === 1)
+  const rep3 = run(['replace', fixture6, 'Sheet1', 'A1:B1', 'Pear', 'Plum', '1'])
+  check('replace matchCase 只命中原样', JSON.parse(rep3.stdout || '{}').replacements === 1)
+  const rep4 = run(['replace', fixture6, 'Sheet1', 'B2', 'A1', 'B1', '0', '0', '1'])
+  check('replace 可改公式', JSON.parse(rep4.stdout || '{}').replacements === 1)
+  check('replace 空 find 报错', run(['replace', fixture6, 'Sheet1', 'A1', '', 'x']).status !== 0)
+
+  // --- v0.388 区域复制 ---
+  const fixture15 = await makeXlsx()
+  run(['write', fixture15, 'Sheet1', 'A1:B2', JSON.stringify([['甲', 90], ['乙', '=A1']])])
+  run(['format', fixture15, 'Sheet1', 'A1:B1', JSON.stringify({ bold: true })])
+  run(['note', fixture15, 'Sheet1', 'A1', '源批注'])
+  run(['link', fixture15, 'Sheet1', 'B1', 'https://example.com'])
+  run(['merge', fixture15, 'Sheet1', 'A1:B1'])
+  run(['addsheet', fixture15, 'Data'])
+  const rc1 = run(['rangecopy', fixture15, 'Sheet1', 'A1:B2', 'Data', 'D4'])
+  check('rangecopy 退出 0', rc1.status === 0, rc1.stderr?.slice(0, 160))
+  const rc1j = JSON.parse(rc1.stdout || '{}')
+  check('rangecopy all 回目标区', rc1j.covered === 'D4:E5' && rc1j.cells === 4 && rc1j.notes === 1 && rc1j.links === 1 && rc1j.merges === 1)
+  const d4 = JSON.parse(run(['cell', fixture15, 'Data', 'D4']).stdout || '{}')
+  check('跨表复制值/样式/批注', d4.value === '甲' && d4.style?.bl === true && d4.note?.text === '源批注')
+  const e4 = JSON.parse(run(['cell', fixture15, 'Data', 'E4']).stdout || '{}')
+  check('跨表复制链接', e4.link?.url === 'https://example.com')
+  const e5 = JSON.parse(run(['cell', fixture15, 'Data', 'E5']).stdout || '{}')
+  check('跨表复制公式原样', e5.formula === '=A1')
+  run(['format', fixture15, 'Data', 'G4', JSON.stringify({ italic: true })])
+  const rc2 = run(['rangecopy', fixture15, 'Sheet1', 'A1:B2', 'Data', 'G4', 'values'])
+  check('rangecopy values 退出 0', rc2.status === 0, rc2.stderr?.slice(0, 160))
+  check('values 只搬值/公式', JSON.parse(rc2.stdout || '{}').notes === 0 && JSON.parse(rc2.stdout || '{}').merges === 0)
+  const g4 = JSON.parse(run(['cell', fixture15, 'Data', 'G4']).stdout || '{}')
+  check('values 留下目标样式', g4.value === '甲' && g4.style?.it === true && !g4.note)
+  run(['set', fixture15, 'Data', 'J4', '保留'])
+  const rc3 = run(['rangecopy', fixture15, 'Sheet1', 'A1:B2', 'Data', 'J4', 'formats'])
+  check('rangecopy formats 退出 0', rc3.status === 0, rc3.stderr?.slice(0, 160))
+  const j4 = JSON.parse(run(['cell', fixture15, 'Data', 'J4']).stdout || '{}')
+  check('formats 留下目标值', j4.value === '保留' && j4.style?.bl === true)
+  const rc4 = run(['rangecopy', fixture15, 'Sheet1', 'A1:B2', 'Sheet1', 'B2', 'values'])
+  check('同表重叠复制退出 0', rc4.status === 0, rc4.stderr?.slice(0, 160))
+  check('同表重叠复制不扫掉源', JSON.parse(run(['cell', fixture15, 'Sheet1', 'B2']).stdout || '{}').value === '甲')
+  run(['merge', fixture15, 'Sheet1', 'A3:B3'])
+  const rc5 = JSON.parse(run(['rangecopy', fixture15, 'Sheet1', 'A3', 'Data', 'M4']).stdout || '{}')
+  check('半截合并区不复制', rc5.merges === 0 && rc5.skippedMerges === 1)
+  run(['merge', fixture15, 'Data', 'P5:Q5'])
+  const rc6 = run(['rangecopy', fixture15, 'Sheet1', 'A1:B2', 'Data', 'P4'])
+  check('复制先摘目标旧合并', rc6.status === 0)
+  check('目标旧合并已摘', run(['merge', fixture15, 'Data', 'P5:Q5']).status === 0)
+  check('rangecopy 非法 what 报错', run(['rangecopy', fixture15, 'Sheet1', 'A1', 'Data', 'B2', 'wat']).status !== 0)
+  check('rangecopy 缺目标报错', run(['rangecopy', fixture15, 'Sheet1', 'A1']).status !== 0)
+  check('rangecopy 目标越界报错', run(['rangecopy', fixture15, 'Sheet1', 'A1', 'Data', 'A1048577']).status !== 0)
+  check('rangecopy 源越界报错', run(['rangecopy', fixture15, 'Sheet1', 'A1048577:B1048577', 'Data', 'C1']).status !== 0)
+  check('rangecopy 未知目标表报错', run(['rangecopy', fixture15, 'Sheet1', 'A1', 'NoSuch', 'B2']).status !== 0)
+
+  // --- v0.387 自动筛选 ---
+  const fixture14 = await makeXlsx()
+  run(['write', fixture14, 'Sheet1', 'A1:B4', JSON.stringify([['姓名', '分数'], ['甲', 90], ['乙', 50], ['丙', 70]])])
+  check('初始无自动筛选', JSON.parse(run(['filterget', fixture14, 'Sheet1']).stdout || '{}').filter === null)
+  const fs1 = run(['filterset', fixture14, 'Sheet1', 'A1:B4', JSON.stringify([{ col: 2, list: [90, 70] }])])
+  check('filterset 退出 0', fs1.status === 0, fs1.stderr?.slice(0, 160))
+  check('筛选区回 A1:B4', JSON.parse(fs1.stdout || '{}').filter?.range === 'A1:B4')
+  check('列条件回 1 基 col', JSON.parse(fs1.stdout || '{}').filter?.columns?.[0]?.col === 2)
+  const fg1 = JSON.parse(run(['filterget', fixture14, 'Sheet1']).stdout || '{}').filter
+  check('筛选落盘可重读', fg1?.range === 'A1:B4' && fg1?.columns?.[0]?.list?.length === 2)
+  check('筛掉的行回 1 基', JSON.stringify(fg1?.filteredOut) === JSON.stringify([3]))
+  check('info 回筛选区', JSON.parse(run(['info', fixture14]).stdout || '{}').sheets?.[0]?.filter === 'A1:B4')
+  const fz3 = JSON.parse(run(['filterset', fixture14, 'Sheet1', 'A1:B4', JSON.stringify([{ col: 2, custom: { and: true, items: [{ op: 'greaterThanOrEqual', v: 70 }, { op: 'lessThan', v: 95 }] } }])]).stdout || '{}')
+  check('自定义条件可写', fz3.filter?.columns?.[0]?.custom?.items?.length === 2 && fz3.filter?.columns?.[0]?.custom?.items?.[0]?.op === 'greaterThanOrEqual')
+  check('自定义筛选也落盘藏行', JSON.stringify(JSON.parse(run(['info', fixture14]).stdout || '{}').sheets?.[0]?.hiddenRows) === JSON.stringify([3]))
+  const fz4 = JSON.parse(run(['filterset', fixture14, 'Sheet1', 'A1:B4']).stdout || '{}')
+  check('换条件先放回旧筛行', fz4.filter?.columns?.length === 0 && JSON.stringify(JSON.parse(run(['info', fixture14]).stdout || '{}').sheets?.[0]?.hiddenRows) === JSON.stringify([]))
+  check('col=0 报错', run(['filterset', fixture14, 'Sheet1', 'A1:B4', JSON.stringify([{ col: 0, list: ['x'] }])]).status !== 0)
+  check('col 超区报错', run(['filterset', fixture14, 'Sheet1', 'A1:B4', JSON.stringify([{ col: 3, list: ['x'] }])]).status !== 0)
+  check('list 空报错', run(['filterset', fixture14, 'Sheet1', 'A1:B4', JSON.stringify([{ col: 1, list: [] }])]).status !== 0)
+  check('list/custom 并存报错', run(['filterset', fixture14, 'Sheet1', 'A1:B4', JSON.stringify([{ col: 1, list: ['x'], custom: { items: [{ v: 'y' }] } }])]).status !== 0)
+  check('没有条件报错', run(['filterset', fixture14, 'Sheet1', 'A1:B4', JSON.stringify([{ col: 1 }])]).status !== 0)
+  check('未知 op 报错', run(['filterset', fixture14, 'Sheet1', 'A1:B4', JSON.stringify([{ col: 1, custom: { items: [{ op: 'wat', v: 'x' }] } }])]).status !== 0)
+  check('custom 三条报错', run(['filterset', fixture14, 'Sheet1', 'A1:B4', JSON.stringify([{ col: 1, custom: { items: [{ v: 'a' }, { v: 'b' }, { v: 'c' }] } }])]).status !== 0)
+  const fc1 = JSON.parse(run(['filterclear', fixture14, 'Sheet1']).stdout || '{}')
+  check('filterclear 回 cleared', fc1.cleared === true && fc1.filter === null)
+  check('清后无筛选', JSON.parse(run(['filterget', fixture14, 'Sheet1']).stdout || '{}').filter === null)
+  check('重复清回 cleared=false', JSON.parse(run(['filterclear', fixture14, 'Sheet1']).stdout || '{}').cleared === false)
+
+  // --- v0.386 冻结窗格 ---
+  const fixture13 = await makeXlsx()
+  check('初始无冻结', JSON.parse(run(['freezeget', fixture13, 'Sheet1']).stdout || '{}').freeze === null)
+  const fz1 = run(['freezeset', fixture13, 'Sheet1', '1'])
+  check('freezeset 退出 0', fz1.status === 0, fz1.stderr?.slice(0, 160))
+  check('freezeset 回 A2', JSON.parse(fz1.stdout || '{}').freeze?.cell === 'A2' && JSON.parse(fz1.stdout || '{}').freeze?.rows === 1)
+  check('冻结落盘可重读', JSON.parse(run(['freezeget', fixture13, 'Sheet1']).stdout || '{}').freeze?.cell === 'A2')
+  const fz2 = JSON.parse(run(['freezeset', fixture13, 'Sheet1', '1', '1']).stdout || '{}')
+  check('冻结行列回 B2', fz2.freeze?.rows === 1 && fz2.freeze?.cols === 1 && fz2.freeze?.cell === 'B2')
+  check('info 回冻结', JSON.parse(run(['info', fixture13]).stdout || '{}').sheets?.[0]?.freeze?.cell === 'B2')
+  check('rows/cols 全 0 报错', run(['freezeset', fixture13, 'Sheet1', '0', '0']).status !== 0)
+  check('rows 负数报错', run(['freezeset', fixture13, 'Sheet1', '-1']).status !== 0)
+  check('cols 超上限报错', run(['freezeset', fixture13, 'Sheet1', '0', '20000']).status !== 0)
+  check('rows 非数字报错', run(['freezeset', fixture13, 'Sheet1', 'x']).status !== 0)
+  const fzc = JSON.parse(run(['freezeclear', fixture13, 'Sheet1']).stdout || '{}')
+  check('freezeclear 回 cleared', fzc.cleared === true && fzc.freeze === null)
+  check('清后为空', JSON.parse(run(['freezeget', fixture13, 'Sheet1']).stdout || '{}').freeze === null)
+  check('重复清回 cleared=false', JSON.parse(run(['freezeclear', fixture13, 'Sheet1']).stdout || '{}').cleared === false)
+
+  // --- v0.385 命名区域 ---
+  const fixture12 = await makeXlsx()
+  check('初始无命名区域', JSON.parse(run(['names', fixture12]).stdout || '{}').count === 0)
+  const nd1 = run(['namedef', fixture12, '预算', '=Sheet1!$A$1'])
+  check('namedef 退出 0', nd1.status === 0, nd1.stderr?.slice(0, 160))
+  check('namedef 回 created', JSON.parse(nd1.stdout || '{}').created === true)
+  const names1 = JSON.parse(run(['names', fixture12]).stdout || '{}')
+  check('namedef 落盘可重读', names1.count === 1 && names1.names?.[0]?.name === '预算')
+  check('value 去掉前导等号', names1.names?.[0]?.value === 'Sheet1!$A$1')
+  check('公式可引用名字', JSON.parse(run(['eval', fixture12, 'Sheet1', '=预算']).stdout || '{}').result === 2)
+  check('info 回定义名计数', JSON.parse(run(['info', fixture12]).stdout || '{}').definedNames === 1)
+  // 表级优先于工作簿级
+  run(['namedef', fixture12, '税率', '0.1', 'Sheet1'])
+  run(['namedef', fixture12, '税率', '0.2', '-'])
+  check('表级名字优先', JSON.parse(run(['eval', fixture12, 'Sheet1', '=税率']).stdout || '{}').result === 0.1)
+  run(['namedef', fixture12, '数据', 'Sheet1!$A$1:$A$2'])
+  check('名字指向区域可进 SUM', JSON.parse(run(['eval', fixture12, 'Sheet1', '=SUM(数据)']).stdout || '{}').result === 5)
+  check('names 回四条', JSON.parse(run(['names', fixture12]).stdout || '{}').count === 4)
+  const nd2 = run(['namedef', fixture12, '预算', '7'])
+  check('同名再写是改不是加', JSON.parse(nd2.stdout || '{}').created === false && JSON.parse(nd2.stdout || '{}').total === 4)
+  check('改后求值跟着变', JSON.parse(run(['eval', fixture12, 'Sheet1', '=预算']).stdout || '{}').result === 7)
+  for (const bad of ['A1', 'R1C1', '1x', 'A B', 'TRUE']) {
+    check(`非法名字 ${bad} 报错`, run(['namedef', fixture12, bad, '1']).status !== 0)
+  }
+  const nd3 = run(['namedef', fixture12, '备注', '1', '-', JSON.stringify({ hidden: true, comment: '说明' })])
+  const noteName = JSON.parse(run(['names', fixture12]).stdout || '{}').names?.find((x) => x.name === '备注')
+  check('hidden/comment 落盘', nd3.status === 0 && noteName?.hidden === true && noteName?.comment === '说明')
+  const ndel = run(['namedel', fixture12, '预算'])
+  check('namedel 退出 0', ndel.status === 0 && JSON.parse(ndel.stdout || '{}').removed === true)
+  check('删后公式引用报错', run(['eval', fixture12, 'Sheet1', '=预算']).status !== 0)
+  check('删不存在名字报错', run(['namedel', fixture12, '不存在']).status !== 0)
+  run(['namedel', fixture12, '税率', 'Sheet1'])
+  check('删表级别误删工作簿级', JSON.parse(run(['names', fixture12]).stdout || '{}').count === 3)
+  check('工作簿级税率仍在', JSON.parse(run(['eval', fixture12, 'Sheet1', '=税率']).stdout || '{}').result === 0.2)
+
+  // --- v0.384 工作簿起点 / 单格读取 / CSV 导出 ---
+  const dir12 = mkdtempSync(join(tmpdir(), 'sheetcli-new-'))
+  const book12 = join(dir12, 'fresh.xlsx')
+  const csv12 = join(dir12, 'fresh.csv')
+  const nw = run(['new', book12, 'Sheet1, 数据'])
+  check('new 退出 0', nw.status === 0, nw.stderr?.slice(0, 160))
+  check('new 回表名', JSON.stringify(JSON.parse(nw.stdout || '{}').sheets) === JSON.stringify(['Sheet1', '数据']))
+  check('new 真的落盘', existsSync(book12))
+  const info12 = JSON.parse(run(['info', book12]).stdout || '{}')
+  check('new 后 info 两张表', info12.sheets?.length === 2 && info12.sheets?.[1]?.name === '数据')
+  check('新表空格 present=false', JSON.parse(run(['cell', book12, 'Sheet1', 'A1']).stdout || '{}').present === false)
+  // 写值 + 公式 + 样式 + 批注 + 链接 + 两类规则
+  run(['write', book12, 'Sheet1', 'A1:B2', JSON.stringify([['甲,乙', '=2+3'], ['', 5]])])
+  run(['format', book12, 'Sheet1', 'A1', JSON.stringify({ bold: true })])
+  run(['note', book12, 'Sheet1', 'A1', '首格批注', 'Ana'])
+  run(['link', book12, 'Sheet1', 'A1', 'https://example.com/x', '说明'])
+  run(['dvset', book12, 'Sheet1', 'A1:A5', 'list', '甲,乙', '-'])
+  run(['cfadd', book12, 'Sheet1', 'A1:A5', JSON.stringify({ kind: 'cell', sub: 'number', op: 'greaterThan', v1: 1, fmt: { bg: '#ffcccc' } })])
+  const cg = JSON.parse(run(['cell', book12, 'Sheet1', 'A1']).stdout || '{}')
+  check('cell 回值', cg.present === true && cg.value === '甲,乙')
+  check('cell 回公式求值', JSON.parse(run(['cell', book12, 'Sheet1', 'B1']).stdout || '{}').value === 5)
+  check('cell 回公式原文', JSON.parse(run(['cell', book12, 'Sheet1', 'B1']).stdout || '{}').formula === '=2+3')
+  check('cell 回样式', cg.style?.bl === true)
+  check('cell 回批注', cg.note?.text === '首格批注' && cg.note?.author === 'Ana')
+  check('cell 回链接', cg.link?.url === 'https://example.com/x' && cg.link?.tip === '说明')
+  check('cell 回数据验证覆盖', Array.isArray(cg.validations) && cg.validations.length === 1 && cg.validations[0].ranges?.[0] === 'A1:A5')
+  check('cell 回条件格式覆盖', Array.isArray(cg.condFormats) && cg.condFormats.length === 1 && cg.condFormats[0].kind === 'cell')
+  // CSV 导出只导选中表
+  const ex1 = JSON.parse(run(['exportcsv', book12, 'Sheet1', csv12]).stdout || '{}')
+  check('exportcsv 退出 0', ex1.rows === 2 && ex1.cols === 2, JSON.stringify(ex1))
+  const csvText = readFileSync(csv12, 'utf8')
+  check('CSV 引号包住逗号', csvText.includes('"甲,乙"'))
+  check('CSV 写到字面值', csvText.includes('5'))
+  const dataCsv = join(dir12, 'data.csv')
+  run(['set', book12, '数据', 'A1', '第二个'])
+  const ex2 = JSON.parse(run(['exportcsv', book12, '数据', dataCsv]).stdout || '{}')
+  const dataText = readFileSync(dataCsv, 'utf8')
+  check('CSV 只导选中表', ex2.rows === 1 && dataText.includes('第二个') && !dataText.includes('甲,乙'))
+  check('exportcsv 表名不存在报错', run(['exportcsv', book12, '没有这张', csv12]).status !== 0)
+  check('exportcsv 目录不存在报错', run(['exportcsv', book12, 'Sheet1', join(dir12, 'nope', 'x.csv')]).status !== 0)
+  // create 的名字守卫
+  const dup = run(['new', join(dir12, 'dup.xlsx'), 'A,a'])
+  check('new 大小写重名按去重收下', dup.status === 0 && JSON.stringify(JSON.parse(dup.stdout || '{}').sheets) === JSON.stringify(['A']), dup.stderr?.slice(0, 120))
+  check('new 去重后仍落盘', existsSync(join(dir12, 'dup.xlsx')))
+  check('new 非法表名报错', run(['new', join(dir12, 'bad.xlsx'), 'A/B']).status !== 0)
+  check('new 非法名不落盘', !existsSync(join(dir12, 'bad.xlsx')))
+
+  // --- v0.383 打印设置 ---
+  const fixture11 = await makeXlsx()
+  check('初始无打印设置', JSON.parse(run(['printget', fixture11, 'Sheet1']).stdout || '{}').print === null)
+  const ps1 = run(['printset', fixture11, 'Sheet1', JSON.stringify({
+    orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1,
+    printArea: 'A1:F20', titleRows: [0, 0], margins: { top: 0.5, left: 0.4 },
+    gridLines: false, hCentered: true,
+  })])
+  check('printset 退出 0', ps1.status === 0, ps1.stderr?.slice(0, 160))
+  check('printset 回 cleared=false', JSON.parse(ps1.stdout || '{}').cleared === false)
+  const pg1 = JSON.parse(run(['printget', fixture11, 'Sheet1']).stdout || '{}').print
+  check('打印设置落盘可重读', pg1?.orientation === 'landscape' && pg1?.paperSize === 9)
+  check('fitToPage/fitToWidth 落盘', pg1?.fitToPage === true && pg1?.fitToWidth === 1)
+  check('printArea 落盘为矩形', pg1?.printArea?.startRow === 0 && pg1?.printArea?.endColumn === 5)
+  check('titleRows 落盘', JSON.stringify(pg1?.titleRows) === JSON.stringify([0, 0]))
+  check('margins 落盘', pg1?.margins?.top === 0.5)
+  // 增量：只改 scale，并用 null 摘掉 fitToPage
+  run(['printset', fixture11, 'Sheet1', JSON.stringify({ scale: 80, fitToPage: null })])
+  const pg2 = JSON.parse(run(['printget', fixture11, 'Sheet1']).stdout || '{}').print
+  check('增量保留旧字段', pg2?.scale === 80 && pg2?.orientation === 'landscape')
+  check('null 摘掉 fitToPage', pg2?.fitToPage === false)
+  check('非法 orientation 报错', run(['printset', fixture11, 'Sheet1', JSON.stringify({ orientation: 'diagonal' })]).status !== 0)
+  check('scale 越界报错', run(['printset', fixture11, 'Sheet1', JSON.stringify({ scale: 5 })]).status !== 0)
+  check('titleRows 反序报错', run(['printset', fixture11, 'Sheet1', JSON.stringify({ titleRows: [3, 1] })]).status !== 0)
+  const pc = run(['printclear', fixture11, 'Sheet1'])
+  check('printclear 回 cleared=true', JSON.parse(pc.stdout || '{}').cleared === true)
+  check('printclear 后为空', JSON.parse(run(['printget', fixture11, 'Sheet1']).stdout || '{}').print === null)
+
+  // --- v0.382 条件格式 ---
+  const fixture10 = await makeXlsx()
+  const cfRule1 = JSON.stringify({ kind: 'cell', sub: 'number', op: 'greaterThan', v1: 90, fmt: { bg: '#ffcccc', cl: '#990000' } })
+  const cf1 = run(['cfadd', fixture10, 'Sheet1', 'A1:A10', cfRule1])
+  check('cfadd 退出 0', cf1.status === 0, cf1.stderr?.slice(0, 160))
+  check('cfadd 回 1 条', JSON.parse(cf1.stdout || '{}').rules === 1)
+  const cfs1 = JSON.parse(run(['cfs', fixture10, 'Sheet1']).stdout || '{}')
+  check('cfs 落盘可重读', cfs1.count === 1 && cfs1.rules?.[0]?.kind === 'cell')
+  check('cfs 记下区域', JSON.stringify(cfs1.rules?.[0]?.ranges) === JSON.stringify(['A1:A10']))
+  check('cfs 记下 sub/op/v1', cfs1.rules?.[0]?.sub === 'number' && cfs1.rules?.[0]?.op === 'greaterThan' && cfs1.rules?.[0]?.v1 === 90)
+  check('cfs 记下高亮底色', cfs1.rules?.[0]?.fmt?.bg === '#ffcccc')
+  run(['cfadd', fixture10, 'Sheet1', 'A1:A10', JSON.stringify({ kind: 'colorScale', scale: [{ color: '#63be7b', t: 'min' }, { color: '#f8696b', t: 'max' }] })])
+  run(['cfadd', fixture10, 'Sheet1', 'A1:A10', JSON.stringify({ kind: 'dataBar', bar: { min: { t: 'min' }, max: { t: 'max' }, pos: '#638ec6' } })])
+  run(['cfadd', fixture10, 'Sheet1', 'A1:A10', JSON.stringify({ kind: 'iconSet', iconStyle: '3TrafficLights1' })])
+  const cfs4 = JSON.parse(run(['cfs', fixture10, 'Sheet1']).stdout || '{}')
+  check('四类规则都能落', cfs4.count === 4 && ['cell', 'colorScale', 'dataBar', 'iconSet'].every((k) => cfs4.rules?.some((r) => r.kind === k)))
+  check('cfs 区域过滤空', JSON.parse(run(['cfs', fixture10, 'Sheet1', 'B1:B2']).stdout || '{}').count === 0)
+  check('非法 kind 报错', run(['cfadd', fixture10, 'Sheet1', 'C1', JSON.stringify({ kind: 'sparkline' })]).status !== 0)
+  check('cell 缺 fmt 报错', run(['cfadd', fixture10, 'Sheet1', 'C1', JSON.stringify({ kind: 'cell', sub: 'number' })]).status !== 0)
+  check('cell 缺 sub 报错', run(['cfadd', fixture10, 'Sheet1', 'C1', JSON.stringify({ kind: 'cell', fmt: { bg: '#fff' } })]).status !== 0)
+  check('colorScale 少于两档报错', run(['cfadd', fixture10, 'Sheet1', 'C1', JSON.stringify({ kind: 'colorScale', scale: [{ color: '#fff', t: 'min' }] })]).status !== 0)
+  check('dataBar 缺 bar 报错', run(['cfadd', fixture10, 'Sheet1', 'C1', JSON.stringify({ kind: 'dataBar' })]).status !== 0)
+  check('iconSet 缺 iconStyle 报错', run(['cfadd', fixture10, 'Sheet1', 'C1', JSON.stringify({ kind: 'iconSet' })]).status !== 0)
+  const cfc = run(['cfclear', fixture10, 'Sheet1', 'A1:A10'])
+  check('cfclear 摘 4 条', JSON.parse(cfc.stdout || '{}').removed === 4 && JSON.parse(cfc.stdout || '{}').rules === 0)
+  check('info 回条件格式计数', JSON.parse(run(['info', fixture10]).stdout || '{}').sheets?.[0]?.condFormats === 0)
+
+  // --- v0.381 数据验证 ---
+  const fixture9 = await makeXlsx()
+  const dv1 = run(['dvset', fixture9, 'Sheet1', 'A1:A5', 'list', '甲,乙,丙', '-', JSON.stringify({ blank: true, dropdown: false, errStyle: 'warning', errTitle: '输入有误', err: '请从下拉里选' })])
+  check('dvset 退出 0', dv1.status === 0, dv1.stderr?.slice(0, 160))
+  check('dvset 回 1 条', JSON.parse(dv1.stdout || '{}').validations === 1)
+  const dvs1 = JSON.parse(run(['dvs', fixture9, 'Sheet1']).stdout || '{}')
+  check('dvs 落盘可重读', dvs1.count === 1 && dvs1.validations?.[0]?.type === 'list')
+  check('dvs 记下区域', JSON.stringify(dvs1.validations?.[0]?.ranges) === JSON.stringify(['A1:A5']))
+  check('dvs 记下列表串', dvs1.validations?.[0]?.f1 === '甲,乙,丙')
+  check('dvs 记下错误提示', dvs1.validations?.[0]?.err === '请从下拉里选' && dvs1.validations?.[0]?.errStyle === 'warning')
+  check('dvs 记下 dropdown=false', dvs1.validations?.[0]?.dropdown === false)
+  run(['dvset', fixture9, 'Sheet1', 'B1:B3', 'whole', '1', '10'])
+  const dvs2 = JSON.parse(run(['dvs', fixture9, 'Sheet1']).stdout || '{}')
+  check('whole 缺省 between', dvs2.count === 2 && dvs2.validations?.[1]?.op === 'between' && dvs2.validations?.[1]?.f2 === '10')
+  const dv3 = run(['dvset', fixture9, 'Sheet1', 'A1:A2', 'list', '是,否'])
+  check('相交写替换旧规则', JSON.parse(dv3.stdout || '{}').replaced === 1 && JSON.parse(dv3.stdout || '{}').validations === 2)
+  const dvs3 = JSON.parse(run(['dvs', fixture9, 'Sheet1', 'A2:A2']).stdout || '{}')
+  check('区域过滤按相交算', dvs3.count === 1 && dvs3.validations?.[0]?.f1 === '是,否')
+  run(['dvset', fixture9, 'Sheet1', 'C1:C2', 'custom', '=LEN(C1)>0', '-'])
+  check('custom 可写', JSON.parse(run(['dvs', fixture9, 'Sheet1', 'C1:C2']).stdout || '{}').count === 1)
+  check('非法 type 报错', run(['dvset', fixture9, 'Sheet1', 'D1', 'number', '1']).status !== 0)
+  check('between 缺 f2 报错', run(['dvset', fixture9, 'Sheet1', 'D1', 'whole', '1']).status !== 0)
+  check('非法 errStyle 报错', run(['dvset', fixture9, 'Sheet1', 'D1', 'list', 'x', '-', JSON.stringify({ errStyle: 'loud' })]).status !== 0)
+  check('缺 f1 报错', run(['dvset', fixture9, 'Sheet1', 'D1', 'list']).status !== 0)
+  const dvc = run(['dvclear', fixture9, 'Sheet1', 'A1:A5'])
+  check('dvclear 摘 1 条', JSON.parse(dvc.stdout || '{}').removed === 1 && JSON.parse(dvc.stdout || '{}').validations === 2)
+  check('info 回验证计数', JSON.parse(run(['info', fixture9]).stdout || '{}').sheets?.[0]?.dataValidations === 2)
+
+  // --- v0.380 批注与链接写入 ---
+  const fixture8 = await makeXlsx()
+  const note1 = run(['note', fixture8, 'Sheet1', 'A1', '复核这一列', 'Ana'])
+  check('note 退出 0', note1.status === 0, note1.stderr?.slice(0, 160))
+  check('note 新建回 created', JSON.parse(note1.stdout || '{}').created === true)
+  const notes1 = JSON.parse(run(['notes', fixture8, 'Sheet1']).stdout || '{}')
+  check('notes 落盘可重读', notes1.count === 1 && notes1.notes?.[0]?.text === '复核这一列')
+  check('notes 带作者', notes1.notes?.[0]?.author === 'Ana')
+  const note2 = run(['note', fixture8, 'Sheet1', 'A1', '复核这一列（改）'])
+  check('同格再写是改不是新增', JSON.parse(note2.stdout || '{}').created === false)
+  const notes2 = JSON.parse(run(['notes', fixture8, 'Sheet1']).stdout || '{}')
+  check('改写后正文更新', notes2.notes?.[0]?.text === '复核这一列（改）')
+  check('改写不传作者则保留', notes2.notes?.[0]?.author === 'Ana')
+  check('notes 区域过滤空', JSON.parse(run(['notes', fixture8, 'Sheet1', 'B1:B2']).stdout || '{}').count === 0)
+  check('note 空正文报错', run(['note', fixture8, 'Sheet1', 'A1', '   ']).status !== 0)
+
+  const link1 = run(['link', fixture8, 'Sheet1', 'B2', 'https://example.com', '官网'])
+  check('link 退出 0', link1.status === 0, link1.stderr?.slice(0, 160))
+  check('link 新建回 created', JSON.parse(link1.stdout || '{}').created === true)
+  const links1 = JSON.parse(run(['links', fixture8, 'Sheet1']).stdout || '{}')
+  check('links 落盘可重读', links1.count === 1 && links1.links?.[0]?.url === 'https://example.com')
+  check('links 带提示', links1.links?.[0]?.tip === '官网')
+  const link2 = run(['linkloc', fixture8, 'Sheet1', 'B2', 'Sheet1!A1'])
+  check('改成内跳转是改不是新增', JSON.parse(link2.stdout || '{}').created === false)
+  const links2 = JSON.parse(run(['links', fixture8, 'Sheet1']).stdout || '{}')
+  check('内跳转清掉 url', links2.links?.[0]?.url === null && links2.links?.[0]?.location === 'Sheet1!A1')
+  check('link 缺 url/location 报错', run(['link', fixture8, 'Sheet1', 'B2', '   ']).status !== 0)
+  check('javascript 链接挡掉', run(['link', fixture8, 'Sheet1', 'C3', 'javascript:alert(1)']).status !== 0)
+
+  run(['clear', fixture8, 'Sheet1', 'A1', 'comments'])
+  run(['clear', fixture8, 'Sheet1', 'B2', 'hyperlinks'])
+  const info8 = JSON.parse(run(['info', fixture8]).stdout || '{}')
+  check('clear 后批注归零', info8.sheets?.[0]?.notes === 0)
+  check('clear 后链接归零', info8.sheets?.[0]?.links === 0)
+
+  // --- v0.379 布局族：合并区 + 行列尺寸/隐藏 ---
+  const fixture7 = await makeXlsx()
+  const info7 = () => JSON.parse(run(['info', fixture7]).stdout || '{}')
+  check('初始无合并区', info7().sheets?.[0]?.merges === 0)
+  const mg1 = run(['merge', fixture7, 'Sheet1', 'A1:B2'])
+  check('merge 退出 0', mg1.status === 0, mg1.stderr?.slice(0, 160))
+  check('merge 回 1 块', JSON.parse(mg1.stdout || '{}').merges === 1)
+  check('merge 落盘可重读', info7().sheets?.[0]?.merges === 1)
+  const mg2 = run(['merge', fixture7, 'Sheet1', 'A1:B2'])
+  check('merge 同块幂等', JSON.parse(mg2.stdout || '{}').already === true)
+  check('merge 相交报错', run(['merge', fixture7, 'Sheet1', 'B2:C3']).status !== 0)
+  check('merge 单格报错', run(['merge', fixture7, 'Sheet1', 'A1']).status !== 0)
+  run(['merge', fixture7, 'Sheet1', 'C1:D2'])
+  check('merge 相邻块可加', info7().sheets?.[0]?.merges === 2)
+  const ug1 = run(['unmerge', fixture7, 'Sheet1', 'B2:C3'])
+  check('unmerge 命中两块', JSON.parse(ug1.stdout || '{}').removed === 2)
+  check('unmerge 后清零', info7().sheets?.[0]?.merges === 0)
+
+  const rs1 = run(['rowset', fixture7, 'Sheet1', '2', '2', '30', '1'])
+  check('rowset 退出 0', rs1.status === 0, rs1.stderr?.slice(0, 160))
+  check('rowset 回隐藏行 [2,3]', JSON.stringify(info7().sheets?.[0]?.hiddenRows) === JSON.stringify([2, 3]))
+  check('rowset 记下行高 30', info7().sheets?.[0]?.rowHeights?.['2'] === 30)
+  run(['rowset', fixture7, 'Sheet1', '2', '-', '-', '0'])
+  check('rowset 可单独取消隐藏', JSON.stringify(info7().sheets?.[0]?.hiddenRows) === JSON.stringify([3]))
+  check('rowset 取消隐藏不动行高', info7().sheets?.[0]?.rowHeights?.['2'] === 30)
+  const cs1 = run(['colset', fixture7, 'Sheet1', '1', '3', '120', '1'])
+  check('colset 退出 0', cs1.status === 0, cs1.stderr?.slice(0, 160))
+  check('colset 回隐藏列 [1,2,3]', JSON.stringify(info7().sheets?.[0]?.hiddenCols) === JSON.stringify([1, 2, 3]))
+  check('colset 记下列宽 120', info7().sheets?.[0]?.colWidths?.['2'] === 120)
+  run(['colset', fixture7, 'Sheet1', '1', '3', '-', '0'])
+  check('colset 取消隐藏', JSON.stringify(info7().sheets?.[0]?.hiddenCols) === JSON.stringify([]))
+  check('rowset 行高 0 报错', run(['rowset', fixture7, 'Sheet1', '1', '1', '0', '-']).status !== 0)
+  check('rowset start 0 报错', run(['rowset', fixture7, 'Sheet1', '0', '1', '20', '-']).status !== 0)
+  check('rowset count 0 报错', run(['rowset', fixture7, 'Sheet1', '1', '0', '20', '-']).status !== 0)
+  check('colset 负宽报错', run(['colset', fixture7, 'Sheet1', '1', '1', '-1', '-']).status !== 0)
+
+  // --- v0.377 工作表结构族 ---
+  const fixture5 = await makeXlsx()
+  const info5 = () => JSON.parse(run(['info', fixture5]).stdout || '{}')
+  const names5 = () => (info5().sheets || []).map((s) => s.name)
+  const add1 = run(['addsheet', fixture5, 'Data'])
+  check('addsheet 退出 0', add1.status === 0, add1.stderr?.slice(0, 160))
+  check('addsheet 追加到末尾', JSON.stringify(names5()) === JSON.stringify(['Sheet1', 'Data']))
+  const add2 = run(['addsheet', fixture5, 'Cover', '0'])
+  check('addsheet 可插到头部', add2.status === 0 && JSON.stringify(names5()) === JSON.stringify(['Cover', 'Sheet1', 'Data']))
+  check('addsheet 重名报错', run(['addsheet', fixture5, 'Cover']).status !== 0)
+  check('addsheet 非法名报错', run(['addsheet', fixture5, 'A[B]']).status !== 0)
+  check('addsheet 越界报错', run(['addsheet', fixture5, 'X', '99']).status !== 0)
+  // 跨表公式与改名跟改
+  run(['write', fixture5, 'Data', 'A1', '[[7]]'])
+  run(['write', fixture5, 'Sheet1', 'B1', '[["=Data!A1"]]'])
+  const rename1 = run(['renamesheet', fixture5, 'Data', '月 报'])
+  check('renamesheet 退出 0', rename1.status === 0, rename1.stderr?.slice(0, 160))
+  check('renamesheet 报 1 枚公式跟改', JSON.parse(rename1.stdout || '{}').formulas === 1)
+  const evalRenamed = JSON.parse(run(['eval', fixture5, 'Sheet1', "='月 报'!A1"]).stdout || '{}')
+  check('改名后跨表公式仍算对', evalRenamed.result === 7)
+  check('改名后表序不变', JSON.stringify(names5()) === JSON.stringify(['Cover', 'Sheet1', '月 报']))
+  check('改名撞已有表报错', run(['renamesheet', fixture5, 'Cover', 'sheet1']).status !== 0)
+  // 复制：内部自引用跟着改名
+  run(['write', fixture5, '月 报', 'B1', JSON.stringify([["='月 报'!A1+1"]])])
+  const dup1 = run(['dupsheet', fixture5, '月 报', '年报'])
+  check('dupsheet 退出 0', dup1.status === 0, dup1.stderr?.slice(0, 160))
+  const dupObj = JSON.parse(dup1.stdout || '{}')
+  check('dupsheet 插在源表之后', dupObj.index === 3)
+  check('dupsheet 报 1 枚内部引用跟改', dupObj.formulas === 1)
+  check('dupsheet 后表序', JSON.stringify(names5()) === JSON.stringify(['Cover', 'Sheet1', '月 报', '年报']))
+  const evalCopy = JSON.parse(run(['eval', fixture5, '年报', "='年报'!A1+1"]).stdout || '{}')
+  check('复制品内部引用算对', evalCopy.result === 8)
+  // 移动
+  const mv1 = run(['movesheet', fixture5, '年报', '0'])
+  check('movesheet 退出 0', mv1.status === 0)
+  check('movesheet 移到头部', JSON.stringify(names5()) === JSON.stringify(['年报', 'Cover', 'Sheet1', '月 报']))
+  check('movesheet 越界报错', run(['movesheet', fixture5, '年报', '9']).status !== 0)
+  // 删除
+  const del1 = run(['delsheet', fixture5, '年报'])
+  check('delsheet 退出 0', del1.status === 0)
+  check('delsheet 后表序', JSON.stringify(names5()) === JSON.stringify(['Cover', 'Sheet1', '月 报']))
+  run(['delsheet', fixture5, '月 报'])
+  run(['delsheet', fixture5, 'Cover'])
+  check('只剩一枚表', JSON.stringify(names5()) === JSON.stringify(['Sheet1']))
+  check('不能删最后一枚表', run(['delsheet', fixture5, 'Sheet1']).status !== 0)
+
   // --- MCP stdio 协议 ---
   const rpc = (id, method, params) =>
     JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) })
+  const mcpBook = join(dir12, 'mcp-new.xlsx')
+  const mcpCsv = join(dir12, 'mcp-new.csv')
   const session = [
     rpc(1, 'initialize'),
     rpc(2, 'tools/list'),
-    rpc(3, 'tools/call', { name: 'session.open', arguments: { path: fixture } }),
-    rpc(4, 'tools/call', { name: 'range.read', arguments: { sheet: 'Sheet1', range: 'A1' } }),
-    rpc(5, 'tools/call', { name: 'formula.eval', arguments: { sheet: 'Sheet1', formula: '=A1+A2' } }),
-    rpc(6, 'tools/call', { name: 'no.such', arguments: {} }),
+    rpc(3, 'tools/call', { name: 'session.new', arguments: { path: mcpBook, sheets: ['MCP', 'Sheet1'] } }),
+    rpc(4, 'tools/call', { name: 'session.open', arguments: { path: fixture } }),
+    rpc(5, 'tools/call', { name: 'range.read', arguments: { sheet: 'Sheet1', range: 'A1' } }),
+    rpc(6, 'tools/call', { name: 'formula.eval', arguments: { sheet: 'Sheet1', formula: '=A1+A2' } }),
+    rpc(7, 'tools/call', { name: 'range.format', arguments: { sheet: 'Sheet1', range: 'A1', bold: true } }),
+    rpc(8, 'tools/call', { name: 'sheet.add', arguments: { name: 'Data2' } }),
+    rpc(9, 'tools/call', { name: 'range.clear', arguments: { sheet: 'Sheet1', range: 'A1', what: 'contents' } }),
+    rpc(10, 'tools/call', { name: 'range.merge', arguments: { sheet: 'Sheet1', range: 'A1:B2' } }),
+    rpc(11, 'tools/call', { name: 'rows.set', arguments: { sheet: 'Sheet1', start: 1, height: 40, hidden: true } }),
+    rpc(12, 'tools/call', { name: 'note.set', arguments: { sheet: 'Sheet1', cell: 'A1', text: 'MCP 批注' } }),
+    rpc(13, 'tools/call', { name: 'link.set', arguments: { sheet: 'Sheet1', cell: 'B1', url: 'https://example.com' } }),
+    rpc(14, 'tools/call', { name: 'validation.set', arguments: { sheet: 'Sheet1', range: 'A1:A3', type: 'list', f1: '甲,乙' } }),
+    rpc(15, 'tools/call', { name: 'condfmt.add', arguments: { sheet: 'Sheet1', range: 'A1:A3', kind: 'cell', sub: 'number', op: 'greaterThan', v1: 5, fmt: { bg: '#ffeecc' } } }),
+    rpc(16, 'tools/call', { name: 'print.set', arguments: { sheet: 'Sheet1', orientation: 'landscape', paperSize: 9 } }),
+    rpc(17, 'tools/call', { name: 'workbook.exportCsv', arguments: { sheet: 'Sheet1', path: mcpCsv } }),
+    rpc(18, 'tools/call', { name: 'cell.get', arguments: { sheet: 'Sheet1', cell: 'B1' } }),
+    rpc(19, 'tools/call', { name: 'name.set', arguments: { name: 'MCP预算', value: 'Sheet1!$A$2' } }),
+    rpc(20, 'tools/call', { name: 'name.list', arguments: {} }),
+    rpc(21, 'tools/call', { name: 'name.delete', arguments: { name: 'MCP预算' } }),
+    rpc(22, 'tools/call', { name: 'freeze.set', arguments: { sheet: 'Sheet1', rows: 1, cols: 0 } }),
+    rpc(23, 'tools/call', { name: 'freeze.get', arguments: { sheet: 'Sheet1' } }),
+    rpc(24, 'tools/call', { name: 'freeze.clear', arguments: { sheet: 'Sheet1' } }),
+    rpc(25, 'tools/call', { name: 'filter.set', arguments: { sheet: 'Sheet1', range: 'A1:B2' } }),
+    rpc(26, 'tools/call', { name: 'filter.get', arguments: { sheet: 'Sheet1' } }),
+    rpc(27, 'tools/call', { name: 'filter.clear', arguments: { sheet: 'Sheet1' } }),
+    rpc(28, 'tools/call', { name: 'range.copy', arguments: { sheet: 'Sheet1', range: 'A1:B2', to: 'D4' } }),
+    rpc(29, 'tools/call', { name: 'no.such', arguments: {} }),
   ].join('\n') + '\n'
 
   const mcp = run(['mcp'], session)
   check('MCP 退出 0', mcp.status === 0, mcp.stderr?.slice(0, 120))
   const lines = (mcp.stdout || '').trim().split('\n').filter(Boolean)
-  check('MCP 每条请求一条响应（6 条）', lines.length === 6, `实得 ${lines.length}`)
+  check('MCP 每条请求一条响应（29 条）', lines.length === 29, `实得 ${lines.length}`)
   let resps = []
   try {
     resps = lines.map((l) => JSON.parse(l))
   } catch {
     bad.push('MCP 响应是合法 JSON')
   }
-  if (resps.length === 6) {
+  if (resps.length === 29) {
     check('MCP 响应都有 jsonrpc=2.0', resps.every((r) => r.jsonrpc === '2.0'))
-    check('MCP id 回显正确', resps.map((r) => r.id).join(',') === '1,2,3,4,5,6')
+    check('MCP id 回显正确', resps.map((r) => r.id).join(',') === '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29')
     check('initialize 返回协议版本', resps[0].result?.protocolVersion === '2024-11-05')
     check('tools/list 列出命令', Array.isArray(resps[1].result?.tools) && resps[1].result.tools.length >= 8)
-    check('session.open 成功', typeof resps[2].result?.content?.[0]?.text === 'string')
-    const readText = resps[3].result?.content?.[0]?.text
+    check('tools/list 含 range.format', resps[1].result?.tools?.some((t) => t.name === 'range.format'))
+    check('tools/list 含 range.merge/rows.set', ['range.merge', 'rows.set'].every((n) => resps[1].result?.tools?.some((t) => t.name === n)))
+    check('tools/list 含 note.set/link.set', ['note.set', 'link.set'].every((n) => resps[1].result?.tools?.some((t) => t.name === n)))
+    check('tools/list 含 validation.set', resps[1].result?.tools?.some((t) => t.name === 'validation.set'))
+    check('tools/list 含 condfmt.add', resps[1].result?.tools?.some((t) => t.name === 'condfmt.add'))
+    check('tools/list 含 print.set', resps[1].result?.tools?.some((t) => t.name === 'print.set'))
+    check('tools/list 含会话起点三枚', ['session.new', 'workbook.create', 'workbook.exportCsv', 'cell.get'].every((n) => resps[1].result?.tools?.some((t) => t.name === n)))
+    check('tools/list 含命名区域三枚', ['name.set', 'name.list', 'name.delete'].every((n) => resps[1].result?.tools?.some((t) => t.name === n)))
+    check('tools/list 含冻结窗格三枚', ['freeze.get', 'freeze.set', 'freeze.clear'].every((n) => resps[1].result?.tools?.some((t) => t.name === n)))
+    check('tools/list 含自动筛选三枚', ['filter.get', 'filter.set', 'filter.clear'].every((n) => resps[1].result?.tools?.some((t) => t.name === n)))
+    check('tools/list 含 range.copy', resps[1].result?.tools?.some((t) => t.name === 'range.copy'))
+    check('tools/list range.format 有参数面', resps[1].result?.tools?.find((t) => t.name === 'range.format')?.inputSchema?.properties?.bold !== undefined)
+    const newText = resps[2].result?.content?.[0]?.text
+    check('MCP session.new 成功', newText?.includes('已新建') && existsSync(mcpBook), newText)
+    check('session.open 成功', typeof resps[3].result?.content?.[0]?.text === 'string')
+    const readText = resps[4].result?.content?.[0]?.text
     check('MCP range.read 结果含值', readText?.includes('values'))
-    const evalText = resps[4].result?.content?.[0]?.text
+    const evalText = resps[5].result?.content?.[0]?.text
     let evalVal = null
     try {
       evalVal = JSON.parse(evalText).result
@@ -461,7 +974,51 @@ if (binExists) {
       /* 下方断言会记失败 */
     }
     check('MCP formula.eval 结果 =5', evalVal === 5, `实得 ${evalText}`)
-    check('未知工具报 -32601', resps[5].error?.code === -32601)
+    const fmtText = resps[6].result?.content?.[0]?.text
+    check('MCP range.format 返回字段', fmtText?.includes('bold'))
+    const addText = resps[7].result?.content?.[0]?.text
+    check('MCP sheet.add 返回新表名', addText?.includes('Data2'))
+    const clrText = resps[8].result?.content?.[0]?.text
+    check('MCP range.clear 返回 what', clrText?.includes('contents'))
+    const mgText = resps[9].result?.content?.[0]?.text
+    check('MCP range.merge 返回 merges', mgText?.includes('merges'))
+    const rsText = resps[10].result?.content?.[0]?.text
+    check('MCP rows.set 返回 hiddenRows', rsText?.includes('hiddenRows'))
+    const noteText = resps[11].result?.content?.[0]?.text
+    check('MCP note.set 返回 notes', noteText?.includes('notes'))
+    const linkText = resps[12].result?.content?.[0]?.text
+    check('MCP link.set 返回 links', linkText?.includes('links'))
+    const dvText = resps[13].result?.content?.[0]?.text
+    check('MCP validation.set 返回 validations', dvText?.includes('validations'))
+    const cfText = resps[14].result?.content?.[0]?.text
+    check('MCP condfmt.add 返回 rules', cfText?.includes('rules'))
+    const printText = resps[15].result?.content?.[0]?.text
+    check('MCP print.set 返回 print', printText?.includes('print'))
+    const exText = resps[16].result?.content?.[0]?.text
+    check('MCP exportCsv 返回字节', exText?.includes('bytes') && existsSync(mcpCsv))
+    const cgText = resps[17].result?.content?.[0]?.text
+    check('MCP cell.get 返回 present', cgText?.includes('present') && cgText?.includes('condFormats'))
+    const nsText = resps[18].result?.content?.[0]?.text
+    check('MCP name.set 返回 created', nsText?.includes('created') && nsText?.includes('MCP预算'))
+    const nlText = resps[19].result?.content?.[0]?.text
+    check('MCP name.list 返回 count', nlText?.includes('count') && nlText?.includes('MCP预算'))
+    const ndText = resps[20].result?.content?.[0]?.text
+    check('MCP name.delete 返回 removed', ndText?.includes('removed') && ndText?.includes('MCP预算'))
+    const fzText = resps[21].result?.content?.[0]?.text
+    check('MCP freeze.set 返回 A2', fzText?.includes('freeze') && fzText?.includes('A2'))
+    const fzgText = resps[22].result?.content?.[0]?.text
+    check('MCP freeze.get 返回 A2', fzgText?.includes('freeze') && fzgText?.includes('A2'))
+    const fzcText = resps[23].result?.content?.[0]?.text
+    check('MCP freeze.clear 返回 cleared', fzcText?.includes('cleared'))
+    const fsText = resps[24].result?.content?.[0]?.text
+    check('MCP filter.set 返回 A1:B2', fsText?.includes('filter') && fsText?.includes('A1:B2'))
+    const fgText = resps[25].result?.content?.[0]?.text
+    check('MCP filter.get 返回 A1:B2', fgText?.includes('filter') && fgText?.includes('A1:B2'))
+    const fcText = resps[26].result?.content?.[0]?.text
+    check('MCP filter.clear 返回 cleared', fcText?.includes('cleared'))
+    const rcText = resps[27].result?.content?.[0]?.text
+    check('MCP range.copy 返回 covered', rcText?.includes('covered') && rcText?.includes('D4:E5'))
+    check('未知工具报 -32601', resps[28].error?.code === -32601)
   }
 } else {
   bad.push('请先编译 sheet-cli: cd src-tauri && cargo build --bin sheet-cli')
