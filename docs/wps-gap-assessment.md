@@ -1541,3 +1541,37 @@ GAMMALN（Lanczos g=7）。正态 CDF 用 erf 泰勒级数（|x|<3）+ erfc 连�
 208→209）；`test-sheet-cli.mjs` 203/203（新增 16 条断言、函数计数 130）；`check-all --skip-slow` 12/13、
 五本账 md5 未动（干净树项因沙箱黑名单拦 `wmic.exe` 报 `exit=spawn error`、进程未启动，非代码失败；工作树
 tsc 0 错、vite build 成功单跑复核）。版本四枚仍 0.356.0。
+
+## 四十七、对标 GridCraft 方向 20–32：命令层批量补全（v0.376–388，十三轮合记）
+
+前序十三轮连续把 GridCraft 的「电子表格命令面」批量搬进 `sheet_cmd.rs` 的注册表——从 13 条命令扩到 **51 条**，CLI 与 MCP 共用同一个 `execute`。代码与 README 发行节已落盘但因会话中断一直未提交、未记账，本轮（2026-12-14）统一复核门禁后收口。函数数保持 130 枚不变。
+
+**方向 20（v0.376）`range.format` + 读样式**：十字段差量补丁（缺省不动/显式 null 清除/空 patch 报错），颜色 `#rrggbb`/`#rgb` 归一、边框四边同款，空格补「只带样式」的 CellPayload 且写盘后值仍按空格读回；`range.read` 增可选 `styles:true` 样式矩阵（不传时输出形状不变）。
+
+**方向 21（v0.377）工作表结构族 5 条**：`sheet.add`/`rename`/`delete`/`duplicate`/`move`（命令 19 条）。表名按 Excel 分寸校验并大小写不敏感去重；改名走一枚公式表名扫描器（不进双引号字面量，带空格/单引号的新名自动补引号）；duplicate 深拷贝整张 SheetPayload 并把复制品内部自引用跟改；delete 只数留下来的表里的悬空公式（不改写 `#REF!`）。
+
+**方向 22（v0.378）清扫与替换 2 条**：`range.clear`（内容/格式/批注/链接五档）、`range.replace`（大小写/整格/公式三开关，缺省只动字面值，省略 range 时扫整张已用区域），命令 21 条。
+
+**方向 23（v0.379）布局族 4 条**：`range.merge`/`unmerge`/`rows.set`/`cols.set`（命令 25 条）。合并要求至少两格、同块幂等、相交报错点名；行列按 1 基 start+count 改尺寸与隐藏；`workbook.info` 回 `merges`/`hiddenRows`/`hiddenCols`/`rowHeights`/`colWidths`。**顺手修读侧一处旧账**：`xlsx_style.rs` 原来对隐藏行/列用 `else if` 读 `ht`/`width`，隐藏即丢尺寸；改为两味各读各的，否则 `rows.set(height+hidden)` 存盘重开只剩隐藏。
+
+**方向 24（v0.380）批注与链接 4 条**：`note.set`/`note.list`/`link.set`/`link.list`（命令 29 条）。批注同格再写即改、可选字段保留；链接 url/location 至少一个、拒 `javascript:`；list 按区域过滤并升序回明细；`workbook.info` 加 notes/links 计数。
+
+**方向 25（v0.381）数据验证 3 条**（命令 32 条）：`validation.set`/`list`/`clear`，六档类型与八档判定符，f1/f2 按类型必填，相交整条替换不叠层；list 把 OOXML 省略的 operator 归一成 `between`。
+
+**方向 26（v0.382）条件格式 3 条**（命令 35 条）：`condfmt.add`/`list`/`clear`，规则 JSON 透传给 CondFormatPayload（cell/colorScale/dataBar/iconSet 四类），只校验形状（kind/sub/必备块），按数组顺序定优先级、追加不叠替。
+
+**方向 27（v0.383）打印设置 3 条**（命令 38 条）：`print.get`/`set`/`clear`，set 是增量补丁（只改传入键、null 摘键），printArea 同收 A1 串与矩形对象，get 把三枚「false 就省略」的 bool 补齐；只改页面设置，不执行打印/导出。
+
+**方向 28（v0.384）工作簿起点/单格读取/CSV 导出 3 条**（命令 41 条）：`workbook.create`（从零重置，小写去重，空数组补 Sheet1，命令本身不落盘由会话壳 save）、`workbook.exportCsv`（clone 单表走 `csv::to_csv`）、`cell.get`（present/value/formula/style/note/link + 两类规则，ranges 归一成 A1）；CLI 加 `new`/`exportcsv`/`cell`，MCP 加会话级 `session.new`。
+
+**方向 29（v0.385）命名区域 3 条**（命令 44 条）：`name.set`/`list`/`delete`，名字按 Excel 口径校验（字母/下划线开头、≤255、不能像 A1/R1C1），同作用域同名整条替换、跨作用域并存；求值器认名字（当前表优先、工作簿级兜底，值可为引用/区域/常量/公式，区域可进 SUM，互指报循环）。**分词器补一处真 bug**：非 ASCII 标识符（如「预算」）此前没有入口，且两字符运算符切片会在多字节字符中间切断 panic；本轮加 Unicode 标识符入口并给切片加 ASCII 边界闸。
+
+**方向 30（v0.386）冻结窗格 3 条**（命令 47 条）：`freeze.get`/`set`/`clear`，rows/cols 为冻结行列计数（至少一个 >0，上限 1048575/16383），get 另回可滚动区左上格 cell，clear 幂等，`workbook.info` 每表带 freeze；只认 frozen pane，不碰 OOXML 的 split 滚动模式。
+
+**方向 31（v0.387）自动筛选 3 条**（命令 50 条）：`filter.get`/`set`/`clear`，把区域 + 列条件（list/blank/custom，col 1 基相对列，custom 上限两条）落进 `SheetFilterPayload`，写盘后 crate 自动藏掉不匹配行；clear 按 filtered_out 放回被筛行；`workbook.info` 回每表筛选区。
+
+**方向 32（v0.388）区域复制 1 条**（命令 51 条）：`range.copy`，同表/跨表复制矩形，`all` 搬值/公式/样式/批注/链接与完全落在源区内的合并，`values` 只搬值/公式，`formats` 只搬样式；同表重叠先克隆源，目标旧合并按目标矩形清场。
+
+**诚实边界（跨轮）**：命令层多为「形状校验 + 载荷透传」，不校验颜色/op/v1 等的语义合法性（写盘后由 crate 或 Excel 兜底）；range.replace 不支持正则与 Excel 通配符；range.copy 公式原样搬、不做相对引用平移；合并只登记区域不清非左上角值、不调整公式引用；冻结只认 frozen pane；打印只改设置不导出；删表不把悬空公式改写 `#REF!`；批注不支持线程/已解决状态。新命令普遍未做跨表公式平移与撤销栈。
+
+**守卫**：十三轮各新增一组 Rust 单测（`range_format_and_read_styles`、`sheet_add_rename_and_move`、`range_clear_and_replace`、`layout_merge_and_row_cols`、`note_and_link_commands`、`validation_commands`、`condfmt_commands`、`print_commands`、`workbook_create_export_and_cell_get`、`defined_names_commands_and_eval`、`freeze_commands`、`filter_commands`、`range_copy_commands`），合记复核全量 `cargo test --lib` **225 passed + 13 ignored**（v0.375 的 209 → 225）；`test-sheet-cli.mjs` **506/506**（命令 51 条、函数 130 枚）；`check-all --skip-slow` 结果见当日日志。版本四枚仍 0.356.0（十三轮均不占号）。

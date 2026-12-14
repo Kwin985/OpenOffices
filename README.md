@@ -25,8 +25,8 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 287 | 208,911 |
-| [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 382,981 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 216,125 |
+| [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
 
@@ -11003,6 +11003,441 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+## 发行说明：v0.389 —— 命令层性能：按坐标找格从线性扫描改索引（本轮不占版本号）
+
+命令面这一轮一条没加（仍是 51 条），改的是**找格子的办法**。命令层凡是按坐标改一格的都写成了
+`cells.iter().find(|x| x.r == r && x.c == c)`：一格一次线性扫描，一万格就是一万次、每次扫一万条，
+平方复杂度。`range.write` / `range.format` / `range.read`（连 `styles:true` 那条）/ `range.copy`
+四条最常走的路都踩在这上面。
+
+- **`cell_index`**：一次线性扫描建 `(行, 列) → cells 下标` 的 `HashMap`，之后 O(1) 查。同一坐标若有
+  重复条目，索引保留**第一条**——与 `iter().find()` 的既有语义逐字一致，所以行为不变，只是不再逐格扫。
+- **四处接索引**：`range.write`（含新建格时同步补索引）、`range.format`、`range.copy` 的
+  `values`/`formats` 两层、`range.read` 的样式矩阵。`range.copy` 的索引在目标 `retain` 之后再建，
+  不会拿到过期下标。
+- **`read_matrix` 快路径**：读区域时无公式的格直接取缓存值（与 `cell_val` 的非公式分支同义），
+  公式格仍走完整求值（循环检测、跨表引用都没动）。
+- **实测（同一台机器，1 万格，`cargo test --lib -- --ignored bench_cell_ops --nocapture`）**：
+
+  | 动作 | 改前 | 改后 | 倍数 |
+  | --- | --- | --- | --- |
+  | `range.write` 写 1 万格 | 1,799.0 ms | 37.3 ms | 48× |
+  | `range.read` 读 200×50 | 1,647.2 ms | 23.5 ms | 70× |
+  | `range.format` 刷 1 万格 | 1,651.7 ms | 24.3 ms | 68× |
+  | `range.copy` 复制 1 万格 | 38.8 ms | 25.7 ms | 1.5× |
+
+  基准是 `#[ignore]` 的单测 `bench_cell_ops`，不进常规门禁，只在这类对照时手动跑。
+- **诚实边界**：单格命令（`cell.set` / `cell.get` / `note.set` / `link.set`）每次调用仍是一次线性查找
+  ——建索引本身也是 O(n)，一格不值得。公式求值的引用解析（`cell_val` 里那枚 `find`）还没接索引，
+  所以 `workbook.recalc` 在几千条公式时仍是平方级；要治它得把索引穿进 `Parser`/`eval` 的上下文，
+  是另一轮的活。索引只在单条命令内部有效，跨命令不缓存，因为 `cells` 会被 `retain`/`clear` 改动。
+- **守卫**：命令数不变（51），行为断言一条没改；全量 `cargo test --lib` **225 passed + 14 ignored**
+  （新增那枚 ignore 就是基准本身）；`test-sheet-cli.mjs` **506/506** 原样通过——这轮不改语义，
+  守卫的作用正是证明「快了但没变」。
+- **门禁**：`pnpm exec tsc --noEmit` 0 错；`node scripts/check-all.mjs --skip-slow` 13/13 全绿。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.388 —— 对标 GridCraft 方向 32：区域复制 range.copy（本轮不占版本号）
+
+命令层早就能读一块区域、批量写值、单独刷格式、写批注/链接、合并，但没有「把一块区域原样搬到
+另一处」的入口：Agent 想复制带格式和批注的表格只能逐格 set + format + note + link + merge，
+跨表更是重拼一遍。这一轮补 `range.copy` 一枚，命令 **50 → 51**。
+
+- **`range.copy`**：`sheet`（源表）、`range`（源 A1）、`to`（目标左上格 A1）必填；`toSheet`
+  可选（缺省同表）；`what` 可选 `all` / `values` / `formats`，缺省 `all`。
+- **`all`**：目标矩形整格先清，再搬值与公式、样式、批注、链接，以及**完全落在源矩形内**的合并区。
+  目标矩形里原有的合并区先摘掉，再落源合并（跨表目标也这样清场）。
+- **`values`**：只搬值与公式，目标原有样式、批注、链接、合并区不动；目标矩形里没有源值的格会清空值/公式，
+  样式留着（如同 Excel 的「粘贴数值」）。
+- **`formats`**：只搬样式，目标原值/批注/链接/合并区不动。
+- **同表重叠**：先把源矩形整块克隆下来再清目标，`A1:B2 → B2` 这种自己盖自己的复制不会把源格扫掉。
+- **CLI**：`rangecopy <文件> <源sheet> <源A1> <目标sheet> <目标左上> [all|values|formats]`，
+  成功即存回。MCP 加 `range.copy` 并补 `required/properties`（`sheet/range/to` 必填）。
+- **诚实边界**：公式原样搬，**不做 Excel 剪贴板的相对引用平移**（`=A1` 复到别处仍是 `=A1`）；
+  行高/列宽、数据验证、条件格式、冻结/筛选、打印设置都不跟着走。源矩形只探进一半的合并区不复制，
+  在 `skippedMerges` 里报数；`all` 会清掉与目标矩形相交的旧合并，`values`/`formats` 不碰合并。
+  `values`/`formats` 各自保留另一层，所以同一目标格上分两次复制会得到「值 + 样式」的组合。
+- **守卫**：Rust 单测新增 `range_copy_commands`（跨表 all 的值/样式/批注/链接/合并、values 留目标样式、
+  formats 留目标值、同表重叠不扫源、半截合并 skipped、目标旧合并清场、非法 `what`/缺目标/源与目标越界/
+  未知表五类），全量 `cargo test --lib` **225 passed + 13 ignored**（上轮 224→225）；
+  `test-sheet-cli.mjs` **506/506**（上轮 483→506）。二进制 `commands` 实测 51 条。
+- **门禁**：`pnpm exec tsc --noEmit` 0 错；`node scripts/check-all.mjs --skip-slow` 13/13 全绿。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.387 —— 对标 GridCraft 方向 31：自动筛选 filter.get / filter.set / filter.clear（本轮不占版本号）
+
+自动筛选的载荷（区域 + 列条件 + `filtered_out`）与 xlsx 的 `autoFilter` 读写从早期就有，但命令层只有
+`range.filter`：它按条件在内存里算一遍命中行就返回，**不落文件**；Agent 想在表上挂一个真的 AutoFilter
+并让 Excel/Univer 打开时看到筛过的样子，没有入口。这一轮补三枚，命令 **47 → 50**。
+
+- **`filter.set`**：给筛选区与列条件。`range` 是含表头的 A1 区域；`columns` 每项
+  `{col, list?, blank?, custom?}`，`col` 是 **1 基相对筛选区首列**（A 列=1），同一列不能同时给
+  `list` 与 `custom`（OOXML 只装得下一类）。`list` 放字符串/数字/布尔候选值；`blank:true` 命中空值；
+  `custom` 是 `{and?, items:[{op?,v}]}`，`items` 最多两条（OOXML 上限），`op` 缺省 `equal`，
+  支持 `equal/notEqual/greaterThan/greaterThanOrEqual/lessThan/lessThanOrEqual/beginsWith/contains/…`。
+  `columns` 省略或空数组时只挂 AutoFilter 下拉、不设条件。
+- **`filter.get`**：回 `filter: null` 或 `{range, columns, filteredOut}`；`columns` 的 `col` 仍按
+  1 基相对列回，`filteredOut` 是 1 基绝对行号。文件里读回来的 `filtered_out` 会进这一栏。
+- **`filter.clear`**：摘掉整张表的筛选，并按旧 `filtered_out` 把被筛掉的行从 `hidden_rows` 放回来；
+  本来没筛选时 `cleared=false`，幂等。
+- **`workbook.info`**：每张表新增 `filter` 字段（有筛选时是 A1 区域，没有是 `null`）。
+- **CLI**：`filterget <文件> <sheet>`、`filterset <文件> <sheet> <A1> [columnsJSON]`、
+  `filterclear <文件> <sheet>`；set/clear 成功即存回。MCP 同三枚命令并补 `required/properties`。
+- **诚实边界**：`filter.set` 不校验表头/数据形状，也不预计算命中行——`filteredOut` 要等存盘后
+  crate 的 `hide_autofilter_rows` 把不匹配行藏起来、再读回来才有；MCP 侧不显式 `session.save` 时
+  这一栏还是 `null`。`list` 与 `custom` 同列互斥；`custom` 最多两条，第三条会被拒。`filter.clear`
+  只能放回 `filtered_out` 里记着的行，第三方文件里没有这份账的旧筛选状态可能留下隐藏行。一张表只有
+  一套 sheet 级 AutoFilter；不碰表格对象（table）自带的 autoFilter，也不改数据验证/条件格式。
+- **守卫**：Rust 单测新增 `filter_commands`（初始 null、list、custom、blank、info、七类非法、
+  clear 幂等），全量 `cargo test --lib` **224 passed + 13 ignored**（上轮 223→224）；
+  `test-sheet-cli.mjs` **483/483**（上轮 458→483，新增 25 条：落盘重读、list/custom 藏行、info、
+  空条件、七类非法、换条件放回旧筛行、clear 幂等、MCP 三枚）。二进制 `commands` 实测 50 条。
+- **门禁**：`pnpm exec tsc --noEmit` 0 错；`node scripts/check-all.mjs --skip-slow` 13/13 全绿。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.386 —— 对标 GridCraft 方向 30：冻结窗格 freeze.get / freeze.set / freeze.clear（本轮不占版本号）
+
+冻结窗格的载荷与 xlsx 读写从早期就有（`SheetPayload.freeze: {rows, cols}`，写侧落 `<pane state="frozen">`），
+界面也能显示；但命令层一直没有入口：Agent 想锁住表头只能改文件或碰前端。这一轮补三枚，命令 **44 → 47**。
+
+- **`freeze.get`**：回 `freeze: null` 或 `{rows, cols, cell}`。`rows/cols` 是冻结带的行列计数（0 表示该方向不冻），
+  `cell` 是可滚动区的左上格——`rows=1, cols=0` → `A2`，`rows=1, cols=1` → `B2`。
+- **`freeze.set`**：`rows`/`cols` 都可选、缺省 0，但**至少一个 >0**；`rows` 上限 1,048,575、`cols` 上限 16,383。
+  整块替换当前冻结设置，回同一份 `{rows, cols, cell}`；要清空请走 `freeze.clear`，不拿 `0/0` 当清除。
+- **`freeze.clear`**：摘掉冻结设置，回 `{freeze: null, cleared}`；本来没冻结时 `cleared=false`，幂等。
+- **`workbook.info`**：每张表新增 `freeze` 字段（同 `freeze.get` 的形状），Agent 不必再逐表调用。
+- **CLI**：`freezeget <文件> <sheet>`、`freezeset <文件> <sheet> <rows> [cols]`、
+  `freezeclear <文件> <sheet>`；set/clear 成功即存回。MCP 同三枚命令并补 `required/properties`。
+- **诚实边界**：只做 **frozen pane**（`state="frozen"` + xSplit/ySplit），不碰 OOXML 的 `split` 滚动条模式——
+  读侧本来也只认 frozen 语义。只能冻顶部行/左侧列，不能冻任意区域、不能左右/上下拆成两套独立滚动；
+  冻结只影响屏幕滚动，不改变打印/PDF 的分页与内容。`rows/cols` 有上限；`0/0` 在 `freeze.set` 里被拒，
+  清空必须走 `freeze.clear`。一张表只有一套冻结设置。
+- **守卫**：Rust 单测新增 `freeze_commands`（初始 null、单行冻 A2、行列冻 B2、info 回读、0/0/负数/超上限/
+  非数字五类非法、clear 与幂等），全量 `cargo test --lib` **223 passed + 13 ignored**（上轮 222→223）；
+  `test-sheet-cli.mjs` **458/458**（上轮 440→458，新增 18 条：落盘重读、单行/行列、info、五类非法、
+  clear 幂等、MCP 三枚）。二进制 `commands` 实测 47 条。
+- **门禁**：`pnpm exec tsc --noEmit` 0 错；`node scripts/check-all.mjs --skip-slow` 13/13 全绿。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.385 —— 对标 GridCraft 方向 29：命名区域 name.set / name.list / name.delete（本轮不占版本号）
+
+工作簿里的用户定义名称（defined names）从 v0.103 起就能在 xlsx 读写通道里往返，`WorkbookPayload.defined_names`
+一直原样带进带出；但命令层没有入口：Agent 只能看到文件里已有名字，改不了、删不掉，公式求值器也不认名字。
+这一轮补三枚，命令 **41 → 44**，并把名字接进求值器。
+
+- **`name.set`**：定义或替换一个名字。`name` 与 `value` 必填，`sheet` 可选（省略/null 为工作簿级，
+  给了就必须是现有表）；同作用域同名（大小写不敏感）整条替换，换个作用域可以并存。名字按 Excel 口径
+  校验：字母/下划线开头、只能含字母数字下划线与点、≤255 字、不能像 `A1` 或 `R1C1`、不能是 `TRUE/FALSE`。
+  `value` 可带前导 `=`（存盘时去掉），支持 `hidden` 与 `comment`（备注 ≤255 字）。
+- **`name.list`**：按「作用域表名 → 名字」排序回全部名字，字段 `name/value/sheet/hidden/comment`。
+- **`name.delete`**：按名字 + 作用域精确删除；只给名字删工作簿级，给 `sheet` 删表级，不会误删另一条同名。
+  删除不重复做创建期校验——第三方文件里带反斜杠等不规整名字也能摘掉。
+- **求值器认名字**：`formula.eval` 与单元格回读都会在标识符位置查名字，**当前表名字优先、工作簿级兜底**；
+  值可以是单元格引用、区域、常量或公式，区域可直接进 `SUM` 等聚合；名字互指成环报「循环引用」，不会栈溢出。
+- **分词器修了一处真 bug**：此前公式里的非 ASCII 标识符（如 `预算`）没有入口，且非 ASCII 字节紧跟在
+  `(`/运算符后会按 2 字节切 `src[i..i+2]`，在多字节字符中间切断直接 panic。v0.385 把 Unicode 标识符按码点读入，
+  并给两字符运算符切片加 ASCII 边界闸。
+- **CLI**：`namedef <文件> <name> <value> [sheet|-] [optionsJSON]`、`names <文件>`、
+  `namedel <文件> <name> [sheet|-]`；写入成功即存回。MCP 同三枚命令并补 `required/properties`。
+  `workbook.info` 另回 `definedNames` 总数。
+- **诚实边界**：`name.set` 只校验名字形状，不校验 `value` 是否真是合法引用/公式——值先存下，求值时才报错；
+  求值器认单元格/区域引用、简单运算与函数、简单跨表引用，不认多区域并集、3D 引用、外部工作簿链接。
+  `sheet.rename`/`sheet.delete` 不会回头改名字里的旧表名/旧作用域，改名后名字值会断；名字只走 xlsx 通道，
+  本轮没接 ODS 的 `table:named-expressions`。`name.set` 对同作用域是整条替换，未传的 `hidden/comment`
+  会回到 `false/null`，不是增量补丁。
+- **守卫**：Rust 单测新增 `defined_names_commands_and_eval`（工作簿级引用、表级优先、区域进 SUM、同名更新、
+  精确删除、五类非法名字、名字互指循环、Unicode 名字），全量 `cargo test --lib` **222 passed + 13 ignored**
+  （上轮 221→222）；`test-sheet-cli.mjs` **440/440**（上轮 412→440，新增 28 条：落盘重读、公式引用、
+  表级优先级、区域名字、更新/删除、非法名、hidden/comment、MCP 三枚）。二进制 `commands` 实测 44 条。
+- **门禁**：`pnpm exec tsc --noEmit` 0 错；`node scripts/check-all.mjs --skip-slow` 13/13 全绿。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.384 —— 对标 GridCraft 方向 28：工作簿起点 / 单格读取 / CSV 导出（本轮不占版本号）
+
+此前命令层要求文件已经存在：`Session::open` 只认现成的 xlsx/ods/csv，Agent 没法从零开工；读侧只有
+`range.read` 整片取，想核对一格要连样式/批注/规则一起捞；表格能收进来，却没有把一张表交出去的文本出口。
+这一轮补三枚，命令 **38 → 41**。
+
+- **`workbook.create`**：从零重置工作簿。`path` 必填，`sheets` 可选字符串数组（缺省 `["Sheet1"]`），
+  表名走 `check_sheet_name`（≤31 字、不含 `[]:*?/\`、不以单引号收尾），按小写去重、空数组补 `Sheet1`。
+  命令只改内存（`s.workbook`、`s.path`、`s.dirty=true`），**本身不落盘**——落盘由 CLI 的 `new` 或
+  MCP 的 `session.new` 紧接着调 `save` 完成，和现有命令层「写内存、会话壳负责存」的分工一致。
+- **`cell.get`**：单格详情。`present` 区分「有 CellPayload 的空壳」与「真没有这一格」；`value` 走
+  `read_matrix` 求值（公式格回计算结果，`formula` 另给原文）；同时回 `style`/`note`/`link`，以及
+  **覆盖该格**的数据验证与条件格式规则。两类规则的 `ranges` 统一归一成 A1 串，与
+  `validation.list`/`condfmt.list` 的输出形状对齐。
+- **`workbook.exportCsv`**：把选中表 clone 成临时单表工作簿，走 `crate::csv::to_csv` 后写文件，回
+  `{sheet,path,rows,cols,bytes}`。`rows/cols` 按该表 cell 的最大行列 +1 计；只导传进来的那一张表，
+  不做多表拼包。
+- **CLI**：`new <文件> [表名1,表名2]`（建完立即 `save`，成功才回 JSON）、
+  `exportcsv <文件> <sheet> <out.csv>`、`cell <文件> <sheet> <A1>`；用法串同步补三枚。
+- **MCP**：新增会话级 `session.new`（参数 `path` + 可选 `sheets`，内部先 `workbook.create` 再
+  `save(None)`，成功后成为当前会话）；`workbook.create` / `workbook.exportCsv` / `cell.get` 的
+  `required` 与 `properties` 补进 `tools/list`。`commands.list` 实跑 41 条。
+- **诚实边界**：`workbook.create` 不校验 `path` 是否存在/后缀，也不阻止覆盖——同名文件在随后 `save`
+  时会被重写；它直接重置当前会话内存，不提供「只允许空会话」的闸。`exportCsv` 用的是 cell 的缓存
+  `v`，公式格若没有缓存值会导出空格；只导选中表，不导格式/批注/合并；没有 CSV 导入。`cell.get` 一次
+  只读一格，没有批量版本；规则只按「区域覆盖该格」过滤，不按优先级求值。
+- **守卫**：Rust 单测新增 `workbook_create_export_and_cell_get`（建簿/去重/脏标记、单格值/公式/样式/
+  批注/链接、空 shell 的 `present=false`、CSV 引号与行列计数、临时文件清理），全量
+  `cargo test --lib` **221 passed + 13 ignored**（上轮 220→221）；`test-sheet-cli.mjs`
+  **412/412**（上轮 384→412，新增 28 条：new 落盘重读、cell 六类字段、CSV 两张表隔离与两类失败、
+  create 去重/非法名、MCP `session.new`+`exportCsv`+`cell.get`）。二进制 `commands` 实测 41 条。
+- **门禁**：`pnpm exec tsc --noEmit` 0 错；`node scripts/check-all.mjs --skip-slow` 13/13 全绿。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.383 —— 对标 GridCraft 方向 27：打印设置 get / set / clear（本轮不占版本号）
+
+打印设置的载荷（页面/纸张/缩放/边距/页眉页脚/打印区域/重复标题行/分页符）从 v0.51 起就有，
+Writer 侧也一直在用，但**表格命令层没有入口**：Agent 只能改前端界面或手写 OOXML。这一轮补三枚，命令 35 → 38。
+
+- **`print.get`**：回整张表的打印设置；没有设置时 `print: null`。
+  载荷里 `fitToPage`/`oddEven`/`firstDiffers` 三枚 bool 是「false 就省略」，这里统一补齐成 `false`，
+  不让 Agent 把「没勾」读成 `null` 再猜。
+- **`print.set`**：**增量补丁**，不是整块替换——只改传进来的键，`null` 表示把这个键摘掉。
+  支持 `orientation`（landscape/portrait）、`paperSize`（9=A4）、`scale`（10~400）、
+  `fitToPage`/`fitToWidth`/`fitToHeight`、`pageOrder`、`margins`（六档英寸）、
+  `hCentered`/`vCentered`、`gridLines`、`printArea`、`titleRows`/`titleCols`（0 基 `[起,止]`）、
+  `header`/`footer`（三槽）与三类分页符。
+  `printArea` 收 **A1 串**（`"A1:F20"`）或矩形对象两种形状，串形在入口解析成 0 基含端点。
+- **`print.clear`**：整张表的打印设置清零，回 `cleared`。
+- **CLI**：`printget <文件> <sheet>`、`printset <文件> <sheet> <patchJSON>`、
+  `printclear <文件> <sheet>`；写入成功即存回。MCP 同三枚命令并补必填与参数面。
+- **诚实边界**：只改**页面设置**，不执行打印、不导出 PDF；`print.get` 读的是文件里的载荷，
+  写侧会按 OOXML 能力取舍（例如 `headings` 这一档仍只记账、写不回文件，v0.51 的老边界）。
+  `titleRows`/`titleCols` 是 0 基含端点；`fitToPage` 与 `scale` 在 Excel 语义上二选一，命令层不强制互斥，
+  同时给会按文件里的实际状态各存各的。页眉页脚三槽里的 `&P`/`&N` 等码原样透传，不解释。
+- **守卫**：Rust 单测新增 `print_commands`（初始 null、整块设置、A1 打印区域解析、增量保留旧字段、
+  `null` 摘掉 `fitToPage`、三种非法值、clear），全量 `cargo test --lib` **220 passed + 13 ignored**
+  （上轮 219→220）；`test-sheet-cli.mjs` **384/384**（上轮 366→384，新增 18 条：落盘重读、打印区域/
+  标题行/边距、增量与 null、三类非法、clear、MCP `print.set`）。
+- **门禁**：`pnpm exec tsc --noEmit` **0 错**；`node scripts/check-all.mjs --skip-slow`
+  **13/13 全绿**（干净树 tsc + vite build、docx/pptx 保真账、docx/xlsx/ODS 往返账、
+  Rust lib、表格命令层端到端），五本账 md5 未动。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+## 发行说明：v0.382 —— 对标 GridCraft 方向 26：条件格式 add / list / clear（本轮不占版本号）
+
+条件格式的载荷与读写从 v0.46 起就有，Univer 界面一直能显示，但命令层同样一条也没有：
+Agent 做报表时没法标红超阈值、画色阶/数据条/图标集。这一轮补三枚，命令 32 → 35。
+
+- **`condfmt.add`**：`sheet` + `range` + 规则 JSON。规则四种 `kind`：
+  `cell`（突出显示）/ `colorScale`（色阶）/ `dataBar`（数据条）/ `iconSet`（图标集）。
+  `cell` 必须给 `sub`（number/text/timePeriod/rank/average/uniqueValues/duplicateValues/formula）
+  与非空 `fmt`（`bg`/`cl`/`bl`/`it`/`ul`/`st`/`nf`/`bd`/`ho`/`vo`）。
+  `colorScale` 至少两档 `scale`，`dataBar` 必须给 `bar`，`iconSet` 必须给 `iconStyle`。
+  规则**追加**到数组末尾（数组顺序即优先级），回 `rules` 总数与 `index`。
+- **`condfmt.list`**：可按 `range` 过滤（相交即命中），按优先级原序回整条规则，
+  `ranges` 换成 A1 字符串，其余字段沿用载荷的 camelCase 形状。
+- **`condfmt.clear`**：摘掉所有与区域相交的规则，回 `removed` 与剩余数。
+- **`workbook.info`** 每张表再回 `condFormats` 计数。
+- **CLI**：`cfadd <文件> <sheet> <range> <ruleJSON>`、`cfs <文件> <sheet> [range]`、
+  `cfclear <文件> <sheet> <range>`；写入成功即存回。MCP 同三枚命令并补必填与参数面
+  （`fmt`/`scale`/`bar`/`icons` 以对象/数组原样透传）。
+- **诚实边界**：命令只做**形状**校验（kind/sub/必备块），不校验颜色字面、`op` 与 `v1` 的语义合法性——
+  摆不成 OOXML 的那条会进写侧 `warnings` 而文件里没有它。一次只落一块区域；第三方件里一条规则挂多块区域时
+  能列出，`clear` 会整条摘掉。没有“改单条”命令，改就是 `clear` 后重加。`nf`/`bd`/`ho`/`vo` 能存进文件，
+  但 Univer 屏上条件格式只认底纹/字色/粗斜下划线删除线六枚，这四味在界面里不显示（v0.46 就有的边界）。
+- **守卫**：Rust 单测新增 `condfmt_commands`（cell 全字段、四类规则、区域过滤、六种形状守卫、clear、info 计数），
+  全量 `cargo test --lib` **219 passed + 13 ignored**（上轮 218→219）；
+  `test-sheet-cli.mjs` **366/366**（上轮 347→366，新增 19 条：cell 落盘重读、四类规则、区域过滤、
+  五种非法形状、clear、info 计数、MCP `condfmt.add`）。
+- **门禁**：`pnpm exec tsc --noEmit` **0 错**；`node scripts/check-all.mjs --skip-slow`
+  **13/13 全绿**（干净树 tsc + vite build、docx/pptx 保真账、docx/xlsx/ODS 往返账、
+  Rust lib、表格命令层端到端），五本账 md5 未动。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+## 发行说明：v0.381 —— 对标 GridCraft 方向 25：数据验证 set / list / clear（本轮不占版本号）
+
+数据验证的载荷与读写从 v0.46 起就有，Univer 界面也一直能显示，但**命令层一条也没有**：
+Agent 建表单时没法给一格装下拉、限整数区间或写输入提示。这一轮补三枚，命令 29 → 32。
+
+- **`validation.set`**：`range` 单块、`type` 六档
+  `whole`/`decimal`/`textLength`/`list`/`date`/`custom`；非 list/custom 的 `op` 八档
+  （缺省 `between`），`between`/`notBetween` 必须给 `f2`。
+- **判定值与提示**：`f1` 必填（list 是 `"甲,乙,丙"` 或区域引用，custom 是表达式）；
+  `blank`、`dropdown`（仅 list）、`errStyle`（`stop`/`warning`/`information`）、
+  `errTitle`/`err`、`promptTitle`/`prompt` 都可选。`f1` ≤255 字，标题 ≤32 字，正文 ≤255 字。
+- **相交即替换**：新验证与已有验证的区域相交时，旧规则整条摘掉再落新规则，回 `replaced`；
+  同一块反复写不会叠层。
+- **`validation.list`**：可按 `range` 过滤（相交即命中），回 `ranges`（A1 数组）、`type`、
+  `op`、`f1`/`f2`、`blank`/`dropdown` 与四枚提示字段。OOXML 省略 `operator` 时按规范归一成
+  `between`，不让 Agent 看到 `null` 误以为没设判定符。
+- **`validation.clear`**：摘掉所有与区域相交的规则，回 `removed` 与剩余数。
+- **`workbook.info`** 每张表再回 `dataValidations` 计数。
+- **CLI**：`dvset <文件> <sheet> <range> <type> <f1> [f2|-] [optionsJSON]`（`-` 表示不给 `f2`，
+  options 可带 `op`/`blank`/`dropdown`/提示四件）、`dvs <文件> <sheet> [range]`、
+  `dvclear <文件> <sheet> <range>`；写入成功即存回。MCP 同三枚命令并补必填与参数面。
+- **诚实边界**：一次 `set` 只落一块区域；第三方件里一条规则挂多块区域时，读取会原样列出，
+  但一旦被新的相交规则替换就整条没了，不做逐块拆留。`date` 的判定值是否摆得成序列号由写侧判定，
+  摆不出会进 `warnings` 而文件里没有这条规则（命令本身只保证结构合法）。没有 `time` 类型
+  （写侧只认 OOXML 那六档）；验证只在 Excel/Univer 里提示，本命令层不替用户校验既有单元格值。
+- **守卫**：Rust 单测新增 `validation_commands`（list 全字段、whole 缺省 between、相交替换、
+  custom、非法 type/errStyle/缺 f2/缺 f1、区域过滤、clear、info 计数），
+  全量 `cargo test --lib` **218 passed + 13 ignored**（上轮 217→218）；
+  `test-sheet-cli.mjs` **347/347**（上轮 327→347，新增 20 条：list 全字段、whole 缺省 between、
+  相交替换、custom、四类非法、clear、info 计数、MCP `validation.set`）。
+- **门禁**：`pnpm exec tsc --noEmit` **0 错**；`node scripts/check-all.mjs --skip-slow`
+  **13/13 全绿**（干净树 tsc + vite build、docx/pptx 保真账、docx/xlsx/ODS 往返账、
+  Rust lib、表格命令层端到端），五本账 md5 未动。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+## 发行说明：v0.380 —— 对标 GridCraft 方向 24：批注与超链接写入（本轮不占版本号）
+
+批注与链接的载荷从 v0.48 起就有，v0.378 的 `range.clear` 也能按 `comments`/`hyperlinks` 整片清，
+但**没有任何命令能写一条、也没有命令能把已有条目列出来**——Agent 只能在文件外另记一份。这一轮补四枚，命令 25 → 29。
+
+- **`note.set`**：`cell` 单格、`text` 必填（≤32767 字），可选 `author`（≤255 字）、`width`/`height`（气泡像素，(0,1000]）、
+  `show`。同格再写是**改**不是新增；本次没传的可选字段保留原值，回 `created` 与批注总数。
+- **`note.list`**：可按 `range` 过滤（缺省整张表），按行列升序回 `cell`/`text`/`author`/`width`/`height`/`show`。
+- **`link.set`**：`url`（外部地址，≤2083 字）与 `location`（本簿内跳转，如 `Sheet1!A1`）**至少给一个**；
+  `tip` ≤255 字。同一格再写会整体替换（只给 `location` 就把旧 `url` 清掉），回 `created` 与链接总数；
+  `javascript:` 开头直接拒绝。
+- **`link.list`**：可按 `range` 过滤，回 `cell`/`url`/`location`/`tip`。
+- **`workbook.info`** 每张表再回 `notes`、`links` 两枚计数，配合列表命令可先看总量再取明细。
+- **CLI**：`note <文件> <sheet> <cell> <正文> [作者]`、`notes <文件> <sheet> [range]`、
+  `link <文件> <sheet> <cell> <url> [tip]`、`linkloc <文件> <sheet> <cell> <表名!A1> [tip]`、
+  `links <文件> <sheet> [range]`；写入成功即存回。MCP 同四枚命令并补必填与参数面。
+- **诚实边界**：批注是平铺的单条，不支持回复串/线程/已解决状态；链接一格一条，不做多目标；
+  `location` 只校验长度与换行，**不校验目标表是否存在**；`url` 不检查可达性，只挡 `javascript:`；
+  写链接不改单元格样式（不会自动变蓝下划线，样式仍归 `range.format`）；删除仍走 `range.clear`
+  的 `comments`/`hyperlinks` 整片清，没有单条删除命令。
+- **守卫**：Rust 单测新增 `note_and_link_commands`（新建/同格改/可选字段保留/区域过滤/空正文与换行作者、
+  外链→内跳转/`javascript:`/两味皆空、`range.clear` 两档清完计数归零），
+  全量 `cargo test --lib` **217 passed + 13 ignored**（上轮 216→217）；
+  `test-sheet-cli.mjs` **327/327**（上轮 304→327，新增 23 条：批注增改与列表、链接替换与列表、
+  两类非法、清完计数、MCP `note.set`/`link.set`）。
+- **门禁**：`pnpm exec tsc --noEmit` **0 错**；`node scripts/check-all.mjs --skip-slow`
+  **13/13 全绿**（干净树 tsc + vite build、docx/pptx 保真账、docx/xlsx/ODS 往返账、
+  Rust lib、表格命令层端到端），五本账 md5 未动。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+## 发行说明：v0.379 —— 对标 GridCraft 方向 23：布局族（合并区 + 行列尺寸/隐藏，本轮不占版本号）
+
+GridCraft 的布局面有 `merge_cells`、`set_row_height`、`set_column_width`、隐藏行/列；本项目载荷里
+早就有 `merges` / `row_heights` / `col_widths` / `hidden_rows` / `hidden_cols`，但一直**没有命令**
+去写它们，`workbook.info` 也不回。这一轮补四枚，命令 21 → 25。
+
+- **`range.merge`**：至少两格；同一块再来一次幂等（`already:true`），与已有合并区相交报错并点名那块；
+  成功回 `merges` 总数。
+- **`range.unmerge`**：取消所有与给定区域相交的合并，回 `removed` 与剩余数；单格/空区不报错。
+- **`rows.set`**：`start` 1 基、`count` 缺省 1、`height` 像素 (0,1000]、`hidden` 布尔；两者至少给一个。
+  行号上限 1048576；回 `hiddenRows`（1 基，升序去重）。
+- **`cols.set`**：同上，`width` (0,2000]、列号上限 16384；回 `hiddenCols`。
+- **`workbook.info` 补布局读数**：每张表多 `merges`（块数）、`hiddenRows`、`hiddenCols`（1 基数组）、
+  `rowHeights`、`colWidths`（1 基索引 → 像素），Agent 不必再解压 xlsx 就能核对。
+- **CLI**：`merge` / `unmerge <文件> <sheet> <range>`；
+  `rowset <文件> <sheet> <start> <count|-> <height|-> <hidden:1|0|->`、
+  `colset … <width|-> …`（`-` 表示这一味不动，成功即存回）。MCP 同四枚命令并补参数面。
+- **顺手修了读侧一处旧账**：`xlsx_style.rs` 原来对隐藏行/列用 `else if` 读 `ht`/`width`，隐藏即丢尺寸；
+  而 Excel 允许「隐藏但仍有行高」。改成两味各读各的（隐藏归隐藏、尺寸归尺寸），
+  `rows.set(height+hidden)` 存盘重开才留得住——本轮 JS 守卫先红 3 条，正是这处读侧旧账。
+- **诚实边界**：合并只登记区域，不清非左上角的值（Excel 语义是隐藏、不是删除）；不调整公式引用、
+  表格对象、条件格式与打印区域；`rows.set`/`cols.set` 只改尺寸与隐藏，**不做插入/删除行**（不移动任何格、
+  不重写公式引用）；行高按整数像素落盘（小数在 `set_row_height_pixels` 那一层截断），列宽经
+  chars↔px 换算往返；合并区不允许相交（Excel 同款），也不做「合并即居中」这类样式副作用。
+- **守卫**：Rust 单测新增 `layout_merge_and_row_cols`（幂等/相交/相邻/取消两块、行高+隐藏、单独取消隐藏、
+  列宽+隐藏、六种参数越界），全量 `cargo test --lib` **216 passed + 13 ignored**（上轮 215→216）；
+  `test-sheet-cli.mjs` **304/304**（上轮 277→304，新增 27 条：合并幂等/相交/单格、取消两块、
+  行高/列宽存盘重开、隐藏与取消隐藏、四类越界、MCP `range.merge` 与 `rows.set`）。
+- **门禁**：`pnpm exec tsc --noEmit` **0 错**；`node scripts/check-all.mjs --skip-slow`
+  **13/13 全绿**（干净树 tsc + vite build、docx/pptx 保真账、docx/xlsx/ODS 往返账、
+  Rust lib、表格命令层端到端），五本账 md5 未动。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+## 发行说明：v0.378 —— 对标 GridCraft 方向 22：区域清扫 range.clear + 查找替换 range.replace（本轮不占版本号）
+
+GridCraft 把 `clear_range` 与 `find_replace` 单列在工具面上；本项目能写能排版，却没法「清一片」
+或「把一片里的旧字换掉」，Agent 做批量整理时只能逐格读改写。这一轮补两枚，命令 19 → 21。
+
+- **`range.clear`**：`what` 五档——`all`（内容+格式+批注+链接，缺省）/ `contents`（值+公式）/
+  `formats`（样式）/ `comments`（批注）/ `hyperlinks`（链接）。清完只剩空壳的格直接摘掉，
+  不在文件里留 `<c/>`；返回 `cells`、`notesRemoved`、`linksRemoved`。
+- **`range.replace`**：`find` 必填、`replace` 可空（删字）；`matchCase`（缺省 false）、
+  `wholeCell`（缺省 false）、`inFormulas`（缺省 false，只替换字面值）。`range` 缺省取整张已用区域。
+  大小写不敏感走逐字符比对，保留未命中的原文片段；返回 `replacements`（命中次数）与 `cells`（涉及格数）。
+- **CLI**：`clear <文件> <sheet> <range> [what]`、
+  `replace <文件> <sheet> <range> <find> <replace> [matchCase] [wholeCell] [inFormulas]`
+  （三个开关传 `1`/`true` 为真），成功即存回文件。MCP 同两枚命令，`tools/list` 补参数面。
+- **诚实边界**：`find` 不支持正则与 Excel 通配符 `*`/`?`；替换串不会保留原大小写（`APPLE` 换成 `Pear`
+  就是 `Pear`）；只处理字符串格，数字/布尔/错误格不参与；`inFormulas` 直接改公式文本，不做引用合法性校验；
+  `clear` 不动合并区、数据验证、条件格式与行列尺寸；批注/链接只能整片清，不能按内容搜。
+- **守卫**：Rust 单测新增 `range_clear_and_replace`（清内容留样式、清格式留内容、非法 what、
+  默认大小写不敏感、wholeCell、matchCase、公式内替换、空 find 报错），
+  全量 `cargo test --lib` **215 passed + 13 ignored**（上轮 214→215）；
+  `test-sheet-cli.mjs` **277/277**（上轮 260→277，新增 17 条：清理三档、样式留存/清掉、
+  替换四组开关、存盘重开、MCP 调 `range.clear`）。
+- **门禁**：`pnpm exec tsc --noEmit` **0 错**；`node scripts/check-all.mjs --skip-slow`
+  **13/13 全绿**（干净树 tsc + vite build、docx/pptx 保真账、docx/xlsx/ODS 往返账、
+  Rust lib、表格命令层端到端），五本账 md5 未动。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+## 发行说明：v0.377 —— 对标 GridCraft 方向 21：工作表结构族（增/改名/删/复制/移，本轮不占版本号）
+
+GridCraft 把 `sheet.add`/`sheet.rename`/`sheet.delete`/`sheet.reorder` 这一族单列在工具面上；
+本项目到 v0.376 为止仍只能读写「已经存在的那几张表」，Agent 没法自己建第二张表。这一轮补五枚，
+命令 14 → 19，函数 130 不变。
+
+- **`sheet.add`**：可带 `name`（缺省 `SheetN`，取第一枚没被占的编号）与 `index`（0 基，缺省追加）。
+  表名按 Excel 分寸校验：非空、≤31 字、不含 `[]:*?/\`、不以单引号收尾，且大小写不敏感去重。
+- **`sheet.rename`**：改名后把全簿公式里的 `旧名!` / `'旧 名'!` 跟着换成新名。扫描器**不进双引号字面量**
+  （`="Sheet1!A1"` 是文字，不是引用），带空格/引号的新名自动补 `'…'`、内部单引号翻倍；
+  只改大小写也放行。返回 `formulas` 跟改条数。
+- **`sheet.delete`**：拒绝删最后一枚表；删前只数「留下来的表」里还引用它的公式，返回
+  `danglingFormulas` 让调用方知道有多少会悬空。
+- **`sheet.duplicate`**：深拷贝整张 SheetPayload（单元格/合并/图表/列宽行高/隐藏/冻结/筛选/验证/
+  条件格式/批注/链接/打印/表格式全带上），缺省名 `原名 (2)`、插在源表之后；
+  复制品内部指向自己的公式跟着改名，指向别的表原样留着。
+- **`sheet.move`**：0 基目标位重排，越界报错；跨表公式不受表序影响。
+- **CLI**：`addsheet` / `renamesheet` / `delsheet` / `dupsheet` / `movesheet`，成功即存回文件。
+  MCP 同五枚命令，`tools/list` 补了参数面（`sheet.rename` 要 `sheet`+`name`，`sheet.move`
+  要 `sheet`+`index`，其余按需）。
+- **诚实边界**：删除表**不**把悬空公式改写成 `#REF!`（保持原公式，求值/重算报「表不存在」）；
+  改名只扫描单元格公式，图表系列、条件格式公式、打印区域/标题行等载荷里的表名不跟改；
+  复制是「载荷级深拷贝」，公式的相对引用不重定位（Excel 复制会按偏移改引用，这里不做）；
+  表名 31 字上限按 Unicode 字符数算，不按 UTF-16 单元。
+- **守卫**：Rust 单测新增 `sheet_add_rename_and_move`（缺省名、头部插入、重名/非法名/越界、
+  跨表公式跟改、带空格表名的引号重写、大小写改名、移动与越界）、`sheet_duplicate_and_delete`
+  （内部引用跟改、复制后互不影响、悬空计数、最后一枚不可删、大小写重名）、
+  `rewrite_sheet_refs_keeps_string_literals`（双引号字面量不动、带空格/单引号表名、函数名不误判）；
+  全量 `cargo test --lib` **214 passed + 13 ignored**（上轮 211→214）；
+  `test-sheet-cli.mjs` **260/260**（上轮 235→260，新增 25 条：建表/插位/重名/非法名/越界、
+  跨表公式跟改、复制内部引用、移动、删除与最后一枚保护、MCP 调 `sheet.add`）。
+- **门禁**：`pnpm exec tsc --noEmit` **0 错**；`node scripts/check-all.mjs --skip-slow`
+  **13/13 全绿**（干净树 tsc + vite build、docx/pptx 保真账、docx/xlsx/ODS 往返账、
+  Rust lib、表格命令层端到端），五本账 md5 未动。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+## 发行说明：v0.376 —— 对标 GridCraft 方向 20：区域格式 range.format + 读样式（本轮不占版本号）
+
+GridCraft 的工具面把 `format_range` 作为一枚独立能力（粗体/斜体/字号/字族/字色/底色/数字格式/
+对齐/换行/边框），而本项目命令层此前只能读写值与公式：UI 里的 Univer 能排版，Agent 通道却没有把手。
+这一轮补 `range.format`，并给 `range.read` 加可选 `styles` 回读；命令 13 → 14，函数 130 不变。
+
+- **差量语义**：字段缺省＝不动、显式 `null`＝清除。多轮叠加不会把上一轮的字色/底色洗掉；
+  一格里只剩 false/空值时整枚 `s` 收回 `None`，不在文件里留空样式索引。
+- **十字段**：`bold`/`italic`/`fontSize`（(0,409]）/`fontName`/`fontColor`/`fillColor`/
+  `numberFormat`/`horizontalAlign`（left|center|right|justify）/`verticalAlign`（top|middle|bottom）/
+  `wrapText`/`border`。`border` 接收线型字符串（thin/medium/dashed/dotted/double/hair/thick/
+  mediumDashed/dashDot/mediumDashDot/dashDotDot/slantDashDot）或 `{style,color}` 对象，四边同款。
+- **颜色归一**：`#rrggbb` / `rrggbb` / `#rgb` 三档都收，`#abc` 展开成 `#aabbcc`，统一小写；
+  显式字色/底色会清掉同槽的主题色（`clTheme`/`bgTheme`），避免两套颜色打架。
+- **空格也长样式**：区域里原本没有 `<c>` 的空格会补一枚「只带样式」的 CellPayload；
+  写盘仍走既有写手，实测存盘重开后样式在、值仍按空格读回 0。
+- **单次上限**：区域超过 100000 格直接报错并提示分块——格式是「逐格长格」，比读/写更怕
+  `A1:XFD1048576` 这种一眼铺穿内存的区域。
+- **读回**：`range.read` 增 `styles:true`，返回与 `values` 同形的样式矩阵（每格 CellStyle 对象或 null）；
+  不传时输出形状一位不变，旧调用方零影响。
+- **CLI / MCP**：新增 `sheet-cli format <文件> <sheet> <range> <样式JSON>`（写后自动 save）；
+  `sheet-cli read <文件> <sheet> <range> styles` 回读样式。MCP `tools/list` 给
+  `range.format` 与 `range.read` 补了真参数面（含各字段类型与 `styles` 说明），
+  `tools/call` 与 CLI 走同一个 `execute`。
+- **诚实边界**：不下划线（CellPayload 只有 bl/it，补它要动读写两侧）；边框只能四边同款，
+  没有逐边 `borderTop/Bottom/...`；数字格式存字面模式串而不是 Excel 内建 numFmtId；
+  命名单元格样式、条件格式、表格样式仍不在这条命令面上；公式与合并区不受格式影响。
+- **守卫**：Rust 单测新增 `range_format_merges_and_clears`（四格铺开、空格长样式、既有底色保留、
+  显式 null 只清说到的那枚、空 patch/非法对齐/非法颜色/非法字号/非法线型/超大区域六类报错）与
+  `range_read_styles_matrix`（样式矩阵、空格为 null、不传 styles 时形状不变），
+  全量 `cargo test --lib` 211 passed + 13 ignored（上轮 209→211）；
+  `test-sheet-cli.mjs` 235/235（上轮 203→235，新增 32 条：格式往返、存盘重开、颜色展开、
+  空格读回、null 清除、三类非法参数、MCP tools/list 参数面与 tools/call）。
+- **门禁**：`pnpm exec tsc --noEmit` **0 错**；`node scripts/check-all.mjs --skip-slow`
+  **13/13 全绿**（干净树 tsc + vite build、docx/pptx 保真账、docx/xlsx/ODS 往返账、
+  Rust lib、表格命令层端到端），五本账 md5 未动；Rust 步 544.6s 是本机链接器受环境拖慢，
+  测试本身 2.5s。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 ## 发行说明：v0.375 —— 对标 GridCraft 方向 19：统计族三期——分布与预测（本轮不占版本号）
 
 GridCraft 统计类 110 个；本项目 v0.374 补齐分位/组合/相关后，分布函数与预测仍是零覆盖。这一轮补 10 枚，
