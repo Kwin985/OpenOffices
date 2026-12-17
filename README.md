@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 217,638 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 218,151 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,25 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.393 —— 对标 GridCraft 方向 36：条件聚合二期、LOOKUP 与统计四期（本轮不占版本号）
+
+统计三期（v0.375）之后，多条件聚合缺 AVERAGEIFS/MAXIFS/MINIFS、查找族缺经典 LOOKUP、分布统计
+缺偏度/峰度/修剪均值/百分位秩等。这一轮补 10 枚，函数 145 → 155，命令 51 条不变。
+
+- **多条件聚合**：`AVERAGEIFS(avg_range, crit_range, crit, ...)`（同 SUMIFS 配对口径；无命中
+  #DIV/0!，参数不足 #VALUE!）、`MAXIFS` / `MINIFS`（无命中按 Excel 回 0）。条件语义复用 `criteria_matches`。
+- **LOOKUP**：`LOOKUP(lookup, lookup_vector, [result_vector])` 升序向量取「<= lookup 的最后一项」；
+  结果向量长度不等 / 二维向量 → #N/A；比较用类型感知 `val_cmp`。
+- **统计四期**：`AVEDEV`（平均绝对偏差）、`DEVSQ`（离差平方和；空集 #NUM!）、`TRIMMEAN`（两端各截
+  floor(n·percent/2) 后取均值；percent ∉ [0,1) #NUM!）、`PERCENTRANK`（INC 插值，默认 3 位截断；
+  x 越界 #N/A）、`SKEW` / `KURT`（样本偏度 / 超额峰度；n<3/4 或标准差 0 #DIV/0!）。
+- **诚实边界**：AVERAGEIFS/MAXIFS/MINIFS 走 as_num 展平（空格 Num(0)、文本计 0，与 SUMIFS 一致）；
+  LOOKUP 假设升序、无序不可靠；新统计只认 Val::Num（同 v0.374 起口径）；SKEW/KURT 仅样本口径；
+  TRIMMEAN/PERCENTRANK 只把第一参当数组单区域；COUNTA/COUNTBLANK 受空格 Num(0) 模型限制仍未做。
+- **守卫**：新增 Rust 单测 `eval_conditional_and_stats_phase4`；全量 `cargo test --lib` **229 passed +
+  15 ignored**（上轮 228+15，+1 用例）；`test-sheet-cli.mjs` **552/552**（536+16 条断言、函数计数
+  155）；`check-all --skip-slow` 13/13 全绿。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.392 —— 对标 GridCraft 方向 35：区域复制公式引用平移（本轮不占版本号）
 

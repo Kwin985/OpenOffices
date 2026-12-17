@@ -1673,3 +1673,28 @@ v0.388 的 `range.copy` 公式原样搬（该节诚实边界点名「不做 Exce
 跨表前缀、函数名、越界 `#REF!`、默认不动、错误字面量求值）；全量 `cargo test --lib` **228 passed
 + 15 ignored**（上轮 227+15）；`test-sheet-cli.mjs` **536/536**（527+9 条断言）；`check-all --skip-slow`
 **13/13 全绿**（14m06s：干净树 tsc+vite 134.8s、docx 保真账 208.8s、五本账 md5 未动）；版本四枚仍 0.356.0。
+
+## 五十二、对标 GridCraft 方向 36：条件聚合二期、LOOKUP 与统计四期（v0.393）
+
+多条件聚合缺 AVERAGEIFS/MAXIFS/MINIFS、查找族缺经典 LOOKUP、分布统计缺偏度/峰度/修剪均值/
+百分位秩/平均绝对偏差/离差平方和。这一轮补 10 枚，函数 145 → 155（命令 51 条不变）。
+
+**落地**：`sheet_cmd.rs` 新增 `AVERAGEIFS(avg_range, crit_range, crit, ...)`（与 SUMIFS 同配对口径；
+无命中 #DIV/0!，参数 <3 → #VALUE!）、`MAXIFS` / `MINIFS`（无命中按 Excel 回 0）、
+`LOOKUP(lookup, lookup_vector, [result_vector])`（升序向量取 <= lookup 的最后一项；结果向量长度
+不等/二维向量 #N/A；比较用类型感知 `val_cmp`）、`AVEDEV`/`DEVSQ`（只认数字格，空集 #NUM!）、
+`TRIMMEAN(array, percent)`（两端各截 floor(n·percent/2) 个后取均值；percent ∉ [0,1) 或截空 #NUM!）、
+`PERCENTRANK(array, x, [sig])`（INC 插值，sig 默认 3、截断非四舍五入；x 越界 #N/A；n=1 仅相等
+回 1）、`SKEW`/`KURT`（样本偏度/超额峰度；n<3/4 或标准差 0 → #DIV/0!）。新 helper
+`stat_nums`/`stat_nums_args` 统一「只认 Val::Num」口径（同 v0.374 起统计新函数）。
+
+**诚实边界**：AVERAGEIFS/MAXIFS/MINIFS 走 as_num 展平（空格 Num(0)、文本计 0，与 SUMIFS 一致）；
+LOOKUP 假设升序、无序结果不可靠；TRIMMEAN/PERCENTRANK 只把第一参当数组单区域；SKEW/KURT 仅样本
+口径（总体口径未做）；COUNTA/COUNTBLANK 受空格 Num(0) 模型限制仍未做。
+
+**守卫**：Rust 单测新增 `eval_conditional_and_stats_phase4`（AVERAGEIFS 单/多条件/无命中/参数不足、
+MAXIFS/MINIFS 条件与无命中回 0、LOOKUP 精确/插/上限/#N/A/长度不等/二维、AVEDEV/DEVSQ 及空 #NUM!、
+TRIMMEAN 截尾与越界、PERCENTRANK 命中/区间插值/自定义位/越界、SKEW/KURT 对称零值/非对称值/小样本
+与零方差），全量 `cargo test --lib` **229 passed + 15 ignored**（上轮 228+15，+1 用例）；
+`test-sheet-cli.mjs` **552/552**（536+16 条断言、函数计数 155）；`check-all --skip-slow` **13/13 全绿**（24m14s：干净树 tsc+vite 274.2s、docx 保真账 893.9s、五本账 md5 未动）。
+版本四枚仍 0.356.0。
