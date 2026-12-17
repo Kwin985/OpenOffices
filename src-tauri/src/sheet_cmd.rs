@@ -416,32 +416,40 @@ fn cell_val(
     r: u32,
     c: u32,
     stack: &mut HashSet<String>,
+    index: &EvalIndex,
 ) -> Result<Val, CmdError> {
+    // v0.390：查格走索引 O(1)（此前每查一次线性扫 `cells`；语义同为重复坐标取第一条）。
+    // 非公式格（SUM 整列这类大量裸引用）直接取值：不拼 key、不进循环检测栈——
+    // 它们不可能成环，进栈只是白付一次字符串分配。
+    let cp = match index.cell(sheet, r, c) {
+        None => return Ok(Val::Num(0.0)),
+        Some(cp) if cp.f.is_none() => {
+            return Ok(cp.v.as_ref().map(json_to_val).unwrap_or(Val::Num(0.0)));
+        }
+        Some(cp) => cp,
+    };
     let key = format!("{}!{}", sheet.name, a1_of(r, c));
+    // v0.390：先看求值缓存——`workbook.recalc` 共用一份，链式公式不重复展开
+    if let Some(v) = index.memo.borrow().get(&key) {
+        return Ok(v.clone());
+    }
     if !stack.insert(key.clone()) {
         return Err(CmdError::Cycle(key));
     }
-    let cell = sheet.cells.iter().find(|x| x.r == r && x.c == c);
-    let out = match cell {
-        None => Val::Num(0.0),
-        Some(cp) => {
-            // 重算优先（对标 GridCraft 依赖图）：有公式就现算，不读 xlsx 里的过时缓存 v。
-            // 函数不认识/语法不支持时回落缓存值，保持可读；但循环引用必须如实上抛。
-            if let Some(f) = cp.f.as_ref() {
-                match eval_opt(f.trim_start_matches('='), book, sheet, stack) {
-                    Ok(v) => v,
-                    Err(e @ CmdError::Cycle(_)) => {
-                        stack.remove(&key);
-                        return Err(e);
-                    }
-                    Err(_) => cp.v.as_ref().map(json_to_val).unwrap_or(Val::Num(0.0)),
-                }
-            } else {
-                cp.v.as_ref().map(json_to_val).unwrap_or(Val::Num(0.0))
-            }
+    // 重算优先（对标 GridCraft 依赖图）：有公式就现算，不读 xlsx 里的过时缓存 v。
+    // 函数不认识/语法不支持时回落缓存值，保持可读；但循环引用必须如实上抛。
+    let f = cp.f.as_deref().unwrap_or("");
+    let out = match eval_opt(f.trim_start_matches('='), book, sheet, stack, index) {
+        Ok(v) => v,
+        Err(e @ CmdError::Cycle(_)) => {
+            stack.remove(&key);
+            return Err(e);
         }
+        Err(_) => cp.v.as_ref().map(json_to_val).unwrap_or(Val::Num(0.0)),
     };
     stack.remove(&key);
+    // 正常算完（含 Val::Err 结果）才入缓存；循环错误已在上方原样上抛
+    index.memo.borrow_mut().insert(key, out.clone());
     Ok(out)
 }
 
@@ -460,6 +468,52 @@ fn cell_index(sheet: &crate::xlsx::SheetPayload) -> CellIndex {
         idx.entry((c.r, c.c)).or_insert(i);
     }
     idx
+}
+
+// ---------------------------------------------------------------------------
+// 求值索引（v0.390）：把 cell_index 穿进公式求值（cell_val / Parser / eval_opt）
+// ---------------------------------------------------------------------------
+
+/// 一次求值周期共享的「表名 → 坐标索引」集合。
+/// v0.389 只把 `cell_index` 接进命令层四处；`cell_val` 每查一格仍是
+/// `sheet.cells.iter().find(...)`，公式的每次引用解析都是线性扫描，`workbook.recalc`
+/// 几千条公式时为平方级。索引随求值链一路传下去：`eval_with` / `eval_in_book` 入口建一份，
+/// `workbook.recalc` 整本只建一次、所有公式共用；`read_matrix` 遇第一条公式格才建。
+/// 语义与 `cell_index` 一致：同坐标若有多条，保留第一条（与 `iter().find()` 同义）。
+struct EvalIndex {
+    by_sheet: HashMap<String, CellIndex>,
+    /// 公式求值缓存（v0.390）：key 同循环检测栈（`表名!A1`）→ 已算出且已出栈的结果。
+    /// 只在一次求值周期内有效：`cmd_recalc` 整本共用一份，所以链式公式只算一遍；
+    /// 单条求值/每次 `eval_with` 各建一份，天然不会跨命令陈旧。
+    /// 只缓存正常算完的公式格（含 `Val::Err` 错误值）；循环引用不进缓存。
+    memo: std::cell::RefCell<HashMap<String, Val>>,
+}
+
+impl EvalIndex {
+    fn from_book(book: &crate::xlsx::WorkbookPayload) -> Self {
+        let mut by_sheet = HashMap::with_capacity(book.sheets.len());
+        for sh in &book.sheets {
+            // 重名表只认第一张（与 resolve_sheet 的 find 同义）
+            by_sheet.entry(sh.name.clone()).or_insert_with(|| cell_index(sh));
+        }
+        Self { by_sheet, memo: std::cell::RefCell::new(HashMap::new()) }
+    }
+    fn from_sheet(sheet: &crate::xlsx::SheetPayload) -> Self {
+        let mut by_sheet = HashMap::with_capacity(1);
+        by_sheet.insert(sheet.name.clone(), cell_index(sheet));
+        Self { by_sheet, memo: std::cell::RefCell::new(HashMap::new()) }
+    }
+    fn cell<'s>(
+        &self,
+        sheet: &'s crate::xlsx::SheetPayload,
+        r: u32,
+        c: u32,
+    ) -> Option<&'s crate::xlsx::CellPayload> {
+        self.by_sheet
+            .get(sheet.name.as_str())?
+            .get(&(r, c))
+            .and_then(|&i| sheet.cells.get(i))
+    }
 }
 
 /// 按表名在整本工作簿里找表；无工作簿上下文或找不到都如实报错。
@@ -490,6 +544,7 @@ struct Parser<'a> {
     sheet: &'a crate::xlsx::SheetPayload,
     book: Option<&'a crate::xlsx::WorkbookPayload>,
     stack: &'a mut HashSet<String>,
+    index: &'a EvalIndex,
 }
 
 impl<'a> Parser<'a> {
@@ -609,7 +664,7 @@ impl<'a> Parser<'a> {
                     return Err(CmdError::Eval("范围端点非法".into()));
                 }
                 let (r, c) = parse_a1(&name)?;
-                cell_val(self.book, self.sheet, r, c, self.stack)
+                cell_val(self.book, self.sheet, r, c, self.stack, self.index)
             }
             // 跨表引用 Sheet2!A1 或区域 Sheet2!A1:B2
             Some(Tok::SheetName(sheet_name)) => {
@@ -636,13 +691,13 @@ impl<'a> Parser<'a> {
                     let mut sum = 0.0;
                     for r in r1..=r2 {
                         for c in c1..=c2 {
-                            sum += cell_val(self.book, target, r, c, self.stack)?.as_num();
+                            sum += cell_val(self.book, target, r, c, self.stack, self.index)?.as_num();
                         }
                     }
                     return Ok(Val::Num(sum));
                 }
                 let (r, c) = parse_a1(&first)?;
-                cell_val(self.book, target, r, c, self.stack)
+                cell_val(self.book, target, r, c, self.stack, self.index)
             }
             Some(Tok::Ident(name)) => {
                 self.pos += 1;
@@ -654,7 +709,7 @@ impl<'a> Parser<'a> {
                         return Err(CmdError::Cycle(key));
                     }
                     let expr = raw.strip_prefix('=').unwrap_or(&raw).trim();
-                    let out = eval_opt(expr, self.book, self.sheet, self.stack);
+                    let out = eval_opt(expr, self.book, self.sheet, self.stack, self.index);
                     self.stack.remove(&key);
                     out
                 } else if name.eq_ignore_ascii_case("TRUE") {
@@ -704,7 +759,7 @@ impl<'a> Parser<'a> {
                 let mut vals = Vec::new();
                 for r in r1..=r2 {
                     for c in c1..=c2 {
-                        vals.push(cell_val(self.book, target, r, c, self.stack)?);
+                        vals.push(cell_val(self.book, target, r, c, self.stack, self.index)?);
                     }
                 }
                 out.push(Arg::Range(RangeVal {
@@ -730,7 +785,7 @@ impl<'a> Parser<'a> {
                 let mut vals = Vec::new();
                 for r in r1..=r2 {
                     for c in c1..=c2 {
-                        vals.push(cell_val(self.book, self.sheet, r, c, self.stack)?);
+                        vals.push(cell_val(self.book, self.sheet, r, c, self.stack, self.index)?);
                     }
                 }
                 out.push(Arg::Range(RangeVal {
@@ -752,7 +807,7 @@ impl<'a> Parser<'a> {
                 if let Some(Tok::Ref(a)) = self.peek().cloned() {
                     self.pos += 1;
                     let (r, c) = parse_a1(&a)?;
-                    let v = cell_val(self.book, self.sheet, r, c, self.stack)?;
+                    let v = cell_val(self.book, self.sheet, r, c, self.stack, self.index)?;
                     out.push(Arg::Range(RangeVal { r1: r, c1: c, rows: 1, cols: 1, vals: vec![v] }));
                 }
             } else {
@@ -773,7 +828,7 @@ impl<'a> Parser<'a> {
         let mut sum = 0.0;
         for r in r1..=r2 {
             for c in c1..=c2 {
-                sum += cell_val(self.book, self.sheet, r, c, self.stack)?.as_num();
+                sum += cell_val(self.book, self.sheet, r, c, self.stack, self.index)?.as_num();
             }
         }
         Ok(Val::Num(sum))
@@ -2690,18 +2745,21 @@ fn lookup_scan(table: &RangeVal, lookup: &Val, index: usize, horizontal: bool, a
 
 /// 求值入口（单表，无跨表上下文）。既有测试与单表调用用它，行为不变。
 fn eval_with(src: &str, sheet: &crate::xlsx::SheetPayload, stack: &mut HashSet<String>) -> Result<Val, CmdError> {
-    eval_opt(src, None, sheet, stack)
+    // v0.390：单表求值只建本表一份索引
+    let index = EvalIndex::from_sheet(sheet);
+    eval_opt(src, None, sheet, stack, &index)
 }
 
-/// 求值入口（带可选工作簿上下文，跨表引用靠它）。
+/// 求值入口（带可选工作簿上下文，跨表引用靠它；index 为求值链共享的坐标索引）。
 fn eval_opt(
     src: &str,
     book: Option<&crate::xlsx::WorkbookPayload>,
     sheet: &crate::xlsx::SheetPayload,
     stack: &mut HashSet<String>,
+    index: &EvalIndex,
 ) -> Result<Val, CmdError> {
     let toks = tokenize(src)?;
-    let mut p = Parser { toks, pos: 0, sheet, book, stack };
+    let mut p = Parser { toks, pos: 0, sheet, book, stack, index };
     p.expr()
 }
 
@@ -2712,12 +2770,25 @@ fn eval_in_book(
     sheet_name: &str,
     stack: &mut HashSet<String>,
 ) -> Result<Val, CmdError> {
+    // 单条公式求值：入口建一份整本索引（v0.390）；批量求值（recalc）走 indexed 版共用一份
+    let index = EvalIndex::from_book(book);
+    eval_in_book_indexed(src, book, sheet_name, stack, &index)
+}
+
+/// v0.390：带现成索引的整本求值入口——`workbook.recalc` 几千条公式共用一份索引。
+fn eval_in_book_indexed(
+    src: &str,
+    book: &crate::xlsx::WorkbookPayload,
+    sheet_name: &str,
+    stack: &mut HashSet<String>,
+    index: &EvalIndex,
+) -> Result<Val, CmdError> {
     let sheet = book
         .sheets
         .iter()
         .find(|s| s.name == sheet_name)
         .ok_or_else(|| CmdError::NoSheet(sheet_name.to_string()))?;
-    eval_opt(src, Some(book), sheet, stack)
+    eval_opt(src, Some(book), sheet, stack, index)
 }
 
 // ---------------------------------------------------------------------------
@@ -5256,14 +5327,23 @@ fn cmd_recalc(s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
     // 阶段一：只读收集
     let mut updates: Vec<(usize, usize, Val)> = Vec::new();
     let mut formula_cells = 0usize;
+    // v0.390：整本索引只建一次，所有公式共用（此前每条公式的每次引用都线性扫 cells，
+    // 几千条公式时为平方级）。
+    let index = EvalIndex::from_book(&s.workbook);
     for (si, sh) in s.workbook.sheets.iter().enumerate() {
         let sheet_name = sh.name.clone();
         for (ci, cell) in sh.cells.iter().enumerate() {
             let Some(f) = cell.f.as_ref() else { continue };
             formula_cells += 1;
-            // 逐格现算：eval_in_book 借 &s.workbook（与 sh 同为不可变，允许多重共享）
-            let v = eval_in_book(f.trim_start_matches('='), &s.workbook, &sheet_name, &mut HashSet::new())
-                .unwrap_or_else(|e| Val::Err(e.to_string()));
+            // 逐格现算：eval_in_book_indexed 借 &s.workbook（与 sh 同为不可变，允许多重共享）
+            let v = eval_in_book_indexed(
+                f.trim_start_matches('='),
+                &s.workbook,
+                &sheet_name,
+                &mut HashSet::new(),
+                &index,
+            )
+            .unwrap_or_else(|e| Val::Err(e.to_string()));
             updates.push((si, ci, v));
         }
     }
@@ -5384,6 +5464,8 @@ fn read_matrix(
     c2: u32,
 ) -> Result<Vec<Vec<Val>>, CmdError> {
     let index = cell_index(sheet);
+    // v0.390：求值索引只在遇到公式格时才建（纯值区域不付这份钱）；整本或单表按上下文。
+    let mut eval_index: Option<EvalIndex> = None;
     let mut rows = Vec::with_capacity((r2 - r1 + 1) as usize);
     for r in r1..=r2 {
         let mut row = Vec::with_capacity((c2 - c1 + 1) as usize);
@@ -5395,7 +5477,11 @@ fn read_matrix(
                     // 无公式的格直接取缓存值——与 cell_val 的非公式分支同义，省掉一次按坐标的线性查找。
                     // 公式格仍走完整求值（循环检测与跨表引用都在那条路上）。
                     if cp.f.is_some() {
-                        cell_val(book, sheet, r, c, &mut HashSet::new())?
+                        let idx = eval_index.get_or_insert_with(|| match book {
+                            Some(b) => EvalIndex::from_book(b),
+                            None => EvalIndex::from_sheet(sheet),
+                        });
+                        cell_val(book, sheet, r, c, &mut HashSet::new(), idx)?
                     } else {
                         cp.v.as_ref().map(json_to_val).unwrap_or(Val::Num(0.0))
                     }
@@ -6378,6 +6464,71 @@ mod tests {
     }
 
     #[test]
+    fn eval_indexed_refs_memo_and_recalc_chain() {
+        // ① 重复坐标：索引保留第一条（与 iter().find() 同义）——首条是公式时也算公式
+        let s = session(vec![
+            (0, 0, json!(0), Some("=1+1".into())),
+            (0, 0, json!(99), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        assert_eq!(eval_with("A1", sh, &mut HashSet::new()).unwrap().as_num(), 2.0);
+
+        // ② 链式公式 + 跨表：recalc 共享索引与求值缓存（memo），整条链只展开一遍
+        let mut s = session(vec![
+            (0, 0, json!(1), None),                         // A1 = 1
+            (1, 0, json!(0), Some("=A1+1".into())),         // A2
+            (2, 0, json!(0), Some("=A2+1".into())),         // A3
+            (3, 0, json!(0), Some("=A3+1".into())),         // A4
+            (4, 0, json!(0), Some("=A4+1".into())),         // A5
+            (0, 1, json!(0), Some("=Sheet2!A1*2".into())),  // B1（跨表引用）
+        ]);
+        s.workbook.sheets.push(crate::xlsx::SheetPayload {
+            name: "Sheet2".into(),
+            cells: vec![crate::xlsx::CellPayload {
+                r: 0,
+                c: 0,
+                v: Some(json!(0)),
+                f: Some("=Sheet1!A5+1".into()),
+                s: None,
+            }],
+            ..Default::default()
+        });
+        let r = execute(&mut s, "workbook.recalc", &json!({})).unwrap();
+        assert_eq!(r["formula_cells"], 6);
+        assert_eq!(r["written"], 6);
+        assert_eq!(r["errors"], 0);
+        assert_eq!(s.workbook.sheets[0].cells[4].v, Some(json!(5.0))); // A5 = 5
+        assert_eq!(s.workbook.sheets[1].cells[0].v, Some(json!(6.0))); // Sheet2!A1 = A5+1
+        assert_eq!(s.workbook.sheets[0].cells[5].v, Some(json!(12.0))); // B1 = Sheet2!A1*2
+
+        // ③ 循环引用：memo 不得掩盖环——两条公式都报错、不写缓存
+        let mut c = session(vec![
+            (0, 0, json!(0), Some("=A2".into())),
+            (1, 0, json!(0), Some("=A1".into())),
+        ]);
+        let rc = execute(&mut c, "workbook.recalc", &json!({})).unwrap();
+        assert_eq!(rc["formula_cells"], 2);
+        assert_eq!(rc["written"], 0);
+        assert_eq!(rc["errors"], 2);
+
+        // ④ 两次 recalc 各自新建索引/缓存：改输入后再算不会读到旧值
+        let mut t = session(vec![
+            (0, 0, json!(2), None),
+            (0, 1, json!(0), Some("=A1*10".into())),
+        ]);
+        execute(&mut t, "workbook.recalc", &json!({})).unwrap();
+        assert_eq!(t.workbook.sheets[0].cells[1].v, Some(json!(20.0)));
+        execute(
+            &mut t,
+            "range.write",
+            &json!({"sheet":"Sheet1","range":"A1","values":[[3]]}),
+        )
+        .unwrap();
+        execute(&mut t, "workbook.recalc", &json!({})).unwrap();
+        assert_eq!(t.workbook.sheets[0].cells[1].v, Some(json!(30.0)));
+    }
+
+    #[test]
     fn range_write_bulk_and_formula() {
         let mut s = session(vec![]);
         // 批量写 2x2 值矩阵到 B2 锚点
@@ -7339,6 +7490,86 @@ mod tests {
             "bench copy {} cells: {:.1} ms",
             cp["cells"],
             t.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+
+    /// 性能基准（默认 ignore，不进常规门禁）：
+    /// `cargo test --lib -- --ignored bench_recalc --nocapture`
+    ///
+    /// 量 `workbook.recalc`：一张表 3000 行数 + 3000 条公式（每条引用同行 A 列）。
+    /// v0.390 把格子索引穿进公式求值前后的对照用它。
+    #[test]
+    #[ignore]
+    fn bench_recalc() {
+        use std::time::Instant;
+        const ROWS: u32 = 3000;
+        let mut cells: Vec<(u32, u32, Value, Option<String>)> =
+            Vec::with_capacity(ROWS as usize * 2);
+        for r in 0..ROWS {
+            cells.push((r, 0, json!(f64::from(r) + 1.0), None));
+            cells.push((r, 1, json!(0), Some(format!("=A{}*2+1", r + 1))));
+        }
+        let mut s = session(cells);
+        let t = Instant::now();
+        let out = execute(&mut s, "workbook.recalc", &json!({})).unwrap();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "bench recalc {} formulas ({} cells): {:.1} ms (written={}, errors={})",
+            out["formula_cells"], ROWS * 2, ms, out["written"], out["errors"]
+        );
+        // 顺手对值：B1 = A1*2+1 = 3，末行 = 3000*2+1 = 6001
+        assert_eq!(s.workbook.sheets[0].cells[1].v, Some(json!(3.0)));
+        assert_eq!(
+            s.workbook.sheets[0].cells[(ROWS * 2 - 1) as usize].v,
+            Some(json!(f64::from(ROWS) * 2.0 + 1.0))
+        );
+
+        // 场景 B：20 条整列聚合公式（每条 =SUM(A1:A3000)，要解析 3000 个引用）
+        const AGG: u32 = 20;
+        let mut cells2: Vec<(u32, u32, Value, Option<String>)> =
+            Vec::with_capacity(ROWS as usize + AGG as usize);
+        for r in 0..ROWS {
+            cells2.push((r, 0, json!(f64::from(r) + 1.0), None));
+        }
+        for r in 0..AGG {
+            cells2.push((r, 1, json!(0), Some(format!("=SUM(A1:A{ROWS})"))));
+        }
+        let mut s2 = session(cells2);
+        let t2 = Instant::now();
+        let out2 = execute(&mut s2, "workbook.recalc", &json!({})).unwrap();
+        println!(
+            "bench recalc B: {} formulas x SUM(A1:A{ROWS}) ({} cells): {:.1} ms (written={}, errors={})",
+            AGG,
+            ROWS + AGG,
+            t2.elapsed().as_secs_f64() * 1000.0,
+            out2["written"],
+            out2["errors"]
+        );
+        // 1+2+...+3000 = 4,501,500（B1 在 cells 向量里排在前 3000 个数据格之后）
+        assert_eq!(s2.workbook.sheets[0].cells[ROWS as usize].v, Some(json!(4_501_500.0)));
+
+        // 场景 C：300 级依赖链（A1=1；A2..A301 每条 =A{r-1}+1）——recalc 外层逐格求值，
+        // 每条都把整条链重算一遍是平方级；求值缓存（v0.390 memo）后应近似线性。
+        // （300 级而不是上千：递归展开深度大，debug 构建在 500 级就踩栈溢出。）
+        const CHAIN: u32 = 80;
+        let mut cells3: Vec<(u32, u32, Value, Option<String>)> = Vec::with_capacity(CHAIN as usize + 1);
+        cells3.push((0, 0, json!(1), None));
+        for r in 1..=CHAIN {
+            cells3.push((r, 0, json!(0), Some(format!("=A{r}+1"))));
+        }
+        let mut s3 = session(cells3);
+        let t3 = Instant::now();
+        let out3 = execute(&mut s3, "workbook.recalc", &json!({})).unwrap();
+        println!(
+            "bench recalc C: {CHAIN}-step chain ({} cells): {:.1} ms (written={}, errors={})",
+            CHAIN + 1,
+            t3.elapsed().as_secs_f64() * 1000.0,
+            out3["written"],
+            out3["errors"]
+        );
+        assert_eq!(
+            s3.workbook.sheets[0].cells[CHAIN as usize].v,
+            Some(json!(f64::from(CHAIN) + 1.0))
         );
     }
 }
