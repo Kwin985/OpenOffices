@@ -228,9 +228,16 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, CmdError> {
                 continue;
             }
             let word = &src[start..i];
-            // 纯 A1 引用（可带 $）优先认成 Ref；否则 Ident（函数名）
+            // 纯 A1 引用（可带 $）优先认成 Ref；否则 Ident（函数名）。
+            // v0.391：词后紧跟 `(` 的是函数调用——LOG10( / ATAN2( 这类「字母+数字」函数名
+            // 以前被 parse_a1 认成引用（LOG 列 10 行），导致 LOG10 函数根本进不来。
+            let mut k = i;
+            while k < b.len() && b[k] == b' ' {
+                k += 1;
+            }
+            let is_call = k < b.len() && b[k] == b'(';
             let bare = word.replace('$', "");
-            if !word.starts_with('\'') && parse_a1(&bare).is_ok() && !bare.contains('.') {
+            if !word.starts_with('\'') && !is_call && parse_a1(&bare).is_ok() && !bare.contains('.') {
                 out.push(Tok::Ref(word.to_string()));
             } else {
                 out.push(Tok::Ident(word.to_string()));
@@ -1712,6 +1719,111 @@ impl<'a> Parser<'a> {
                     return Ok(Val::Err("#NUM!".into()));
                 }
                 Ok(Val::Num(stat_lgamma(x)))
+            }
+
+            // --- v0.391 数学/三角二期（弧度三角、偶/奇取整、阶乘、倍数舍入、LOG10、SUMPRODUCT）---
+            "SIN" => Ok(Val::Num(n0().sin())),
+            "COS" => Ok(Val::Num(n0().cos())),
+            "TAN" => Ok(Val::Num(n0().tan())),
+            // 反三角定义域 [-1,1]，越界 #NUM!
+            "ASIN" => {
+                let x = n0();
+                if !(-1.0..=1.0).contains(&x) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(x.asin()))
+            }
+            "ACOS" => {
+                let x = n0();
+                if !(-1.0..=1.0).contains(&x) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(x.acos()))
+            }
+            "ATAN" => Ok(Val::Num(n0().atan())),
+            // ATAN2(x_num, y_num) = arctan(y/x)；Excel 参数序是 (x, y)；x=y=0 → #DIV/0!
+            "ATAN2" => {
+                let x = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let y = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                if x == 0.0 && y == 0.0 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                Ok(Val::Num(y.atan2(x)))
+            }
+            "RADIANS" => Ok(Val::Num(n0().to_radians())),
+            "DEGREES" => Ok(Val::Num(n0().to_degrees())),
+            // EVEN：远离零取最近偶数（EVEN(0)=0）；ODD：远离零取最近奇数（Excel 口径 ODD(0)=1）
+            "EVEN" => {
+                let x = n0();
+                let a = (x.abs() / 2.0).ceil() * 2.0;
+                Ok(Val::Num(if x < 0.0 { -a } else { a }))
+            }
+            "ODD" => {
+                let x = n0();
+                if x == 0.0 {
+                    return Ok(Val::Num(1.0));
+                }
+                let c = x.abs().ceil();
+                let a = if (c % 2.0).abs() < 1e-9 { c + 1.0 } else { c };
+                Ok(Val::Num(if x < 0.0 { -a } else { a }))
+            }
+            // FACT(n)：Excel 先截断小数；n<0 #NUM!；171! 起 f64 溢出 → #NUM!
+            "FACT" => {
+                let raw = n0();
+                if raw < 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let x = raw.trunc();
+                if x > 170.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let mut f = 1.0f64;
+                let mut k = 2.0f64;
+                while k <= x {
+                    f *= k;
+                    k += 1.0;
+                }
+                Ok(Val::Num(f))
+            }
+            // MROUND(n, multiple)：最近倍数（半数远离零）；multiple=0 → 0；异号 #NUM!
+            "MROUND" => {
+                let n = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let m = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                if m == 0.0 {
+                    return Ok(Val::Num(0.0));
+                }
+                if n != 0.0 && (n < 0.0) != (m < 0.0) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num((n / m).round() * m))
+            }
+            // LOG10(x)：v0.391 分词器修了「LOG10( 被认成 A1 引用 LOG 列 10 行」的旧坑
+            "LOG10" => {
+                let x = n0();
+                if x <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(x.log10()))
+            }
+            // SUMPRODUCT(a1, [a2], ...)：逐位相乘再求和；各数组元素总数须一致，否则 #VALUE!
+            "SUMPRODUCT" => {
+                if args.is_empty() {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let vecs: Vec<Vec<Val>> = args.iter().map(|a| a.vals()).collect();
+                let len = vecs[0].len();
+                if vecs.iter().any(|v| v.len() != len) {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let mut sum = 0.0;
+                for i in 0..len {
+                    let mut prod = 1.0;
+                    for v in &vecs {
+                        prod *= v[i].as_num();
+                    }
+                    sum += prod;
+                }
+                Ok(Val::Num(sum))
             }
 
             // --- v0.366 财务（Excel 符号：支出为负、收入为正；type=0 期末，type=1 期初）---
@@ -5405,7 +5517,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "XLOOKUP", "ROW", "COLUMN", "ROWS", "COLUMNS",
         "TIME", "HOUR", "MINUTE", "SECOND", "TODAY", "NOW", "WEEKNUM", "NETWORKDAYS", "WORKDAY", "YEARFRAC",
         "RANK", "QUARTILE", "PERCENTILE", "GEOMEAN", "HARMEAN", "COMBIN", "PERMUT", "CORREL", "SLOPE", "INTERCEPT",
-        "NORMDIST", "NORMSDIST", "NORMINV", "NORMSINV", "BINOMDIST", "POISSON", "EXPONDIST", "FORECAST", "RSQ", "GAMMALN"
+        "NORMDIST", "NORMSDIST", "NORMINV", "NORMSINV", "BINOMDIST", "POISSON", "EXPONDIST", "FORECAST", "RSQ", "GAMMALN",
+        "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "ATAN2", "RADIANS", "DEGREES", "EVEN", "ODD", "FACT", "MROUND", "LOG10", "SUMPRODUCT"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -6526,6 +6639,72 @@ mod tests {
         .unwrap();
         execute(&mut t, "workbook.recalc", &json!({})).unwrap();
         assert_eq!(t.workbook.sheets[0].cells[1].v, Some(json!(30.0)));
+    }
+
+    #[test]
+    fn eval_trig_and_math_functions_ext() {
+        let s = session(vec![
+            (0, 0, json!(2), None),
+            (1, 0, json!(3), None),
+            (0, 1, json!(4), None),
+            (1, 1, json!(5), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let near = |f: &str, want: f64| (ev(f).as_num() - want).abs() < 1e-9;
+
+        // 三角（弧度制）与反三角
+        assert!(near("SIN(PI()/2)", 1.0));
+        assert!(near("COS(PI())", -1.0));
+        assert!(near("TAN(PI()/4)", 1.0));
+        assert!(near("ASIN(1)", std::f64::consts::FRAC_PI_2));
+        assert!(near("ACOS(0)", std::f64::consts::FRAC_PI_2));
+        assert!(near("ATAN(1)", std::f64::consts::FRAC_PI_4));
+        assert!(near("ATAN2(1,1)", std::f64::consts::FRAC_PI_4)); // Excel 参数序 (x, y)
+        assert_eq!(ev("ATAN2(0,0)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("ASIN(2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ACOS(-1.5)"), Val::Err("#NUM!".into()));
+        assert!(near("RADIANS(180)", std::f64::consts::PI));
+        assert!(near("DEGREES(PI())", 180.0));
+
+        // EVEN / ODD（远离零）
+        assert_eq!(ev("EVEN(1.5)").as_num(), 2.0);
+        assert_eq!(ev("EVEN(3)").as_num(), 4.0);
+        assert_eq!(ev("EVEN(-1)").as_num(), -2.0);
+        assert_eq!(ev("EVEN(0)").as_num(), 0.0);
+        assert_eq!(ev("ODD(1.5)").as_num(), 3.0);
+        assert_eq!(ev("ODD(2)").as_num(), 3.0);
+        assert_eq!(ev("ODD(3)").as_num(), 3.0);
+        assert_eq!(ev("ODD(-2)").as_num(), -3.0);
+        assert_eq!(ev("ODD(0)").as_num(), 1.0);
+
+        // FACT（先截断小数；负/越界 #NUM!）
+        assert_eq!(ev("FACT(5)").as_num(), 120.0);
+        assert_eq!(ev("FACT(0)").as_num(), 1.0);
+        assert_eq!(ev("FACT(5.9)").as_num(), 120.0);
+        assert_eq!(ev("FACT(-1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FACT(171)"), Val::Err("#NUM!".into()));
+
+        // MROUND
+        assert_eq!(ev("MROUND(10,3)").as_num(), 9.0);
+        assert_eq!(ev("MROUND(7,3)").as_num(), 6.0);
+        assert_eq!(ev("MROUND(-10,-3)").as_num(), -9.0);
+        assert_eq!(ev("MROUND(2.5,1)").as_num(), 3.0);
+        assert_eq!(ev("MROUND(5,0)").as_num(), 0.0);
+        assert_eq!(ev("MROUND(1,-2)"), Val::Err("#NUM!".into()));
+
+        // LOG10：分词器不再把 LOG10( 认成「LOG 列 10 行」的引用
+        assert!(near("LOG10(1000)", 3.0));
+        assert!(near("LOG10(1)", 0.0));
+        assert_eq!(ev("LOG10(0)"), Val::Err("#NUM!".into()));
+
+        // SUMPRODUCT：A1:B2 = [[2,4],[3,5]]
+        assert_eq!(ev("SUMPRODUCT(A1:B2)").as_num(), 14.0);
+        assert_eq!(ev("SUMPRODUCT(A1:B2,A1:B2)").as_num(), 54.0);
+        assert_eq!(ev("SUMPRODUCT(A1:A2,B1:B2)").as_num(), 23.0);
+        assert_eq!(ev("SUMPRODUCT(A1:A2,B1:B2,A1:A2)").as_num(), 61.0);
+        assert_eq!(ev("SUMPRODUCT(A1:B2,A1:A2)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("SUMPRODUCT()"), Val::Err("#VALUE!".into()));
     }
 
     #[test]
