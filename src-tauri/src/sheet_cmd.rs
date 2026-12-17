@@ -1994,6 +1994,217 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(sum))
             }
 
+            // --- v0.393 条件聚合二期（AVERAGEIFS/MAXIFS/MINIFS）+ 查找补 LOOKUP + 统计四期（AVEDEV/DEVSQ/TRIMMEAN/PERCENTRANK/SKEW/KURT）---
+            // AVERAGEIFS(avg_range, crit_range1, crit1, ...)：多条件均值（同 SUMIFS 配对口径）；
+            // 无命中 #DIV/0!。空格按 0 参与（求值器既有语义）。
+            "AVERAGEIFS" => {
+                if args.len() < 3 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let avg_range = args.first().map(|a| a.vals()).unwrap_or_default();
+                let pairs = (args.len() - 1) / 2;
+                let cols: Vec<Vec<Val>> = (0..pairs).map(|i| args[1 + i * 2].vals()).collect();
+                let crits: Vec<String> = (0..pairs)
+                    .map(|i| scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default())
+                    .collect();
+                let n = cols.iter().map(|c| c.len()).min().unwrap_or(0);
+                let mut sum = 0.0;
+                let mut cnt = 0usize;
+                for row in 0..n {
+                    if (0..pairs).all(|i| criteria_matches(&cols[i][row], &crits[i])) {
+                        sum += avg_range.get(row).map(|x| x.as_num()).unwrap_or(0.0);
+                        cnt += 1;
+                    }
+                }
+                Ok(if cnt == 0 {
+                    Val::Err("#DIV/0!".into())
+                } else {
+                    Val::Num(sum / cnt as f64)
+                })
+            }
+            // MAXIFS / MINIFS(max_range, crit_range1, crit1, ...)：多条件极值；无命中按 Excel 回 0
+            "MAXIFS" | "MINIFS" => {
+                if args.len() < 3 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let val_range = args.first().map(|a| a.vals()).unwrap_or_default();
+                let pairs = (args.len() - 1) / 2;
+                let cols: Vec<Vec<Val>> = (0..pairs).map(|i| args[1 + i * 2].vals()).collect();
+                let crits: Vec<String> = (0..pairs)
+                    .map(|i| scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default())
+                    .collect();
+                let n = cols.iter().map(|c| c.len()).min().unwrap_or(0);
+                let is_max = u == "MAXIFS";
+                let mut best: Option<f64> = None;
+                for row in 0..n {
+                    if (0..pairs).all(|i| criteria_matches(&cols[i][row], &crits[i])) {
+                        let x = val_range.get(row).map(|v| v.as_num()).unwrap_or(0.0);
+                        best = Some(match best {
+                            None => x,
+                            Some(b) => {
+                                if is_max {
+                                    b.max(x)
+                                } else {
+                                    b.min(x)
+                                }
+                            }
+                        });
+                    }
+                }
+                Ok(Val::Num(best.unwrap_or(0.0)))
+            }
+            // LOOKUP(lookup, lookup_vector, [result_vector])：升序向量上取「<= lookup 的最后一项」
+            // （近似口径；精确查找用 MATCH/XLOOKUP）。result_vector 长度须与 lookup_vector 一致。
+            "LOOKUP" => {
+                let lookup = scalars.first().cloned().unwrap_or(Val::Num(0.0));
+                let lv = arg_range(
+                    args.get(1).ok_or_else(|| CmdError::Eval("LOOKUP 缺少查找向量".into()))?,
+                    "LOOKUP",
+                )?;
+                if lv.rows > 1 && lv.cols > 1 {
+                    return Ok(Val::Err("#N/A".into()));
+                }
+                let rv = match args.get(2) {
+                    Some(a) => {
+                        let r = arg_range(a, "LOOKUP")?;
+                        if r.rows > 1 && r.cols > 1 {
+                            return Ok(Val::Err("#N/A".into()));
+                        }
+                        Some(r)
+                    }
+                    None => None,
+                };
+                if let Some(r) = &rv {
+                    if r.vals.len() != lv.vals.len() {
+                        return Ok(Val::Err("#N/A".into()));
+                    }
+                }
+                let mut hit: Option<usize> = None;
+                for (i, v) in lv.vals.iter().enumerate() {
+                    if val_cmp(v, &lookup) != std::cmp::Ordering::Greater {
+                        hit = Some(i);
+                    }
+                }
+                match hit {
+                    Some(i) => Ok(rv
+                        .as_ref()
+                        .map(|r| r.vals.get(i).cloned().unwrap_or(Val::Num(0.0)))
+                        .unwrap_or_else(|| lv.vals[i].clone())),
+                    None => Ok(Val::Err("#N/A".into())),
+                }
+            }
+            // AVEDEV(...)：平均绝对偏差（只认数字格）；无数字 #NUM!
+            "AVEDEV" => {
+                let xs = stat_nums_args(&args);
+                if xs.is_empty() {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+                let dev: f64 = xs.iter().map(|x| (x - mean).abs()).sum::<f64>() / xs.len() as f64;
+                Ok(Val::Num(dev))
+            }
+            // DEVSQ(...)：离差平方和 Σ(x-mean)^2；无数字 #NUM!
+            "DEVSQ" => {
+                let xs = stat_nums_args(&args);
+                if xs.is_empty() {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+                Ok(Val::Num(xs.iter().map(|x| (x - mean) * (x - mean)).sum()))
+            }
+            // TRIMMEAN(array, percent)：两端各截去 floor(n*percent/2) 个后求均值
+            // （Excel 口径：去掉的总数是 2 的倍数）；percent ∉ [0,1) 或截完为空 #NUM!
+            "TRIMMEAN" => {
+                let mut xs = stat_nums(args.first().map(|a| a.vals()).unwrap_or_default());
+                let p = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                if !(0.0..1.0).contains(&p) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let n = xs.len();
+                let k = ((n as f64 * p) / 2.0).floor() as usize;
+                if n == 0 || k * 2 >= n {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let kept = &xs[k..n - k];
+                Ok(Val::Num(kept.iter().sum::<f64>() / kept.len() as f64))
+            }
+            // PERCENTRANK(array, x, [significance])：x 在升序数组的百分位（INC 插值口径）；
+            // 有效位默认 3 位（截断非四舍五入）；x 越界 #N/A；空集/非法位 #NUM!
+            "PERCENTRANK" => {
+                let mut xs = stat_nums(args.first().map(|a| a.vals()).unwrap_or_default());
+                let x = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let sig = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(3.0);
+                if sig < 1.0 || sig.fract() != 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let n = xs.len();
+                if n == 0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                if n == 1 {
+                    return Ok(if (xs[0] - x).abs() < 1e-12 {
+                        Val::Num(1.0)
+                    } else {
+                        Val::Err("#N/A".into())
+                    });
+                }
+                xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                if x < xs[0] - 1e-12 || x > xs[n - 1] + 1e-12 {
+                    return Ok(Val::Err("#N/A".into()));
+                }
+                let mut below = 0usize;
+                while below < n && xs[below] < x - 1e-12 {
+                    below += 1;
+                }
+                let rank = if below < n && (xs[below] - x).abs() <= 1e-12 {
+                    below as f64
+                } else {
+                    let lo = xs[below - 1];
+                    let hi = xs[below];
+                    (below - 1) as f64 + (x - lo) / (hi - lo)
+                };
+                let r = rank / (n - 1) as f64;
+                let scale = 10f64.powi(sig as i32);
+                Ok(Val::Num((r * scale).trunc() / scale))
+            }
+            // SKEW(...)：样本偏度（n<3 或标准差 0 #DIV/0!）
+            "SKEW" => {
+                let xs = stat_nums_args(&args);
+                let n = xs.len();
+                if n < 3 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                let mean = xs.iter().sum::<f64>() / n as f64;
+                let ss: f64 = xs.iter().map(|x| (x - mean) * (x - mean)).sum();
+                let s = (ss / (n - 1) as f64).sqrt();
+                if s == 0.0 || !s.is_finite() {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                let m3: f64 = xs.iter().map(|x| ((x - mean) / s).powi(3)).sum();
+                let skew = (n as f64) / ((n - 1) as f64 * (n - 2) as f64) * m3;
+                Ok(Val::Num(skew))
+            }
+            // KURT(...)：样本超额峰度（n<4 或标准差 0 #DIV/0!）
+            "KURT" => {
+                let xs = stat_nums_args(&args);
+                let n = xs.len();
+                if n < 4 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                let mean = xs.iter().sum::<f64>() / n as f64;
+                let ss: f64 = xs.iter().map(|x| (x - mean) * (x - mean)).sum();
+                let s = (ss / (n - 1) as f64).sqrt();
+                if s == 0.0 || !s.is_finite() {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                let m4: f64 = xs.iter().map(|x| ((x - mean) / s).powi(4)).sum();
+                let nf = n as f64;
+                let kurt = (nf * (nf + 1.0)) / ((nf - 1.0) * (nf - 2.0) * (nf - 3.0)) * m4
+                    - 3.0 * (nf - 1.0) * (nf - 1.0) / ((nf - 2.0) * (nf - 3.0));
+                Ok(Val::Num(kurt))
+            }
+
             // --- v0.366 财务（Excel 符号：支出为负、收入为正；type=0 期末，type=1 期初）---
             // FV(rate, nper, pmt, [pv], [type])：到期终值
             "FV" => {
@@ -2678,6 +2889,20 @@ fn median(nums: &[f64]) -> Option<f64> {
     } else {
         (v[n / 2 - 1] + v[n / 2]) / 2.0
     })
+}
+
+/// v0.393：统计新函数统一「只认数字格」口径——展平后只留 Val::Num。
+fn stat_nums(vals: Vec<Val>) -> Vec<f64> {
+    vals.into_iter()
+        .filter_map(|v| match v {
+            Val::Num(n) => Some(n),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stat_nums_args(args: &[Arg]) -> Vec<f64> {
+    stat_nums(args.iter().flat_map(|a| a.vals()).collect())
 }
 
 /// 四次方差的期望值基础量：Σ(x-μ)²。
@@ -5707,7 +5932,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "TIME", "HOUR", "MINUTE", "SECOND", "TODAY", "NOW", "WEEKNUM", "NETWORKDAYS", "WORKDAY", "YEARFRAC",
         "RANK", "QUARTILE", "PERCENTILE", "GEOMEAN", "HARMEAN", "COMBIN", "PERMUT", "CORREL", "SLOPE", "INTERCEPT",
         "NORMDIST", "NORMSDIST", "NORMINV", "NORMSINV", "BINOMDIST", "POISSON", "EXPONDIST", "FORECAST", "RSQ", "GAMMALN",
-        "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "ATAN2", "RADIANS", "DEGREES", "EVEN", "ODD", "FACT", "MROUND", "LOG10", "SUMPRODUCT"
+        "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "ATAN2", "RADIANS", "DEGREES", "EVEN", "ODD", "FACT", "MROUND", "LOG10", "SUMPRODUCT",
+        "AVERAGEIFS", "MAXIFS", "MINIFS", "LOOKUP", "AVEDEV", "DEVSQ", "TRIMMEAN", "PERCENTRANK", "SKEW", "KURT"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -6894,6 +7120,90 @@ mod tests {
         assert_eq!(ev("SUMPRODUCT(A1:A2,B1:B2,A1:A2)").as_num(), 61.0);
         assert_eq!(ev("SUMPRODUCT(A1:B2,A1:A2)"), Val::Err("#VALUE!".into()));
         assert_eq!(ev("SUMPRODUCT()"), Val::Err("#VALUE!".into()));
+    }
+
+    #[test]
+    fn eval_conditional_and_stats_phase4() {
+        let mut cells: Vec<(u32, u32, Value, Option<String>)> = vec![
+            (0, 0, json!("甲"), None),
+            (0, 1, json!(10), None),
+            (0, 2, json!(1), None),
+            (0, 3, json!(1), None),
+            (0, 4, json!(10), None),
+            (1, 0, json!("乙"), None),
+            (1, 1, json!(20), None),
+            (1, 2, json!(2), None),
+            (1, 3, json!(2), None),
+            (1, 4, json!(20), None),
+            (2, 0, json!("甲"), None),
+            (2, 1, json!(30), None),
+            (2, 2, json!(2), None),
+            (2, 3, json!(3), None),
+            (2, 4, json!(30), None),
+            (3, 0, json!("乙"), None),
+            (3, 1, json!(40), None),
+            (3, 2, json!(1), None),
+            (3, 3, json!(4), None),
+            (3, 4, json!(40), None),
+        ];
+        for r in 0..10u32 {
+            cells.push((r, 5, json!(r + 1), None)); // F1:F10 = 1..10
+        }
+        let s = session(cells);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let near = |f: &str, want: f64| (ev(f).as_num() - want).abs() < 1e-9;
+
+        // AVERAGEIFS / MAXIFS / MINIFS：多条件（对称于 SUMIFS 的配对口径）
+        assert_eq!(ev("AVERAGEIFS(B1:B4,A1:A4,\"甲\")").as_num(), 20.0);
+        assert_eq!(ev("AVERAGEIFS(B1:B4,A1:A4,\"甲\",C1:C4,2)").as_num(), 30.0);
+        assert_eq!(ev("AVERAGEIFS(B1:B4,A1:A4,\"丙\")"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("AVERAGEIFS(B1:B4)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("MAXIFS(B1:B4,A1:A4,\"甲\")").as_num(), 30.0);
+        assert_eq!(ev("MAXIFS(B1:B4,A1:A4,\"甲\",C1:C4,1)").as_num(), 10.0);
+        assert_eq!(ev("MAXIFS(B1:B4,A1:A4,\"丙\")").as_num(), 0.0); // 无命中回 0
+        assert_eq!(ev("MINIFS(B1:B4,A1:A4,\"甲\")").as_num(), 10.0);
+        assert_eq!(ev("MINIFS(B1:B4,A1:A4,\"乙\",C1:C4,1)").as_num(), 40.0);
+        assert_eq!(ev("MINIFS(B1:B4,A1:A4,\"丙\")").as_num(), 0.0);
+
+        // LOOKUP：升序向量取 <= lookup 的最后一项；可带 result_vector
+        assert_eq!(ev("LOOKUP(2.5,D1:D4)").as_num(), 2.0);
+        assert_eq!(ev("LOOKUP(2.5,D1:D4,E1:E4)").as_num(), 20.0);
+        assert_eq!(ev("LOOKUP(2,D1:D4,E1:E4)").as_num(), 20.0);
+        assert_eq!(ev("LOOKUP(5,D1:D4,E1:E4)").as_num(), 40.0);
+        assert_eq!(ev("LOOKUP(0.5,D1:D4,E1:E4)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("LOOKUP(2,D1:D4,E1:E3)"), Val::Err("#N/A".into())); // 结果向量长度不等
+        assert_eq!(ev("LOOKUP(2,A1:B2)"), Val::Err("#N/A".into())); // 二维向量不支持
+
+        // AVEDEV / DEVSQ（只认数字格）
+        assert!(near("AVEDEV(1,2,3,4)", 1.0));
+        assert!(near("DEVSQ(1,2,3,4)", 5.0));
+        assert_eq!(ev("AVEDEV(\"x\")"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("DEVSQ(\"x\")"), Val::Err("#NUM!".into()));
+
+        // TRIMMEAN：1..10 各截 1 个（percent=0.2）→ 均值 5.5
+        assert!(near("TRIMMEAN(F1:F10,0.2)", 5.5));
+        assert!(near("TRIMMEAN(F1:F10,0)", 5.5));
+        assert_eq!(ev("TRIMMEAN(F1:F10,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("TRIMMEAN(F1:F10,-0.1)"), Val::Err("#NUM!".into()));
+
+        // PERCENTRANK
+        assert!(near("PERCENTRANK(F1:F10,3)", 0.222)); // 2/9 截断 3 位
+        assert!(near("PERCENTRANK(F1:F10,3.5)", 0.277)); // 3.5 在 3(序2) 与 4(序3) 正中 → 2.5/9=0.2777… 截 0.277
+        assert!(near("PERCENTRANK(F1:F10,3,5)", 0.22222));
+        assert_eq!(ev("PERCENTRANK(F1:F10,0)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("PERCENTRANK(F1:F10,11)"), Val::Err("#N/A".into()));
+        assert!(near("PERCENTRANK(F1:F10,1)", 0.0));
+        assert!(near("PERCENTRANK(F1:F10,10)", 1.0));
+
+        // SKEW / KURT
+        assert!(near("SKEW(1,2,3,4,5)", 0.0));
+        assert!((ev("SKEW(1,2,3,4,10)").as_num() - 1.6970562748477).abs() < 1e-6);
+        assert_eq!(ev("SKEW(1,2)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("SKEW(5,5,5)"), Val::Err("#DIV/0!".into()));
+        assert!(near("KURT(1,2,3,4,5)", -1.2));
+        assert_eq!(ev("KURT(1,2,3)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("KURT(5,5,5,5)"), Val::Err("#DIV/0!".into()));
     }
 
     #[test]
