@@ -1575,3 +1575,52 @@ tsc 0 错、vite build 成功单跑复核）。版本四枚仍 0.356.0。
 **诚实边界（跨轮）**：命令层多为「形状校验 + 载荷透传」，不校验颜色/op/v1 等的语义合法性（写盘后由 crate 或 Excel 兜底）；range.replace 不支持正则与 Excel 通配符；range.copy 公式原样搬、不做相对引用平移；合并只登记区域不清非左上角值、不调整公式引用；冻结只认 frozen pane；打印只改设置不导出；删表不把悬空公式改写 `#REF!`；批注不支持线程/已解决状态。新命令普遍未做跨表公式平移与撤销栈。
 
 **守卫**：十三轮各新增一组 Rust 单测（`range_format_and_read_styles`、`sheet_add_rename_and_move`、`range_clear_and_replace`、`layout_merge_and_row_cols`、`note_and_link_commands`、`validation_commands`、`condfmt_commands`、`print_commands`、`workbook_create_export_and_cell_get`、`defined_names_commands_and_eval`、`freeze_commands`、`filter_commands`、`range_copy_commands`），合记复核全量 `cargo test --lib` **225 passed + 13 ignored**（v0.375 的 209 → 225）；`test-sheet-cli.mjs` **506/506**（命令 51 条、函数 130 枚）；`check-all --skip-slow` 结果见当日日志。版本四枚仍 0.356.0（十三轮均不占号）。
+
+## 四十八、命令层性能：按坐标找格改索引（v0.389，补记）
+
+命令面仍 51 条；把命令层按坐标找格的 `cells.iter().find(...)` 改为 `cell_index`（坐标 → cells
+下标，重复坐标留第一条，与 `iter().find()` 同义）：`range.write` / `range.format` / `range.read`
+（含 styles 矩阵）/ `range.copy` 四处改走索引；`read_matrix` 对非公式格取缓存快路径（公式格仍
+走完整求值）。1 万格实测：写 1,799.0→37.3 ms、读 1,647.2→23.5 ms、刷格式 1,651.7→24.3 ms、
+复制 38.8→25.7 ms（`#[ignore]` 基准 `bench_cell_ops`；改后取冷数，热数 23.5/14.4/17.4/17.3 ms）。
+诚实边界（当时）：单格命令与公式求值的引用解析仍是线性的（后者由 v0.390 接上）；索引只在单条
+命令内部有效，跨命令不缓存。守卫：`cargo test --lib` 225 passed + 14 ignored（含 `bench_cell_ops`
+一枚 ignore）、`test-sheet-cli.mjs` 506/506 原样、`check-all --skip-slow` 13/13、五本账 md5 未动。
+
+## 四十九、对标 GridCraft 方向 33：公式求值引用解析接索引（v0.390）
+
+v0.389 把命令层四处按坐标找格改成 `cell_index` 查表，但公式求值的引用解析（`cell_val` 里那枚
+`sheet.cells.iter().find(...)`）仍是线性扫：`workbook.recalc` 逐条公式现算，每条公式的每次引用
+都扫一遍整表，几千条公式时为平方级。本轮把索引穿进求值链，并给 recalc 加一份共享求值缓存。
+命令数（51）与函数数（130）不变。
+
+**落地**：`sheet_cmd.rs` 新增 `EvalIndex`（`by_sheet: HashMap<String, CellIndex>` + 求值缓存
+`memo: RefCell<HashMap<String, Val>>`），随 `cell_val` → `Parser` → `eval_opt` →
+`eval_in_book_indexed` 一路传下去：`eval_with` 建本表一份、`eval_in_book` 建整本一份、
+`cmd_recalc` 整本只建一次所有公式共用、`read_matrix` 遇第一条公式格才建（纯值区域不付这份钱）。
+`cell_val` 查格改 `index.cell()` O(1)。
+
+**两处顺带的收口**：
+1. 非公式格引用（SUM 整列这类大量裸引用）早退——不拼 `表名!A1` key、不进循环检测栈、不进 memo；
+2. recalc 共享求值缓存 memo：算完的公式格按 key 缓存（`Val::Err` 结果也缓存；循环引用路径不进
+   缓存、照旧上抛 `CmdError::Cycle`）；每次 recalc 新建 `EvalIndex`，两次重算不会串旧值。
+
+**实测**（同机 debug，`cargo test --lib -- --ignored bench_recalc --nocapture`，三次复跑区间）：
+
+| 场景 | 改前 | 改后 | 倍数 |
+| --- | --- | --- | --- |
+| 3000 条单引用公式 `=A{r}*2+1`（6000 格） | 94.2–212.7 ms | 33.6–39.8 ms | ~2.5–5× |
+| 20 条 `=SUM(A1:A3000)`（3020 格） | 652.7–1078.0 ms | 60.2–96.3 ms | ~7–18× |
+| 80 级依赖链 `=A{r-1}+1` (81 格) | 25.4–25.8 ms | 1.8–2.7 ms | ~10–14× |
+
+**诚实边界**：递归展开仍受栈深限制——debug 构建 300 级链即栈溢出（bench 因此定 80 级；既有
+边界，未改迭代化）；memo 只在一次 recalc / 一次求值周期内有效，跨命令不缓存（cells 会被改）；
+`eval_with` / `eval_in_book` 单条公式求值各自建索引（一次求值内共享）；单格命令仍线性（v0.389 已记）。
+
+**守卫**：Rust 单测新增 `eval_indexed_refs_memo_and_recalc_chain`（重复坐标取第一条且首条为公式、
+跨表链式 recalc 6 格全写对、循环引用仍报两条错且 written=0、两次 recalc 不串缓存）；全量
+`cargo test --lib` 226 passed + 15 ignored（上轮 225+14：+1 用例、+1 ignore 基准）；`test-sheet-cli.mjs`
+506/506 原样通过（本轮不改语义）；`check-all --skip-slow` **11/13**：干净树项 `exit=spawn error`（沙箱
+Program Blacklist 拦 `wmic.exe`，v0.375 同款；替代实测：工作树 `tsc --noEmit` 0 错、`vite build` exit 0），
+`docx 保真账` 1800s 超时被杀（上轮 376s）单跑重验 1m15s 通过（md5 `7d5dcbc92fcbe73df018829e31015a81`
+同值）系抖，其余 11 项全绿、五本账复位 md5 未动。版本四枚仍 0.356.0。

@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 216,125 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 216,642 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,44 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.390 —— 对标 GridCraft 方向 33：公式求值引用解析接索引（本轮不占版本号）
+
+命令数与函数数都没动（仍是 51 条 / 130 枚），改的是**公式求值里找格子的办法**。v0.389 把命令层
+四处按坐标找格改成了 `cell_index` 查表，但公式求值的引用解析（`cell_val` 里那枚
+`sheet.cells.iter().find(...)`）还是线性扫：`workbook.recalc` 逐条公式现算，每条公式的每次引用
+都扫一遍整表，几千条公式时为平方级。这一轮把索引穿进求值链。
+
+- **`EvalIndex`**：按表名分桶的 `HashMap<String, CellIndex>`，`cell_val` 查格改 `index.cell()` O(1)。
+  索引随 `cell_val` → `Parser` → `eval_opt` → `eval_in_book_indexed` 一路传下去：`eval_with` 建本表
+  一份、`eval_in_book` 建整本一份、`cmd_recalc` 整本只建一次所有公式共用、`read_matrix` 遇第一条
+  公式格才建（纯值区域不付这份钱）。
+- **非公式格早退**：SUM 整列这类大量裸引用不再拼 `表名!A1` key、不进循环检测栈、不进 memo，
+  直接 `index.cell()` 取值（缺失格仍 Num(0)）。
+- **recalc 求值缓存（memo）**：`EvalIndex` 另带一份 `RefCell<HashMap<String, Val>>`，算完的公式格
+  按 key 缓存（`Val::Err` 结果也缓存；循环引用路径不进缓存、照旧上抛 `CmdError::Cycle`）。
+  `workbook.recalc` 几千条公式共用一份，链式公式只展开一遍；每次 recalc 新建，不串旧值。
+- **实测（同机 debug，`cargo test --lib -- --ignored bench_recalc --nocapture`，三次复跑区间）**：
+
+  | 场景 | 改前 | 改后 | 倍数 |
+  | --- | --- | --- | --- |
+  | 3000 条单引用公式 `=A{r}*2+1`（6000 格） | 94.2–212.7 ms | 33.6–39.8 ms | ~2.5–5× |
+  | 20 条 `=SUM(A1:A3000)`（3020 格） | 652.7–1078.0 ms | 60.2–96.3 ms | ~7–18× |
+  | 80 级依赖链 `=A{r-1}+1`（81 格） | 25.4–25.8 ms | 1.8–2.7 ms | ~10–14× |
+
+  基准是 `#[ignore]` 的单测 `bench_recalc`，不进常规门禁。
+- **诚实边界**：递归展开仍受栈深限制——debug 构建 300 级链即栈溢出（bench 因此定 80 级；既有
+  边界，未改迭代化）；memo 只在一次 recalc / 一次求值周期内有效，跨命令不缓存（cells 会被改）；
+  `eval_with` / `eval_in_book` 单条公式求值各自建索引（一次求值内共享）；单格命令仍线性（v0.389 已记）。
+- **守卫**：新增 Rust 单测 `eval_indexed_refs_memo_and_recalc_chain`（重复坐标取第一条且首条为
+  公式、跨表链式 recalc 6 格全写对、循环引用仍报两条错且 written=0、两次 recalc 不串缓存）；
+  全量 `cargo test --lib` **226 passed + 15 ignored**（上轮 225+14：+1 用例、+1 ignore 基准）；
+- **门禁**：`node scripts/check-all.mjs --skip-slow` **11/13**（两项环境误杀）——`干净树 tsc + vite build`
+  报 `exit=spawn error`（沙箱 Program Blacklist 拦 `wmic.exe`，v0.375 同款；替代实测：工作树
+  `tsc --noEmit` 0 错、`vite build` exit 0）；`docx 保真账` 1800s 超时被杀（上轮 376s），单跑重验
+  1m15s 通过（md5 `7d5dcbc92fcbe73df018829e31015a81` 同值），系抖；其余 11 项全绿（Rust lib、
+  命令层端到端、四趟往返账，五本账复位 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
 ## 发行说明：v0.389 —— 命令层性能：按坐标找格从线性扫描改索引（本轮不占版本号）
 
 命令面这一轮一条没加（仍是 51 条），改的是**找格子的办法**。命令层凡是按坐标改一格的都写成了
@@ -11026,7 +11064,8 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   | `range.format` 刷 1 万格 | 1,651.7 ms | 24.3 ms | 68× |
   | `range.copy` 复制 1 万格 | 38.8 ms | 25.7 ms | 1.5× |
 
-  基准是 `#[ignore]` 的单测 `bench_cell_ops`，不进常规门禁，只在这类对照时手动跑。
+  基准是 `#[ignore]` 的单测 `bench_cell_ops`，不进常规门禁，只在这类对照时手动跑。上表「改后」取改完
+  第一次跑的冷数；紧接着再跑一遍（热）是 23.5 / 14.4 / 17.4 / 17.3 ms，所以表里的倍数只是下限。
 - **诚实边界**：单格命令（`cell.set` / `cell.get` / `note.set` / `link.set`）每次调用仍是一次线性查找
   ——建索引本身也是 O(n)，一格不值得。公式求值的引用解析（`cell_val` 里那枚 `find`）还没接索引，
   所以 `workbook.recalc` 在几千条公式时仍是平方级；要治它得把索引穿进 `Parser`/`eval` 的上下文，
