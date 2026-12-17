@@ -1698,3 +1698,23 @@ TRIMMEAN 截尾与越界、PERCENTRANK 命中/区间插值/自定义位/越界�
 与零方差），全量 `cargo test --lib` **229 passed + 15 ignored**（上轮 228+15，+1 用例）；
 `test-sheet-cli.mjs` **552/552**（536+16 条断言、函数计数 155）；`check-all --skip-slow` **13/13 全绿**（24m14s：干净树 tsc+vite 274.2s、docx 保真账 893.9s、五本账 md5 未动）。
 版本四枚仍 0.356.0。
+
+## 五十三、对标 GridCraft 方向 37：财务族二期（v0.394）
+
+财务此前只有 FV/PV/PMT/NPER/RATE/NPV/IRR（v0.366）；贷款还款拆分、折旧、利率换算、累计利息与
+滚动终值未做。这一轮补 10 枚，函数 155 → 165（命令 51 条不变）。
+
+**落地**：`sheet_cmd.rs` 新增 `ipmt_core` helper（pmt 用 `annuity_factor`；type=1 首期 0 利息，
+其余除以 (1+rate)），及 `IPMT` / `PPMT`（= pmt − ipmt）、`SLN`/`SYD`/`DDB` 折旧、`EFFECT`/`NOMINAL`
+名义实际利率互转、`CUMIPMT`/`CUMPRINC` 区间累计、`FVSCHEDULE` 复合利率滚动。
+
+**诚实边界**：IPMT/PPMT 的 per 不校验整数、rate≤-1 #NUM!；DDB 的 period 截断取整，无 DB/VDB；
+CUMIPMT/CUMPRINC 要求 pv>0、rate>0、end≤nper、type∈{0,1}；FVSCHEDULE 的 schedule 按 as_num 展平；
+符号约定沿用 v0.366（借款 pv 为正、付款/支出为负）。
+
+**守卫**：Rust 单测新增 `eval_finance_functions_ext`（IPMT 文档例 -66.67、36 期 IPMT+PPMT 恒等 PMT、
+本金合计还清 8000、type=1 首期 0 利息、越界/非法 type；SLN/SLN(0)；SYD 首末期与越界；DDB 480/384/
+尾期 22.12/factor 1.5/越界；EFFECT 0.053543 与 NOMINAL 往返；CUMIPMT/CUMPRINC 与逐期求和一致及条件
+守卫；FVSCHEDULE 1.33089 与缺参 #VALUE!），全量 `cargo test --lib` **230 passed + 15 ignored**
+（上轮 229+15，+1 用例）；`test-sheet-cli.mjs` **565/565**（552+13 条断言、函数计数 165）；
+`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 578.1s、五本账 md5 未动）。版本四枚仍 0.356.0。
