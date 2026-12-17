@@ -2205,6 +2205,70 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(kurt))
             }
 
+            // --- v0.395 工程族一期：进制转换 12 枚 + 位运算 3 枚 ---
+            // Excel 口径：BIN/HEX/OCT 输入最长 10 位；负数用补码（BIN 10 位 ±512、
+            // OCT 30 位 ±2^29、HEX 40 位 ±2^39）；places 只作用于非负数（左补 0）。
+            "BIN2DEC" | "OCT2DEC" | "HEX2DEC" => {
+                let (radix, bits) = match u.as_str() {
+                    "BIN2DEC" => (2, 10),
+                    "OCT2DEC" => (8, 30),
+                    _ => (16, 40),
+                };
+                Ok(match eng_from_base(&eng_text(scalars.first()), radix, 10, bits) {
+                    Some(d) => Val::Num(d as f64),
+                    None => Val::Err("#NUM!".into()),
+                })
+            }
+            "DEC2BIN" | "DEC2OCT" | "DEC2HEX" => {
+                let (radix, bits) = match u.as_str() {
+                    "DEC2BIN" => (2, 10),
+                    "DEC2OCT" => (8, 30),
+                    _ => (16, 40),
+                };
+                let x = nums.first().copied().unwrap_or(0.0);
+                let places = nums.get(1).copied();
+                Ok(if !x.is_finite() {
+                    Val::Err("#NUM!".into())
+                } else {
+                    match eng_to_base(x.trunc() as i64, radix, 10, bits, places) {
+                        Ok(s) => Val::Str(s),
+                        Err(e) => Val::Err(e.into()),
+                    }
+                })
+            }
+            "BIN2HEX" | "BIN2OCT" | "HEX2BIN" | "HEX2OCT" | "OCT2BIN" | "OCT2HEX" => {
+                let (sradix, sbits, dradix, dbits) = match u.as_str() {
+                    "BIN2HEX" => (2, 10, 16, 40),
+                    "BIN2OCT" => (2, 10, 8, 30),
+                    "HEX2BIN" => (16, 40, 2, 10),
+                    "HEX2OCT" => (16, 40, 8, 30),
+                    "OCT2BIN" => (8, 30, 2, 10),
+                    _ => (8, 30, 16, 40), // OCT2HEX
+                };
+                let dec = match eng_from_base(&eng_text(scalars.first()), sradix, 10, sbits) {
+                    Some(d) => d,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                let places = nums.get(1).copied();
+                Ok(match eng_to_base(dec, dradix, 10, dbits, places) {
+                    Ok(s) => Val::Str(s),
+                    Err(e) => Val::Err(e.into()),
+                })
+            }
+            "BITAND" | "BITOR" | "BITXOR" => {
+                if args.len() < 2 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                match (eng_bit(&scalars[0]), eng_bit(&scalars[1])) {
+                    (Some(x), Some(y)) => Ok(Val::Num(match u.as_str() {
+                        "BITAND" => (x & y) as f64,
+                        "BITOR" => (x | y) as f64,
+                        _ => (x ^ y) as f64,
+                    })),
+                    _ => Ok(Val::Err("#NUM!".into())),
+                }
+            }
+
             // --- v0.366 财务（Excel 符号：支出为负、收入为正；type=0 期末，type=1 期初）---
             // FV(rate, nper, pmt, [pv], [type])：到期终值
             "FV" => {
@@ -3236,6 +3300,120 @@ fn ipmt_core(rate: f64, per: f64, nper: f64, pv: f64, fv: f64, typ: f64) -> Opti
         ip /= 1.0 + rate;
     }
     Some(ip)
+}
+
+/// v0.395：工程函数的输入统一取文本——去空白、转大写（数字按整数文本，如 1010 → "1010"）。
+fn eng_text(v: Option<&Val>) -> String {
+    match v {
+        Some(Val::Str(s)) => s.trim().to_ascii_uppercase(),
+        Some(other) => other.text().trim().to_ascii_uppercase(),
+        None => String::new(),
+    }
+}
+
+/// 按进制解析无符号串（已大写）；空串/非法字符/溢出 → None。不接受正负号。
+fn eng_radix_parse(s: &str, radix: u32) -> Option<u64> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    for ch in s.chars() {
+        let d = ch.to_digit(radix)?;
+        acc = acc
+            .checked_mul(radix as u64)?
+            .checked_add(d as u64)?;
+    }
+    Some(acc)
+}
+
+/// 源进制文本 → 十进制整数（Excel 口径）：串最长 `digits` 位，原值达 `bits` 位
+/// 符号位（BIN 512 / OCT 2^29 / HEX 2^39）即按补码解释为负数（满 10 位最高位为 1）。
+fn eng_from_base(txt: &str, radix: u32, digits: usize, bits: u32) -> Option<i64> {
+    if txt.is_empty() || txt.chars().count() > digits {
+        return None;
+    }
+    let raw = eng_radix_parse(txt, radix)?;
+    let sign = 1u64 << (bits - 1);
+    if raw >= sign {
+        Some(raw as i64 - (1u64 << bits) as i64)
+    } else {
+        Some(raw as i64)
+    }
+}
+
+/// 无符号数 → 目标进制串（大写，0 时为 "0"）。
+fn eng_radix_str(mut v: u64, radix: u32) -> String {
+    if v == 0 {
+        return "0".to_string();
+    }
+    let mut buf = Vec::new();
+    while v > 0 {
+        let d = (v % radix as u64) as u32;
+        buf.push(
+            std::char::from_digit(d, radix)
+                .unwrap_or('0')
+                .to_ascii_uppercase(),
+        );
+        v /= radix as u64;
+    }
+    buf.reverse();
+    buf.into_iter().collect()
+}
+
+/// 十进制整数 → 目标进制文本（Excel 口径）：范围 ±2^(bits-1) 之外 #NUM!；
+/// 负数按 `bits` 位补码输出满 `digits` 位（忽略 places）；非负数按 places（1..=digits）
+/// 左补 0，places 不足所需位数或越界 #NUM!。
+fn eng_to_base(
+    dec: i64,
+    radix: u32,
+    digits: usize,
+    bits: u32,
+    places: Option<f64>,
+) -> Result<String, &'static str> {
+    let half = 1i64 << (bits - 1);
+    if dec < -half || dec > half - 1 {
+        return Err("#NUM!");
+    }
+    let places = match places {
+        Some(p) => {
+            if !p.is_finite() {
+                return Err("#NUM!");
+            }
+            let p = p.trunc();
+            if p < 1.0 || p > digits as f64 {
+                return Err("#NUM!");
+            }
+            Some(p as usize)
+        }
+        None => None,
+    };
+    if dec < 0 {
+        let raw = (dec + (1i64 << bits)) as u64;
+        let mut s = eng_radix_str(raw, radix);
+        while s.len() < digits {
+            s.insert(0, '0');
+        }
+        return Ok(s);
+    }
+    let mut s = eng_radix_str(dec as u64, radix);
+    if let Some(p) = places {
+        if s.len() > p {
+            return Err("#NUM!");
+        }
+        while s.len() < p {
+            s.insert(0, '0');
+        }
+    }
+    Ok(s)
+}
+
+/// 位运算实参：截断取整；非有限 / 负数 / 超 2^48-1 → None（调用侧报 #NUM!）。
+fn eng_bit(v: &Val) -> Option<u64> {
+    let x = v.as_num().trunc();
+    if !x.is_finite() || x < 0.0 || x > 281_474_976_710_655.0 {
+        return None;
+    }
+    Some(x as u64)
 }
 
 /// 求根：Newton 迭代，失败退二分；区间默认 [-0.999999, 10]。不收敛返回 None。
@@ -6093,7 +6271,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "NORMDIST", "NORMSDIST", "NORMINV", "NORMSINV", "BINOMDIST", "POISSON", "EXPONDIST", "FORECAST", "RSQ", "GAMMALN",
         "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "ATAN2", "RADIANS", "DEGREES", "EVEN", "ODD", "FACT", "MROUND", "LOG10", "SUMPRODUCT",
         "AVERAGEIFS", "MAXIFS", "MINIFS", "LOOKUP", "AVEDEV", "DEVSQ", "TRIMMEAN", "PERCENTRANK", "SKEW", "KURT",
-        "IPMT", "PPMT", "SLN", "SYD", "DDB", "EFFECT", "NOMINAL", "CUMIPMT", "CUMPRINC", "FVSCHEDULE"
+        "IPMT", "PPMT", "SLN", "SYD", "DDB", "EFFECT", "NOMINAL", "CUMIPMT", "CUMPRINC", "FVSCHEDULE",
+        "BIN2DEC", "DEC2BIN", "HEX2DEC", "DEC2HEX", "OCT2DEC", "DEC2OCT", "BIN2HEX", "BIN2OCT", "HEX2BIN", "HEX2OCT", "OCT2BIN", "OCT2HEX", "BITAND", "BITOR", "BITXOR"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -7436,6 +7615,68 @@ mod tests {
         // FVSCHEDULE：文档例 FVSCHEDULE(1, {0.09,0.11,0.1}) = 1.33089
         assert!((ev("FVSCHEDULE(1,D1:D3)").as_num() - 1.33089).abs() < 1e-6);
         assert_eq!(ev("FVSCHEDULE(1)"), Val::Err("#VALUE!".into()));
+    }
+
+    #[test]
+    fn eval_engineering_functions_ext() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let st = |x: &str| Val::Str(x.to_string());
+
+        // BIN2DEC：普通 / 10 位补码负数 / 位数上限 / 非法字符
+        assert_eq!(ev("BIN2DEC(\"1100100\")").as_num(), 100.0);
+        assert_eq!(ev("BIN2DEC(\"1111111111\")").as_num(), -1.0);
+        assert_eq!(ev("BIN2DEC(\"1000000000\")").as_num(), -512.0);
+        assert_eq!(ev("BIN2DEC(\"111111111\")").as_num(), 511.0);
+        assert_eq!(ev("BIN2DEC(1010)").as_num(), 10.0);
+        assert_eq!(ev("BIN2DEC(\"2\")"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BIN2DEC(\"11111111111\")"), Val::Err("#NUM!".into()));
+
+        // DEC2BIN：基本 / 补零 / places 不足或 >10 / 负数 10 位补码 / 越界
+        assert_eq!(ev("DEC2BIN(9)"), st("1001"));
+        assert_eq!(ev("DEC2BIN(9,6)"), st("001001"));
+        assert_eq!(ev("DEC2BIN(9,2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("DEC2BIN(-100)"), st("1110011100"));
+        assert_eq!(ev("DEC2BIN(512)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("DEC2BIN(9,11)"), Val::Err("#NUM!".into()));
+
+        // HEX：普通 / 40 位补码 / 非法字符 / 负数输出 / 补零
+        assert_eq!(ev("HEX2DEC(\"FF\")").as_num(), 255.0);
+        assert_eq!(ev("HEX2DEC(\"ffffffffff\")").as_num(), -1.0);
+        assert_eq!(ev("HEX2DEC(\"G\")"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("DEC2HEX(100,4)"), st("0064"));
+        assert_eq!(ev("DEC2HEX(-54)"), st("FFFFFFFFCA"));
+
+        // OCT：普通 / 30 位补码 / 负、正输出
+        assert_eq!(ev("OCT2DEC(\"54\")").as_num(), 44.0);
+        assert_eq!(ev("OCT2DEC(\"7777777777\")").as_num(), -1.0);
+        assert_eq!(ev("OCT2DEC(\"8\")"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("DEC2OCT(58)"), st("72"));
+        assert_eq!(ev("DEC2OCT(58,3)"), st("072"));
+        assert_eq!(ev("DEC2OCT(-100)"), st("7777777634"));
+
+        // 跨进制转换：先按源位宽解释，再按目标位宽校验
+        assert_eq!(ev("BIN2HEX(\"11111011\",4)"), st("00FB"));
+        assert_eq!(ev("BIN2HEX(\"1110\")"), st("E"));
+        assert_eq!(ev("BIN2OCT(\"1001\")"), st("11"));
+        assert_eq!(ev("HEX2BIN(\"F\",8)"), st("00001111"));
+        assert_eq!(ev("HEX2BIN(\"FFFFFFFFFF\")"), st("1111111111"));
+        assert_eq!(ev("HEX2BIN(\"FFFFF\")"), Val::Err("#NUM!".into())); // 1048575 超出 BIN 范围
+        assert_eq!(ev("HEX2OCT(\"F\",3)"), st("017"));
+        assert_eq!(ev("OCT2BIN(\"3\")"), st("11"));
+        assert_eq!(ev("OCT2BIN(\"7777777777\")"), st("1111111111"));
+        assert_eq!(ev("OCT2HEX(\"100\")"), st("40"));
+        assert_eq!(ev("OCT2HEX(\"7777777777\")"), st("FFFFFFFFFF"));
+
+        // 位运算：截断取整、负数/超 2^48-1/#NUM!、缺参 #VALUE!
+        assert_eq!(ev("BITAND(13,25)").as_num(), 9.0);
+        assert_eq!(ev("BITAND(13.9,25.2)").as_num(), 9.0);
+        assert_eq!(ev("BITOR(23,10)").as_num(), 31.0);
+        assert_eq!(ev("BITXOR(5,3)").as_num(), 6.0);
+        assert_eq!(ev("BITAND(-1,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BITAND(281474976710656,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BITAND(1)"), Val::Err("#VALUE!".into()));
     }
 
     #[test]
