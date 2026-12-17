@@ -488,6 +488,8 @@ struct RangeVal {
     rows: usize,
     cols: usize,
     vals: Vec<Val>,
+    /// 跨表引用（Sheet2!A1）时记表名；同表引用为 None（ISFORMULA/FOLLOWTEXT/SHEET 要用）。
+    sheet: Option<String>,
 }
 
 impl RangeVal {
@@ -943,6 +945,7 @@ impl<'a> Parser<'a> {
                     rows: (r2 - r1 + 1) as usize,
                     cols: (c2 - c1 + 1) as usize,
                     vals,
+                    sheet: Some(sn),
                 }));
             } else if let (Some(Tok::Ref(a)), Some(Tok::Colon)) =
                 (self.peek(), self.toks.get(self.pos + 1))
@@ -969,6 +972,7 @@ impl<'a> Parser<'a> {
                     rows: (r2 - r1 + 1) as usize,
                     cols: (c2 - c1 + 1) as usize,
                     vals,
+                    sheet: None,
                 }));
             } else if matches!(self.peek(), Some(Tok::Ref(_)))
                 && matches!(
@@ -983,7 +987,7 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     let (r, c) = parse_a1(&a)?;
                     let v = cell_val(self.book, self.sheet, r, c, self.stack, self.index)?;
-                    out.push(Arg::Range(RangeVal { r1: r, c1: c, rows: 1, cols: 1, vals: vec![v] }));
+                    out.push(Arg::Range(RangeVal { r1: r, c1: c, rows: 1, cols: 1, vals: vec![v], sheet: None }));
                 }
             } else {
                 out.push(Arg::Scalar(self.expr()?));
@@ -2601,6 +2605,155 @@ impl<'a> Parser<'a> {
             // NA()：返回 #N/A（供 IFNA 等配合使用）
             "NA" => Ok(Val::Err("#N/A".into())),
 
+            // --- v0.396 信息/地址族二期：ADDRESS/TYPE/ERROR.TYPE/ISREF/ISNA/ISERR/ISFORMULA/FORMULATEXT/SHEET/SHEETS ---
+            // ADDRESS(row, column, [abs_num], [a1], [sheet_text])：1 基行列 → 地址串。
+            // abs_num 1=$A$1 2=A$1 3=$A1 4=A1；a1=false 走 R1C1（相对轴写 [n]）；
+            // sheet_text 非空加前缀（含非字母数字/下划线时加单引号并转义 ''）。
+            "ADDRESS" => {
+                let row = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let col = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let abs = scalars.get(2).map(|v| v.as_num()).unwrap_or(1.0);
+                let a1 = args.get(3).map(|a| a.scalar().truthy()).unwrap_or(true);
+                let sheet_txt = args
+                    .get(4)
+                    .map(|a| a.scalar().text())
+                    .filter(|s| !s.is_empty());
+                if row.fract() != 0.0
+                    || col.fract() != 0.0
+                    || abs.fract() != 0.0
+                    || !(1.0..=1_048_576.0).contains(&row)
+                    || !(1.0..=16_384.0).contains(&col)
+                    || !(1.0..=4.0).contains(&abs)
+                {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let (r, c, ab) = (row as u32, col as u32, abs as i32);
+                let core = if a1 {
+                    let cp = format!(
+                        "{}{}",
+                        if ab == 1 || ab == 3 { "$" } else { "" },
+                        col_letter(c - 1)
+                    );
+                    let rp = format!("{}{}", if ab == 1 || ab == 2 { "$" } else { "" }, r);
+                    format!("{cp}{rp}")
+                } else {
+                    let rp = if ab == 1 || ab == 3 {
+                        format!("R{r}")
+                    } else {
+                        format!("R[{r}]")
+                    };
+                    let cp = if ab == 1 || ab == 2 {
+                        format!("C{c}")
+                    } else {
+                        format!("C[{c}]")
+                    };
+                    format!("{rp}{cp}")
+                };
+                Ok(Val::Str(match sheet_txt {
+                    Some(t) => {
+                        let need_quote = t
+                            .chars()
+                            .any(|ch| !ch.is_alphanumeric() && ch != '_');
+                        if need_quote {
+                            format!("'{}'!{core}", t.replace('\'', "''"))
+                        } else {
+                            format!("{t}!{core}")
+                        }
+                    }
+                    None => core,
+                }))
+            }
+            // TYPE(value)：1 数值 2 文本 4 逻辑 16 错误 64 数组（多格区域）；单格引用按值判。
+            "TYPE" => {
+                let code = match args.first() {
+                    Some(Arg::Range(rv)) if rv.rows > 1 || rv.cols > 1 => 64.0,
+                    Some(Arg::Range(rv)) => val_type_code(rv.vals.first()),
+                    Some(Arg::Scalar(v)) => val_type_code(Some(v)),
+                    None => 1.0,
+                };
+                Ok(Val::Num(code))
+            }
+            // ERROR.TYPE(error)：错误值/错误串 → 1..7；非错误 #N/A。
+            "ERROR.TYPE" => {
+                let mapped = match scalars.first() {
+                    Some(Val::Err(e)) => error_type_code(e),
+                    Some(Val::Str(s)) => error_type_code(s),
+                    _ => None,
+                };
+                Ok(match mapped {
+                    Some(c) => Val::Num(c),
+                    None => Val::Err("#N/A".into()),
+                })
+            }
+            // ISREF：实参是否为引用（单格/多格引用在 args() 里收成 Arg::Range）。
+            "ISREF" => Ok(Val::Bool(matches!(args.first(), Some(Arg::Range(_))))),
+            // ISNA / ISERR：前者只认 #N/A，后者认除 #N/A 外的所有错误。
+            "ISNA" => Ok(Val::Bool(
+                matches!(scalars.first(), Some(Val::Err(e)) if e == "#N/A"),
+            )),
+            "ISERR" => Ok(Val::Bool(
+                matches!(scalars.first(), Some(Val::Err(e)) if e != "#N/A"),
+            )),
+            // ISFORMULA(ref) / FORMULATEXT(ref)：看引用格的 f（含跨表）；非引用 #VALUE!，
+            // 无公式时 ISFORMULA=false、FORMULATEXT=#N/A。
+            "ISFORMULA" | "FORMULATEXT" => {
+                let rv = match args.first() {
+                    Some(Arg::Range(rv)) => rv,
+                    _ => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let target = match rv.sheet.as_deref() {
+                    Some(sn) => resolve_sheet(self.book, sn)?,
+                    None => self.sheet,
+                };
+                let f = self.index.cell(target, rv.r1, rv.c1).and_then(|c| c.f.clone());
+                if u == "ISFORMULA" {
+                    Ok(Val::Bool(f.is_some()))
+                } else {
+                    Ok(match f {
+                        Some(f) => Val::Str(f),
+                        None => Val::Err("#N/A".into()),
+                    })
+                }
+            }
+            // SHEET([value])：当前表序号（1 基）；字符串按表名找（大小写不敏感），
+            // 引用按引用表的表名（跨表）/当前表（同表）；找不到 #N/A。
+            "SHEET" => {
+                let cur = self
+                    .book
+                    .and_then(|b| b.sheets.iter().position(|sh| sh.name == self.sheet.name))
+                    .map(|i| i + 1)
+                    .unwrap_or(1usize);
+                let found = match args.first() {
+                    None => Some(cur),
+                    Some(Arg::Range(rv)) => match rv.sheet.as_deref() {
+                        None => Some(cur),
+                        Some(sn) => self
+                            .book
+                            .and_then(|b| b.sheets.iter().position(|sh| sh.name == sn))
+                            .map(|i| i + 1),
+                    },
+                    Some(Arg::Scalar(Val::Str(sn))) => self
+                        .book
+                        .and_then(|b| {
+                            b.sheets
+                                .iter()
+                                .position(|sh| sh.name.eq_ignore_ascii_case(sn.trim()))
+                        })
+                        .map(|i| i + 1),
+                    Some(_) => None,
+                };
+                Ok(match found {
+                    Some(i) => Val::Num(i as f64),
+                    None => Val::Err("#N/A".into()),
+                })
+            }
+            // SHEETS([reference])：无参回工作簿表数；带引用回该引用覆盖的表数（单表=1）。
+            "SHEETS" => match args.first() {
+                None => Ok(Val::Num(self.book.map(|b| b.sheets.len()).unwrap_or(1) as f64)),
+                Some(Arg::Range(_)) => Ok(Val::Num(1.0)),
+                Some(_) => Ok(Val::Err("#VALUE!".into())),
+            },
+
             // --- v0.358 条件统计（区域 + 条件）---
             "SUMIF" | "COUNTIF" => {
                 let range = args.first().map(|a| a.vals()).unwrap_or_default();
@@ -3405,6 +3558,30 @@ fn eng_to_base(
         }
     }
     Ok(s)
+}
+
+/// v0.396：TYPE 的取值分类（None 视同空格的数值 0）。
+fn val_type_code(v: Option<&Val>) -> f64 {
+    match v {
+        Some(Val::Num(_)) | None => 1.0,
+        Some(Val::Str(_)) => 2.0,
+        Some(Val::Bool(_)) => 4.0,
+        Some(Val::Err(_)) => 16.0,
+    }
+}
+
+/// v0.396：ERROR.TYPE 的错误码表（大小写不敏感）；非错误返回 None。
+fn error_type_code(s: &str) -> Option<f64> {
+    match s.trim().to_ascii_uppercase().as_str() {
+        "#NULL!" => Some(1.0),
+        "#DIV/0!" => Some(2.0),
+        "#VALUE!" => Some(3.0),
+        "#REF!" => Some(4.0),
+        "#NAME?" => Some(5.0),
+        "#NUM!" => Some(6.0),
+        "#N/A" => Some(7.0),
+        _ => None,
+    }
 }
 
 /// 位运算实参：截断取整；非有限 / 负数 / 超 2^48-1 → None（调用侧报 #NUM!）。
@@ -6272,7 +6449,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "ATAN2", "RADIANS", "DEGREES", "EVEN", "ODD", "FACT", "MROUND", "LOG10", "SUMPRODUCT",
         "AVERAGEIFS", "MAXIFS", "MINIFS", "LOOKUP", "AVEDEV", "DEVSQ", "TRIMMEAN", "PERCENTRANK", "SKEW", "KURT",
         "IPMT", "PPMT", "SLN", "SYD", "DDB", "EFFECT", "NOMINAL", "CUMIPMT", "CUMPRINC", "FVSCHEDULE",
-        "BIN2DEC", "DEC2BIN", "HEX2DEC", "DEC2HEX", "OCT2DEC", "DEC2OCT", "BIN2HEX", "BIN2OCT", "HEX2BIN", "HEX2OCT", "OCT2BIN", "OCT2HEX", "BITAND", "BITOR", "BITXOR"
+        "BIN2DEC", "DEC2BIN", "HEX2DEC", "DEC2HEX", "OCT2DEC", "DEC2OCT", "BIN2HEX", "BIN2OCT", "HEX2BIN", "HEX2OCT", "OCT2BIN", "OCT2HEX", "BITAND", "BITOR", "BITXOR",
+        "ADDRESS", "TYPE", "ERROR.TYPE", "ISREF", "ISNA", "ISERR", "ISFORMULA", "FORMULATEXT", "SHEET", "SHEETS"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -7677,6 +7855,94 @@ mod tests {
         assert_eq!(ev("BITAND(-1,1)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("BITAND(281474976710656,1)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("BITAND(1)"), Val::Err("#VALUE!".into()));
+    }
+
+    #[test]
+    fn eval_address_and_info_phase2() {
+        use crate::xlsx::{CellPayload, SheetPayload, WorkbookPayload};
+        let mk = |name: &str, cells: Vec<(u32, u32, Value, Option<String>)>| SheetPayload {
+            name: name.into(),
+            cells: cells
+                .into_iter()
+                .map(|(r, c, v, f)| CellPayload { r, c, v: Some(v), f, s: None })
+                .collect(),
+            ..Default::default()
+        };
+        let book = WorkbookPayload {
+            sheets: vec![
+                mk("Sheet1", vec![
+                    (0, 0, json!(10), None),
+                    (1, 0, json!(20), Some("=A1*2".into())),
+                    (2, 0, json!(30), None),
+                ]),
+                mk("Sheet2", vec![(0, 0, json!(11), Some("=Sheet1!A1+1".into()))]),
+            ],
+            ..Default::default()
+        };
+        let ev = |f: &str| eval_in_book(f, &book, "Sheet1", &mut HashSet::new()).unwrap();
+        let ev2 = |f: &str| eval_in_book(f, &book, "Sheet2", &mut HashSet::new()).unwrap();
+        let st = |x: &str| Val::Str(x.to_string());
+
+        // ADDRESS：A1 四档 / R1C1 四档 / 表名前缀含引号转义 / 越界与非法 abs
+        assert_eq!(ev("ADDRESS(2,3)"), st("$C$2"));
+        assert_eq!(ev("ADDRESS(2,3,2)"), st("C$2"));
+        assert_eq!(ev("ADDRESS(2,3,3)"), st("$C2"));
+        assert_eq!(ev("ADDRESS(2,3,4)"), st("C2"));
+        assert_eq!(ev("ADDRESS(2,3,1,FALSE)"), st("R2C3"));
+        assert_eq!(ev("ADDRESS(2,3,4,FALSE)"), st("R[2]C[3]"));
+        assert_eq!(ev("ADDRESS(2,3,1,TRUE,\"Sheet1\")"), st("Sheet1!$C$2"));
+        assert_eq!(ev("ADDRESS(2,3,1,TRUE,\"Sheet 1\")"), st("'Sheet 1'!$C$2"));
+        assert_eq!(ev("ADDRESS(0,1)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("ADDRESS(1,16385)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("ADDRESS(1,1,5)"), Val::Err("#VALUE!".into()));
+
+        // TYPE：数值 / 文本 / 逻辑 / 错误 / 数组（多格区域）
+        assert_eq!(ev("TYPE(1)").as_num(), 1.0);
+        assert_eq!(ev("TYPE(\"a\")").as_num(), 2.0);
+        assert_eq!(ev("TYPE(TRUE)").as_num(), 4.0);
+        assert_eq!(ev("TYPE(#DIV/0!)").as_num(), 16.0);
+        assert_eq!(ev("TYPE(A1:A2)").as_num(), 64.0);
+        assert_eq!(ev("TYPE(A1)").as_num(), 1.0);
+
+        // ERROR.TYPE：错误值与错误串；非错误 #N/A
+        assert_eq!(ev("ERROR.TYPE(#DIV/0!)").as_num(), 2.0);
+        assert_eq!(ev("ERROR.TYPE(#N/A)").as_num(), 7.0);
+        assert_eq!(ev("ERROR.TYPE(\"#REF!\")").as_num(), 4.0);
+        assert_eq!(ev("ERROR.TYPE(1)"), Val::Err("#N/A".into()));
+
+        // ISREF / ISNA / ISERR
+        assert_eq!(ev("ISREF(A1)"), Val::Bool(true));
+        assert_eq!(ev("ISREF(1)"), Val::Bool(false));
+        assert_eq!(ev("ISREF(A1:A2)"), Val::Bool(true));
+        assert_eq!(ev("ISREF(\"A1\")"), Val::Bool(false));
+        assert_eq!(ev("ISNA(#N/A)"), Val::Bool(true));
+        assert_eq!(ev("ISNA(#DIV/0!)"), Val::Bool(false));
+        assert_eq!(ev("ISNA(NA())"), Val::Bool(true));
+        assert_eq!(ev("ISERR(#DIV/0!)"), Val::Bool(true));
+        assert_eq!(ev("ISERR(#N/A)"), Val::Bool(false));
+        assert_eq!(ev("ISERR(1)"), Val::Bool(false));
+
+        // ISFORMULA / FORMULATEXT：本表 / 无公式 / 非引用 / 跨表
+        assert_eq!(ev("ISFORMULA(A2)"), Val::Bool(true));
+        assert_eq!(ev("ISFORMULA(A1)"), Val::Bool(false));
+        assert_eq!(ev("ISFORMULA(1)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("ISFORMULA(Sheet2!A1)"), Val::Bool(true));
+        assert_eq!(ev("FORMULATEXT(A2)"), st("=A1*2"));
+        assert_eq!(ev("FORMULATEXT(A1)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("FORMULATEXT(1)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FORMULATEXT(Sheet2!A1)"), st("=Sheet1!A1+1"));
+
+        // SHEET / SHEETS：当前表 / 跨表引用 / 表名（大小写不敏感）/ 表数
+        assert_eq!(ev("SHEET()").as_num(), 1.0);
+        assert_eq!(ev2("SHEET()").as_num(), 2.0);
+        assert_eq!(ev("SHEET(Sheet2!A1)").as_num(), 2.0);
+        assert_eq!(ev("SHEET(\"Sheet2\")").as_num(), 2.0);
+        assert_eq!(ev("SHEET(\"sheet1\")").as_num(), 1.0);
+        assert_eq!(ev("SHEET(\"Nope\")"), Val::Err("#N/A".into()));
+        assert_eq!(ev2("SHEET(A1)").as_num(), 2.0);
+        assert_eq!(ev("SHEETS()").as_num(), 2.0);
+        assert_eq!(ev("SHEETS(A1)").as_num(), 1.0);
+        assert_eq!(ev("SHEETS(\"Sheet1\")"), Val::Err("#VALUE!".into()));
     }
 
     #[test]
