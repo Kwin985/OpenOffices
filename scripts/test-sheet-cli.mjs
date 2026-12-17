@@ -589,6 +589,25 @@ if (binExists) {
   check('rangecopy 源越界报错', run(['rangecopy', fixture15, 'Sheet1', 'A1048577:B1048577', 'Data', 'C1']).status !== 0)
   check('rangecopy 未知目标表报错', run(['rangecopy', fixture15, 'Sheet1', 'A1', 'NoSuch', 'B2']).status !== 0)
 
+  // --- v0.392 range.copy adjust：按 Excel 剪贴板语义平移公式相对引用 ---
+  const fixture16 = await makeXlsx()
+  run(['write', fixture16, 'Sheet1', 'A1:E1', JSON.stringify([[10, '=A1*2', '=$A$1+$A1+A$1', '="A1"&A1', '=A1+1']])])
+  const adj = run(['rangecopy', fixture16, 'Sheet1', 'B1:E1', 'Sheet1', 'B3', 'all', 'adjust'])
+  check('rangecopy adjust 退出 0', adj.status === 0, adj.stderr?.slice(0, 160))
+  const adjj = JSON.parse(adj.stdout || '{}')
+  check('adjust 回 adjust=true 与 formulasShifted=4', adjj.adjust === true && adjj.formulasShifted === 4)
+  const fa = (cell) => JSON.parse(run(['cell', fixture16, 'Sheet1', cell]).stdout || '{}').formula
+  check('adjust 相对引用平移 =A3*2', fa('B3') === '=A3*2')
+  check('adjust $ 锁定 =$A$1+$A3+A$1', fa('C3') === '=$A$1+$A3+A$1')
+  check('adjust 字符串字面量不动 ="A1"&A3', fa('D3') === '="A1"&A3')
+  check('adjust 普通公式 =A3+1', fa('E3') === '=A3+1')
+  const adj3 = JSON.parse(run(['rangecopy', fixture16, 'Sheet1', 'B1', 'Sheet1', 'F1', 'values']).stdout || '{}')
+  check('无 adjust 默认原样搬', adj3.adjust === false && adj3.formulasShifted === 0 && fa('F1') === '=A1*2')
+  const adj2 = run(['rangecopy', fixture16, 'Sheet1', 'C1', 'Sheet1', 'B1', 'values', 'adjust'])
+  check('adjust 越界写 #REF!', adj2.status === 0 && fa('B1') === '=$A$1+$A1+#REF!')
+  const refErr = JSON.parse(run(['eval', fixture16, 'Sheet1', '=#REF!']).stdout || '{}')
+  check('错误字面量 #REF! 可求值', refErr.result?.error === '#REF!')
+
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()
   run(['write', fixture14, 'Sheet1', 'A1:B4', JSON.stringify([['姓名', '分数'], ['甲', 90], ['乙', 50], ['丙', 70]])])

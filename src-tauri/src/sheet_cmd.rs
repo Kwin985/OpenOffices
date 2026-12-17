@@ -119,6 +119,152 @@ pub fn a1_of(r: u32, c: u32) -> String {
     format!("{}{}", col_letter(c), r + 1)
 }
 
+/// v0.392：A1 引用按 (dr, dc) 平移（`$` 锁定列/行；越界返回 `#REF!`）。
+/// 不是合法「[ $ ]字母[ $ ]数字」引用形状、或原坐标已超 Excel 界限的返回 None（调用方原样保留）。
+fn translate_ref_word(word: &str, dr: i64, dc: i64) -> Option<String> {
+    let w = word.as_bytes();
+    let mut i = 0usize;
+    let col_abs = if w.get(i) == Some(&b'$') {
+        i += 1;
+        true
+    } else {
+        false
+    };
+    let ls = i;
+    while i < w.len() && w[i].is_ascii_alphabetic() {
+        i += 1;
+    }
+    if i == ls {
+        return None;
+    }
+    let letters = &word[ls..i];
+    let row_abs = if w.get(i) == Some(&b'$') {
+        i += 1;
+        true
+    } else {
+        false
+    };
+    let ds = i;
+    while i < w.len() && w[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == ds || i != w.len() {
+        return None;
+    }
+    let digits = &word[ds..i];
+    let mut col: i64 = 0;
+    for b in letters.bytes() {
+        col = col * 26 + (b.to_ascii_uppercase() - b'A' + 1) as i64;
+        if col > 16_384 {
+            return None; // 不像合法列（A..XFD），原样保留
+        }
+    }
+    let row: i64 = digits.parse().ok()?;
+    if !(1..=1_048_576).contains(&row) {
+        return None;
+    }
+    let new_col = if col_abs { col } else { col + dc };
+    let new_row = if row_abs { row } else { row + dr };
+    if !(1..=16_384).contains(&new_col) || !(1..=1_048_576).contains(&new_row) {
+        return Some("#REF!".to_string());
+    }
+    let mut out = String::new();
+    if col_abs {
+        out.push('$');
+    }
+    out.push_str(&col_letter((new_col - 1) as u32));
+    if row_abs {
+        out.push('$');
+    }
+    out.push_str(&new_row.to_string());
+    Some(out)
+}
+
+/// v0.392：把公式里的 A1 引用按 (dr, dc) 平移——Excel 剪贴板语义。
+/// - `$A$1` 行列都锁、`$A1` 锁列、`A$1` 锁行，未锁的轴才加位移；
+/// - 跨表前缀（`Sheet2!` / `'Sheet 1'!`）原样保留，只平移后面的引用；
+/// - 双引号字符串字面量、引号表名、函数名（词后紧跟 `(`，如 LOG10( )）不碰；
+/// - 平移后越界写 `#REF!`。
+fn translate_formula(src: &str, dr: i64, dc: i64) -> String {
+    let b = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        let ch = src[i..].chars().next().unwrap();
+        let clen = ch.len_utf8();
+        if ch == '"' {
+            // 字符串字面量原样搬（沿用求值器的 \ 转义口径）
+            out.push('"');
+            i += 1;
+            while i < b.len() {
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    let c2 = src[i + 1..].chars().next().unwrap();
+                    out.push('\\');
+                    out.push(c2);
+                    i += 1 + c2.len_utf8();
+                    continue;
+                }
+                if b[i] == b'"' {
+                    out.push('"');
+                    i += 1;
+                    break;
+                }
+                let c = src[i..].chars().next().unwrap();
+                out.push(c);
+                i += c.len_utf8();
+            }
+            continue;
+        }
+        if ch == '\'' {
+            // 带引号的表名前缀 'Sheet 1'! 整段原样搬（含紧跟的 !）
+            let start = i;
+            i += 1;
+            while i < b.len() && b[i] != b'\'' {
+                i += 1;
+            }
+            if i < b.len() {
+                i += 1;
+            }
+            if i < b.len() && b[i] == b'!' {
+                i += 1;
+            }
+            out.push_str(&src[start..i]);
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '$' || ch == '_' {
+            let start = i;
+            while i < b.len()
+                && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$' || b[i] == b'.')
+            {
+                i += 1;
+            }
+            // 词后紧跟 `!` → 表名前缀（Sheet2!），连 ! 原样搬
+            if i < b.len() && b[i] == b'!' {
+                i += 1;
+                out.push_str(&src[start..i]);
+                continue;
+            }
+            let word = &src[start..i];
+            let mut k = i;
+            while k < b.len() && b[k] == b' ' {
+                k += 1;
+            }
+            let is_call = k < b.len() && b[k] == b'(';
+            if !is_call && !word.contains('.') {
+                if let Some(newword) = translate_ref_word(word, dr, dc) {
+                    out.push_str(&newword);
+                    continue;
+                }
+            }
+            out.push_str(word);
+            continue;
+        }
+        out.push(ch);
+        i += clen;
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // 轻量公式求值器
 // ---------------------------------------------------------------------------
@@ -129,6 +275,8 @@ enum Tok {
     Str(String),
     Ref(String),
     Ident(String),
+    /// v0.392：错误常量字面量（`#REF!` 等）——公式平移越界写出的 `#REF!` 也走这里。
+    ErrLit(String),
     /// 跨表引用的表名前缀（`Sheet2!A1` 里的 `Sheet2`），后接 Ref/区域。
     SheetName(String),
     Plus,
@@ -193,6 +341,22 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, CmdError> {
             i += 1;
             out.push(Tok::Str(s));
             continue;
+        }
+        // v0.392：错误常量字面量（#REF! 等）——公式平移越界会写出 `#REF!`，也允许公式里直接写。
+        if ch == '#' {
+            const ERRS: [&str; 7] =
+                ["#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A"];
+            let rest = &b[i..];
+            let hit = ERRS.iter().find(|c| {
+                c.len() <= rest.len()
+                    && c.bytes().zip(rest.iter()).all(|(x, y)| x.eq_ignore_ascii_case(y))
+            });
+            if let Some(code) = hit {
+                out.push(Tok::ErrLit((*code).to_string()));
+                i += code.len();
+                continue;
+            }
+            return Err(CmdError::Eval("无法识别的错误字面量".into()));
         }
         if ch.is_ascii_alphabetic() || ch == '_' || ch == '$' || ch == '\'' {
             // 带引号的表名 'Sheet 1'!A1：先把引号内读到闭合，仍当 word 走后续 ! 判定
@@ -652,6 +816,10 @@ impl<'a> Parser<'a> {
             Some(Tok::Str(s)) => {
                 self.pos += 1;
                 Ok(Val::Str(s))
+            }
+            Some(Tok::ErrLit(e)) => {
+                self.pos += 1;
+                Ok(Val::Err(e))
             }
             Some(Tok::LParen) => {
                 self.pos += 1;
@@ -4563,7 +4731,8 @@ fn cmd_range_unmerge(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
 /// - `values`：只搬值与公式，目标原有样式、批注、链接、合并区不动；
 /// - `formats`：只搬样式，目标原值、批注、链接、合并区不动。
 ///
-/// 目标矩形先按 `what` 清空再写。公式原样搬，不做相对引用平移（没有 Excel 的剪贴板语义）；
+/// 目标矩形先按 `what` 清空再写。公式默认原样搬；`adjust:true` 时按位移平移相对引用
+/// （Excel 剪贴板语义：`$` 锁定列/行不动，越界写 `#REF!`；见 `translate_formula`）。
 /// 行高/列宽、数据验证、条件格式不跟着走。
 fn cmd_range_copy(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
     let src_name = param_str(p, "sheet")?.to_string();
@@ -4583,6 +4752,10 @@ fn cmd_range_copy(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
             "what 只认 all / values / formats".into(),
         ));
     }
+    // v0.392：adjust=true 时公式里的相对引用按 (目标左上 - 源左上) 平移
+    let adjust = p.get("adjust").and_then(|v| v.as_bool()).unwrap_or(false);
+    let shift_r = i64::from(dr) - i64::from(r1);
+    let shift_c = i64::from(dc) - i64::from(c1);
 
     // Excel 的边界：0 基行 ≤ 1,048,575，0 基列 ≤ 16,383。源和目标都查，避免把不可能的区域搬进模型。
     if r2 > 1_048_575 || c2 > 16_383 {
@@ -4701,6 +4874,18 @@ fn cmd_range_copy(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
     }
 
     let mut copied_cells = 0usize;
+    let mut formulas_shifted = 0usize;
+    // 公式搬运：adjust=true 时逐条平移相对引用（all/values 两路共用）
+    let moved_formula = |f: &Option<String>, shifted: &mut usize| -> Option<String> {
+        f.as_ref().map(|formula| {
+            if adjust {
+                *shifted += 1;
+                translate_formula(formula, shift_r, shift_c)
+            } else {
+                formula.clone()
+            }
+        })
+    };
     // 目标表在这之前刚做过 retain/清层，索引要在那之后再建；all 分支只 push 不查，用不上它
     let mut didx = cell_index(sh);
     for sc in &src_cells {
@@ -4708,11 +4893,12 @@ fn cmd_range_copy(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
         let nc = dc + (sc.c - c1);
         match what {
             "all" => {
+                let f = moved_formula(&sc.f, &mut formulas_shifted);
                 sh.cells.push(CellPayload {
                     r: nr,
                     c: nc,
                     v: sc.v.clone(),
-                    f: sc.f.clone(),
+                    f,
                     s: sc.s.clone(),
                 });
                 copied_cells += 1;
@@ -4721,10 +4907,11 @@ fn cmd_range_copy(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
                 if sc.v.is_none() && sc.f.is_none() {
                     continue;
                 }
+                let f = moved_formula(&sc.f, &mut formulas_shifted);
                 match didx.get(&(nr, nc)).copied() {
                     Some(k) => {
                         sh.cells[k].v = sc.v.clone();
-                        sh.cells[k].f = sc.f.clone();
+                        sh.cells[k].f = f;
                     }
                     None => {
                         didx.insert((nr, nc), sh.cells.len());
@@ -4732,7 +4919,7 @@ fn cmd_range_copy(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
                             r: nr,
                             c: nc,
                             v: sc.v.clone(),
-                            f: sc.f.clone(),
+                            f,
                             s: None,
                         });
                     }
@@ -4806,7 +4993,9 @@ fn cmd_range_copy(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
         "to": to,
         "covered": covered,
         "what": what,
+        "adjust": adjust,
         "cells": copied_cells,
+        "formulasShifted": formulas_shifted,
         "notes": copied_notes,
         "links": copied_links,
         "merges": copied_merges,
@@ -7051,6 +7240,58 @@ mod tests {
         assert!(execute(&mut s, "range.copy", &json!({"sheet":"Sheet1","range":"A1","to":"A1048577"})).is_err());
         assert!(execute(&mut s, "range.copy", &json!({"sheet":"Sheet1","range":"A1048577:B1048577","to":"C1"})).is_err());
         assert!(execute(&mut s, "range.copy", &json!({"sheet":"Sheet1","range":"A1"})).is_err());
+    }
+
+    #[test]
+    fn range_copy_adjust_translates_refs() {
+        // 复制 B1:E1 到第 3 行（下移 2 行）——adjust=true 按 Excel 剪贴板语义平移公式引用
+        let mut s = session(vec![
+            (0, 0, json!(10), None),
+            (0, 1, json!(0), Some("=A1*2".into())),
+            (0, 2, json!(0), Some("=$A$1+$A1+A$1".into())),
+            (0, 3, json!(0), Some("=\"A1\"&A1".into())),
+            (0, 4, json!(0), Some("=Sheet2!A1+LOG10(100)".into())),
+        ]);
+        s.workbook.sheets.push(crate::xlsx::SheetPayload {
+            name: "Sheet2".into(),
+            cells: vec![crate::xlsx::CellPayload { r: 0, c: 0, v: Some(json!(7)), f: None, s: None }],
+            ..Default::default()
+        });
+        let r = execute(&mut s, "range.copy", &json!({
+            "sheet":"Sheet1","range":"B1:E1","toSheet":"Sheet1","to":"B3","adjust":true
+        })).unwrap();
+        assert_eq!(r["adjust"], true);
+        assert_eq!(r["formulasShifted"], 4);
+        let f_at = |s: &Session, row: u32, col: u32| -> String {
+            s.workbook.sheets[0]
+                .cells
+                .iter()
+                .find(|c| c.r == row && c.c == col)
+                .and_then(|c| c.f.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(f_at(&s, 2, 1), "=A3*2"); // 相对引用平移
+        assert_eq!(f_at(&s, 2, 2), "=$A$1+$A3+A$1"); // $ 锁定列/行
+        assert_eq!(f_at(&s, 2, 3), "=\"A1\"&A3"); // 字符串里的 A1 不动
+        assert_eq!(f_at(&s, 2, 4), "=Sheet2!A3+LOG10(100)"); // 跨表前缀平移、函数名不动
+
+        // 默认（无 adjust）公式原样搬——向后兼容
+        let r0 = execute(&mut s, "range.copy", &json!({
+            "sheet":"Sheet1","range":"B1","to":"F1","what":"values"
+        })).unwrap();
+        assert_eq!(r0["adjust"], false);
+        assert_eq!(r0["formulasShifted"], 0);
+        assert_eq!(f_at(&s, 0, 5), "=A1*2");
+
+        // 越界 → #REF!（左移一列：A$1 的 A 列→-1 越界）且作为错误字面量可求值
+        execute(&mut s, "range.copy", &json!({
+            "sheet":"Sheet1","range":"C1","to":"B1","what":"values","adjust":true
+        })).unwrap();
+        let shifted = f_at(&s, 0, 1);
+        assert!(shifted.contains("#REF!"), "越界应写 #REF!，实得 {shifted}");
+        assert_eq!(shifted, "=$A$1+$A1+#REF!");
+        let v = eval_with("#REF!", &s.workbook.sheets[0], &mut HashSet::new()).unwrap();
+        assert_eq!(v, Val::Err("#REF!".into()));
     }
 
     #[test]

@@ -14,7 +14,7 @@
 //!   sheet-cli eval <xlsx> <sheet> <公式>     求值公式（公式含空格请整体加引号）
 //!   sheet-cli merge <xlsx> <sheet> <A1:B2>   合并区域
 //!   sheet-cli unmerge <xlsx> <sheet> <A1:B2> 取消相交的合并
-//!   sheet-cli rangecopy <xlsx> <源sheet> <源A1> <目标sheet> <目标左上> [all|values|formats]  复制区域
+//!   sheet-cli rangecopy <xlsx> <源sheet> <源A1> <目标sheet> <目标左上> [all|values|formats] [adjust]  复制区域（adjust=平移公式相对引用）
 //!   sheet-cli rowset <xlsx> <sheet> <start> <count|-> <height|-> <hidden:1|0|->
 //!   sheet-cli colset <xlsx> <sheet> <start> <count|-> <width|-> <hidden:1|0|->
 //!   sheet-cli note <xlsx> <sheet> <cell> <正文> [作者]   写批注
@@ -256,7 +256,7 @@ fn run_cli() {
             }
             r
         }
-        // rangecopy <文件> <源sheet> <源A1> <目标sheet> <目标左上> [all|values|formats]：复制区域，写后存回
+        // rangecopy <文件> <源sheet> <源A1> <目标sheet> <目标左上> [all|values|formats] [adjust]：复制区域，写后存回
         "rangecopy" if args.len() >= 6 => {
             let mut s = open(&args[1]);
             let mut params = json!({
@@ -267,6 +267,12 @@ fn run_cli() {
             });
             if let Some(what) = args.get(6) {
                 params["what"] = json!(what);
+            }
+            // v0.392：第 7 参 adjust（或 1/true）→ 按位移平移公式相对引用
+            if let Some(a) = args.get(7) {
+                if a == "adjust" || a == "1" || a.eq_ignore_ascii_case("true") {
+                    params["adjust"] = json!(true);
+                }
             }
             let r = cmd::execute(&mut s, "range.copy", &params);
             if r.is_ok() {
@@ -906,7 +912,8 @@ fn run_mcp() {
                                 "range": { "type": "string", "description": "源区域 A1" },
                                 "toSheet": { "type": "string", "description": "目标工作表，缺省与源同表" },
                                 "to": { "type": "string", "description": "目标左上格 A1" },
-                                "what": { "type": "string", "description": "all/values/formats，缺省 all" }
+                                "what": { "type": "string", "description": "all/values/formats，缺省 all" },
+                                "adjust": { "type": "boolean", "description": "true 时平移公式相对引用（$ 锁定列/行，越界写 #REF!）" }
                             }),
                             "range.replace" => json!({
                                 "sheet": { "type": "string" },
