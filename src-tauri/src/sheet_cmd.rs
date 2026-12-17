@@ -2309,6 +2309,146 @@ impl<'a> Parser<'a> {
                 Ok(solve_root(f, guess).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
             }
 
+            // --- v0.394 财务二期（IPMT/PPMT 付款拆分、SLN/SYD/DDB 折旧、EFFECT/NOMINAL 利率换算、CUMIPMT/CUMPRINC 累计、FVSCHEDULE）---
+            // IPMT(rate, per, nper, pv, [fv], [type]) / PPMT(...)：指定期的利息 / 本金部分
+            "IPMT" | "PPMT" => {
+                let rate = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let per = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let nper = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let pv = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
+                let fv = scalars.get(4).map(|v| v.as_num()).unwrap_or(0.0);
+                let typ = scalars.get(5).map(|v| v.as_num()).unwrap_or(0.0);
+                if (typ != 0.0 && typ != 1.0)
+                    || nper <= 0.0
+                    || per < 1.0
+                    || per > nper
+                    || rate <= -1.0
+                {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let Some(ip) = ipmt_core(rate, per, nper, pv, fv, typ) else {
+                    return Ok(Val::Err("#NUM!".into()));
+                };
+                if u == "IPMT" {
+                    Ok(Val::Num(ip))
+                } else {
+                    let pmt =
+                        -(pv * (1.0 + rate).powf(nper) + fv) / annuity_factor(rate, nper, typ);
+                    Ok(Val::Num(pmt - ip))
+                }
+            }
+            // SLN(cost, salvage, life)：直线折旧；(cost - salvage) / life；life=0 #DIV/0!
+            "SLN" => {
+                let cost = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let salvage = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let life = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                if life == 0.0 {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                Ok(Val::Num((cost - salvage) / life))
+            }
+            // SYD(cost, salvage, life, per)：年数总和折旧；per ∉ [1, life] #NUM!
+            "SYD" => {
+                let cost = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let salvage = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let life = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let per = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
+                if life <= 0.0 || per < 1.0 || per > life {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(
+                    (cost - salvage) * (life - per + 1.0) * 2.0 / (life * (life + 1.0)),
+                ))
+            }
+            // DDB(cost, salvage, life, period, [factor])：双倍余额递减；每期折 min(账面*factor/life, 账面-残值)
+            "DDB" => {
+                let cost = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let salvage = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let life = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let period = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
+                let factor = scalars.get(4).map(|v| v.as_num()).unwrap_or(2.0);
+                if cost < 0.0
+                    || salvage < 0.0
+                    || life <= 0.0
+                    || period < 1.0
+                    || period > life
+                    || factor <= 0.0
+                {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let n = period.trunc() as i64;
+                let mut book = cost;
+                let mut dep = 0.0;
+                for _ in 0..n {
+                    dep = (book * factor / life).min((book - salvage).max(0.0));
+                    book -= dep;
+                }
+                Ok(Val::Num(dep))
+            }
+            // EFFECT(nominal_rate, npery)：(1 + nominal/npery)^npery - 1；npery 取整，<1 #NUM!
+            "EFFECT" => {
+                let nominal = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let npery = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0).trunc();
+                if nominal <= 0.0 || npery < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num((1.0 + nominal / npery).powf(npery) - 1.0))
+            }
+            // NOMINAL(effect_rate, npery)：npery * ((1+eff)^(1/npery) - 1)；eff<=0 或 npery<1 #NUM!
+            "NOMINAL" => {
+                let eff = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let npery = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0).trunc();
+                if eff <= 0.0 || npery < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(npery * ((1.0 + eff).powf(1.0 / npery) - 1.0)))
+            }
+            // CUMIPMT / CUMPRINC(rate, nper, pv, start_period, end_period, type)：区间累计利息/本金
+            // 条件：rate>0、nper>0、pv>0、1<=start<=end<=nper、type∈{0,1}，否则 #NUM!
+            "CUMIPMT" | "CUMPRINC" => {
+                let rate = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let nper = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let pv = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let start = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
+                let end = scalars.get(4).map(|v| v.as_num()).unwrap_or(0.0);
+                let typ = scalars.get(5).map(|v| v.as_num()).unwrap_or(0.0);
+                if rate <= 0.0
+                    || nper <= 0.0
+                    || pv <= 0.0
+                    || start < 1.0
+                    || end < 1.0
+                    || start > end
+                    || end > nper
+                    || (typ != 0.0 && typ != 1.0)
+                    || rate <= -1.0
+                {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let pmt = -(pv * (1.0 + rate).powf(nper)) / annuity_factor(rate, nper, typ);
+                let s_i = start.trunc() as i64;
+                let e_i = end.trunc() as i64;
+                let mut total = 0.0;
+                for per in s_i..=e_i {
+                    let Some(ip) = ipmt_core(rate, per as f64, nper, pv, 0.0, typ) else {
+                        return Ok(Val::Err("#NUM!".into()));
+                    };
+                    total += if u == "CUMIPMT" { ip } else { pmt - ip };
+                }
+                Ok(Val::Num(total))
+            }
+            // FVSCHEDULE(principal, schedule)：按一组复合利率滚动终值 = principal * Π(1+r_i)
+            "FVSCHEDULE" => {
+                let principal = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let Some(sched) = args.get(1) else {
+                    return Ok(Val::Err("#VALUE!".into()));
+                };
+                let mut v = principal;
+                for r in sched.vals() {
+                    v *= 1.0 + r.as_num();
+                }
+                Ok(Val::Num(v))
+            }
+
             // --- v0.358 逻辑（标量）---
             "AND" => Ok(Val::Bool(scalars.iter().all(|v| v.truthy()))),
             "OR" => Ok(Val::Bool(scalars.iter().any(|v| v.truthy()))),
@@ -3077,6 +3217,25 @@ fn annuity_factor(rate: f64, nper: f64, typ: f64) -> f64 {
         ((1.0 + rate).powf(nper) - 1.0) / rate
     };
     base * (1.0 + rate * typ)
+}
+
+/// v0.394：IPMT 内核（Excel 口径；调用方先校验 type∈{0,1}、1<=per<=nper、rate>-1）。
+/// 借款 pv 为正时利息为负（与 PMT 同号）；type=1（期初）第 1 期利息为 0。
+fn ipmt_core(rate: f64, per: f64, nper: f64, pv: f64, fv: f64, typ: f64) -> Option<f64> {
+    if rate <= -1.0 {
+        return None;
+    }
+    let pmt = -(pv * (1.0 + rate).powf(nper) + fv) / annuity_factor(rate, nper, typ);
+    if typ == 1.0 && per == 1.0 {
+        return Some(0.0);
+    }
+    let fv_prev =
+        -(pv * (1.0 + rate).powf(per - 1.0) + pmt * annuity_factor(rate, per - 1.0, typ));
+    let mut ip = fv_prev * rate;
+    if typ == 1.0 {
+        ip /= 1.0 + rate;
+    }
+    Some(ip)
 }
 
 /// 求根：Newton 迭代，失败退二分；区间默认 [-0.999999, 10]。不收敛返回 None。
@@ -5933,7 +6092,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "RANK", "QUARTILE", "PERCENTILE", "GEOMEAN", "HARMEAN", "COMBIN", "PERMUT", "CORREL", "SLOPE", "INTERCEPT",
         "NORMDIST", "NORMSDIST", "NORMINV", "NORMSINV", "BINOMDIST", "POISSON", "EXPONDIST", "FORECAST", "RSQ", "GAMMALN",
         "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "ATAN2", "RADIANS", "DEGREES", "EVEN", "ODD", "FACT", "MROUND", "LOG10", "SUMPRODUCT",
-        "AVERAGEIFS", "MAXIFS", "MINIFS", "LOOKUP", "AVEDEV", "DEVSQ", "TRIMMEAN", "PERCENTRANK", "SKEW", "KURT"
+        "AVERAGEIFS", "MAXIFS", "MINIFS", "LOOKUP", "AVEDEV", "DEVSQ", "TRIMMEAN", "PERCENTRANK", "SKEW", "KURT",
+        "IPMT", "PPMT", "SLN", "SYD", "DDB", "EFFECT", "NOMINAL", "CUMIPMT", "CUMPRINC", "FVSCHEDULE"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -7204,6 +7364,78 @@ mod tests {
         assert!(near("KURT(1,2,3,4,5)", -1.2));
         assert_eq!(ev("KURT(1,2,3)"), Val::Err("#DIV/0!".into()));
         assert_eq!(ev("KURT(5,5,5,5)"), Val::Err("#DIV/0!".into()));
+    }
+
+    #[test]
+    fn eval_finance_functions_ext() {
+        // D1:D3 = 0.09 / 0.11 / 0.10（FVSCHEDULE 的 schedule）
+        let s = session(vec![
+            (0, 3, json!(0.09), None),
+            (1, 3, json!(0.11), None),
+            (2, 3, json!(0.10), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let near = |f: &str, want: f64| (ev(f).as_num() - want).abs() < 1e-6;
+
+        // IPMT / PPMT：Excel 文档例 IPMT(10%/12, 1, 3*12, 8000) = -66.67
+        assert!((ev("IPMT(0.1/12,1,36,8000)").as_num() + 66.6666666667).abs() < 1e-6);
+        assert!((ev("PPMT(0.1/12,1,36,8000)").as_num() - (ev("PMT(0.1/12,36,8000)").as_num() + 66.6666666667)).abs() < 1e-6);
+        // 各期 IPMT+PPMT 恒等于 PMT；本金合计正好还清 8000
+        let mut sum_ip = 0.0;
+        let mut sum_pp = 0.0;
+        for p in 1..=36 {
+            sum_ip += ev(&format!("IPMT(0.1/12,{p},36,8000)")).as_num();
+            sum_pp += ev(&format!("PPMT(0.1/12,{p},36,8000)")).as_num();
+        }
+        assert!((sum_ip + sum_pp - ev("PMT(0.1/12,36,8000)").as_num() * 36.0).abs() < 1e-6);
+        assert!((sum_pp + 8000.0).abs() < 1e-6);
+        // type=1（期初）：第 1 期利息为 0，本金部分 = PMT
+        assert_eq!(ev("IPMT(0.1/12,1,36,8000,0,1)").as_num(), 0.0);
+        assert!((ev("PPMT(0.1/12,1,36,8000,0,1)").as_num() - ev("PMT(0.1/12,36,8000,0,1)").as_num()).abs() < 1e-9);
+        // 越界 / 非法 type
+        assert_eq!(ev("IPMT(0.1/12,0,36,8000)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("IPMT(0.1/12,37,36,8000)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("IPMT(0.1/12,1,36,8000,0,2)"), Val::Err("#NUM!".into()));
+
+        // SLN / SYD
+        assert_eq!(ev("SLN(30000,7500,10)").as_num(), 2250.0);
+        assert_eq!(ev("SLN(30000,7500,0)"), Val::Err("#DIV/0!".into()));
+        assert!(near("SYD(30000,7500,10,1)", 4090.909090909091));
+        assert!(near("SYD(30000,7500,10,10)", 409.0909090909091));
+        assert_eq!(ev("SYD(30000,7500,10,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("SYD(30000,7500,10,11)"), Val::Err("#NUM!".into()));
+
+        // DDB：文档例 DDB(2400,300,10,1)=480、p2=384、尾期 10=22.12
+        assert_eq!(ev("DDB(2400,300,10,1)").as_num(), 480.0);
+        assert_eq!(ev("DDB(2400,300,10,2)").as_num(), 384.0);
+        assert!((ev("DDB(2400,300,10,10)").as_num() - 22.1225472).abs() < 1e-6);
+        assert_eq!(ev("DDB(2400,300,10,1,1.5)").as_num(), 360.0);
+        assert_eq!(ev("DDB(2400,300,10,11)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("DDB(2400,300,10,1,0)"), Val::Err("#NUM!".into()));
+
+        // EFFECT / NOMINAL：文档例 EFFECT(0.0525,4)≈0.053543
+        assert!((ev("EFFECT(0.0525,4)").as_num() - 0.053543).abs() < 1e-6);
+        assert!((ev("NOMINAL(EFFECT(0.0525,4),4)").as_num() - 0.0525).abs() < 1e-9);
+        assert_eq!(ev("EFFECT(0,4)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("NOMINAL(0.05,0)"), Val::Err("#NUM!".into()));
+
+        // CUMIPMT / CUMPRINC：与逐期 IPMT/PPMT 求和一致 + 条件守卫
+        let mut ci = 0.0;
+        let mut cp = 0.0;
+        for p in 13..=24 {
+            ci += ev(&format!("IPMT(0.09/12,{p},360,125000)")).as_num();
+            cp += ev(&format!("PPMT(0.09/12,{p},360,125000)")).as_num();
+        }
+        assert!((ev("CUMIPMT(0.09/12,360,125000,13,24,0)").as_num() - ci).abs() < 1e-6);
+        assert!((ev("CUMPRINC(0.09/12,360,125000,13,24,0)").as_num() - cp).abs() < 1e-6);
+        assert_eq!(ev("CUMIPMT(0,360,125000,1,12,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("CUMIPMT(0.09/12,360,125000,12,12,2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("CUMPRINC(0.09/12,360,125000,13,361,0)"), Val::Err("#NUM!".into()));
+
+        // FVSCHEDULE：文档例 FVSCHEDULE(1, {0.09,0.11,0.1}) = 1.33089
+        assert!((ev("FVSCHEDULE(1,D1:D3)").as_num() - 1.33089).abs() < 1e-6);
+        assert_eq!(ev("FVSCHEDULE(1)"), Val::Err("#VALUE!".into()));
     }
 
     #[test]

@@ -145,7 +145,7 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 155 枚', fnList.length >= 155, `实得 ${fnList.length}`)
+  check('functions 扩到 165 枚', fnList.length >= 165, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
   check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH/XLOOKUP', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH', 'XLOOKUP'].every((x) => fnList.includes(x)))
   check('functions 含日期时间补全 TIME/HOUR/MINUTE/SECOND/TODAY/NOW/WEEKNUM/NETWORKDAYS/WORKDAY/YEARFRAC', ['TIME', 'HOUR', 'MINUTE', 'SECOND', 'TODAY', 'NOW', 'WEEKNUM', 'NETWORKDAYS', 'WORKDAY', 'YEARFRAC'].every((x) => fnList.includes(x)))
@@ -153,6 +153,7 @@ if (binExists) {
   check('functions 含统计三期 NORMDIST/NORMSDIST/NORMINV/NORMSINV/BINOMDIST/POISSON/EXPONDIST/FORECAST/RSQ/GAMMALN', ['NORMDIST', 'NORMSDIST', 'NORMINV', 'NORMSINV', 'BINOMDIST', 'POISSON', 'EXPONDIST', 'FORECAST', 'RSQ', 'GAMMALN'].every((x) => fnList.includes(x)))
   check('functions 含数学/三角二期 SIN/COS/TAN/ASIN/ACOS/ATAN/ATAN2/RADIANS/DEGREES/EVEN/ODD/FACT/MROUND/LOG10/SUMPRODUCT', ['SIN', 'COS', 'TAN', 'ASIN', 'ACOS', 'ATAN', 'ATAN2', 'RADIANS', 'DEGREES', 'EVEN', 'ODD', 'FACT', 'MROUND', 'LOG10', 'SUMPRODUCT'].every((x) => fnList.includes(x)))
   check('functions 含条件聚合二期/LOOKUP/统计四期 AVERAGEIFS/MAXIFS/MINIFS/LOOKUP/AVEDEV/DEVSQ/TRIMMEAN/PERCENTRANK/SKEW/KURT', ['AVERAGEIFS', 'MAXIFS', 'MINIFS', 'LOOKUP', 'AVEDEV', 'DEVSQ', 'TRIMMEAN', 'PERCENTRANK', 'SKEW', 'KURT'].every((x) => fnList.includes(x)))
+  check('functions 含财务二期 IPMT/PPMT/SLN/SYD/DDB/EFFECT/NOMINAL/CUMIPMT/CUMPRINC/FVSCHEDULE', ['IPMT', 'PPMT', 'SLN', 'SYD', 'DDB', 'EFFECT', 'NOMINAL', 'CUMIPMT', 'CUMPRINC', 'FVSCHEDULE'].every((x) => fnList.includes(x)))
   check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
   check('functions 含多条件聚合 COUNTIFS/SUMIFS/AVERAGEIF', ['COUNTIFS', 'SUMIFS', 'AVERAGEIF'].every((x) => fnList.includes(x)))
   check('functions 含文本族 FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T', ['FIND', 'SEARCH', 'SUBSTITUTE', 'REPLACE', 'REPT', 'EXACT', 'TEXTJOIN', 'T'].every((x) => fnList.includes(x)))
@@ -416,6 +417,25 @@ if (binExists) {
   check('TRIMMEAN(A1:A10,0.2) =5.5', closeM(eval17('=TRIMMEAN(A1:A10,0.2)'), 5.5))
   check('PERCENTRANK(A1:A10,3) =0.222', closeM(eval17('=PERCENTRANK(A1:A10,3)'), 0.222))
   check('PERCENTRANK 越界报 #N/A', eval17('=PERCENTRANK(A1:A10,0)')?.error === '#N/A')
+  // --- v0.394 财务族二期 ---
+  check('IPMT(0.1/12,1,36,8000) =-66.6667', closeM(evalLf('=IPMT(0.1/12,1,36,8000)'), -66.6666666667))
+  check('IPMT+PPMT 同分期等于 PMT', closeM(evalLf('=IPMT(0.1/12,1,36,8000)+PPMT(0.1/12,1,36,8000)'), evalLf('=PMT(0.1/12,36,8000)')))
+  check('SLN(30000,7500,10) =2250', evalLf('=SLN(30000,7500,10)') === 2250)
+  check('SYD(30000,7500,10,1) =4090.909', closeM(evalLf('=SYD(30000,7500,10,1)'), 4090.909090909091))
+  check('DDB(2400,300,10,1) =480', evalLf('=DDB(2400,300,10,1)') === 480)
+  check('DDB(2400,300,10,10) =22.1225', closeM(evalLf('=DDB(2400,300,10,10)'), 22.1225472))
+  check('EFFECT(0.0525,4) ≈0.053543', closeM(evalLf('=EFFECT(0.0525,4)'), 0.053543))
+  check('NOMINAL(EFFECT(0.05,4),4) ≈0.05', closeM(evalLf('=NOMINAL(EFFECT(0.05,4),4)'), 0.05))
+  let cumIp = 0
+  let cumPp = 0
+  for (let p = 1; p <= 12; p++) {
+    cumIp += evalLf(`=IPMT(0.09/12,${p},360,125000)`)
+    cumPp += evalLf(`=PPMT(0.09/12,${p},360,125000)`)
+  }
+  check('CUMIPMT(1..12) 与逐期 IPMT 同和', closeM(evalLf('=CUMIPMT(0.09/12,360,125000,1,12,0)'), cumIp))
+  check('CUMPRINC(1..12) 与逐期 PPMT 同和', closeM(evalLf('=CUMPRINC(0.09/12,360,125000,1,12,0)'), cumPp))
+  check('CUMIPMT rate=0 报 #NUM!', evalLf('=CUMIPMT(0,360,125000,1,12,0)')?.error === '#NUM!')
+  check('FVSCHEDULE(1,A1:A3) =24（fixture17 的 1..3）', closeM(eval17('=FVSCHEDULE(1,A1:A3)'), 24))
 
   // --- v0.367 跨表引用 ---
   const xbook = await makeCrossSheetXlsx()
