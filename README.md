@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 219,096 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 219,880 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,31 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.396 —— 对标 GridCraft 方向 39：信息函数与地址族二期（本轮不占版本号）
+
+信息函数此前只有 ISBLANK/ISNUMBER/ISTEXT/ISLOGICAL/ISERROR/ISEVEN/ISODD/N/NA（v0.371），
+地址生成、类型判别、错误码、公式检测与表序查询都是空白。这一轮补 10 枚，函数 180 → 190，命令 51 条不变。
+
+- **地址生成**：`ADDRESS(row, column, [abs_num], [a1], [sheet_text])` —— A1 四档 `$C$2` / `C$2` /
+  `$C2` / `C2`；`a1=FALSE` 走 R1C1（相对轴写 `[n]`，如 `R[2]C[3]`）；`sheet_text` 非空加前缀，
+  含空格等特殊字符自动单引号包裹并转义 `''`；行列越界或 abs_num ∉ 1..4 → #VALUE!。
+- **类型与错误码**：`TYPE` 回 1 数值 / 2 文本 / 4 逻辑 / 16 错误 / 64 多格区域；`ERROR.TYPE` 错误值或
+  错误串 → 1..7（`#NULL!`=1 … `#N/A`=7），非错误 #N/A。
+- **判定族**：`ISREF`（引用为 TRUE、标量为 FALSE）、`ISNA`（只认 #N/A）、`ISERR`（除 #N/A 外的错误）；
+  `ISFORMULA(ref)` 看引用格是否有公式、`FORMULATEXT(ref)` 返回公式串（非引用 #VALUE!，无公式 #N/A），
+  均支持跨表引用。
+- **表序**：`SHEET([value])` 无参=当前表序号、跨表引用=引用表序号、字符串表名大小写不敏感，找不到 #N/A；
+  `SHEETS([reference])` 无参=工作簿表数、带引用=1、其它 #VALUE!。
+- **承托改动**：`RangeVal` 新增 `sheet: Option<String>`（跨表引用记表名，同表为 None），ISFORMULA/
+  FORMULATEXT/SHEET 靠它识别跨表引用。
+- **诚实边界**：不支持 `Sheet1:Sheet3!A1` 多表区域引用（SHEETS 带引用恒为 1）；ADDRESS 的相对 R1C1
+  按字面给 `R[n]C[n]` 不结合调用格偏移；ERROR.TYPE 要求完整错误代号（不接受 "Div/0" 简称）；
+  CELL/INFO 未做。
+- **守卫**：新增 Rust 单测 `eval_address_and_info_phase2`（两表工作簿覆盖 ADDRESS/TYPE/ERROR.TYPE/
+  ISREF/ISNA/ISERR/ISFORMULA/FORMULATEXT/SHEET/SHEETS 全路径）；全量 `cargo test --lib`
+  **232 passed + 15 ignored**（上轮 231+15，+1 用例）；`test-sheet-cli.mjs` **622/622**（595+27 条断言、
+  函数计数 190）；`check-all --skip-slow` **12/13**（干净树项因沙箱 Program Blacklist 拦 `wmic.exe` 报 `exit=spawn error`——v0.375/v0.390/v0.394 同款环境误杀；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿、五本账 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.395 —— 对标 GridCraft 方向 38：工程函数族一期——进制转换与位运算（本轮不占版本号）
 

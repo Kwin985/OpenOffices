@@ -1744,3 +1744,31 @@ HEX2OCT / OCT2BIN / OCT2HEX）+ 位运算 3 枚（BITAND / BITOR / BITXOR），�
 负正输出、六组跨进制含越界 #NUM!、BITAND/BITOR/BITXOR 与截断/负数/2^48 边界/缺参），全量
 `cargo test --lib` **231 passed + 15 ignored**（上轮 230+15，+1 用例）；`test-sheet-cli.mjs`
 **594/594**（565+29 条断言、函数计数 180）；`check-all --skip-slow` **13/13 全绿**（16m35s：干净树 tsc+vite 177.1s、docx 保真账 328.1s、五本账 md5 未动）。版本四枚仍 0.356.0。
+
+## 五十五、对标 GridCraft 方向 39：信息函数与地址族二期（v0.396）
+
+信息函数此前只有 ISBLANK/ISNUMBER/ISTEXT/ISLOGICAL/ISERROR/ISEVEN/ISODD/N/NA（v0.371），
+地址生成、类型判别、错误码、公式检测与表序查询都是空白。这一轮补 10 枚，函数 180 → 190
+（命令 51 条不变）。
+
+**落地**：`sheet_cmd.rs` 给 `RangeVal` 加 `sheet: Option<String>`（跨表引用的 args() 构造点记
+表名 `Some(sn)`，同表/单格引用为 None）——`ISFORMULA`/`FORMULATEXT`/`SHEET` 借此支持跨表引用。
+新增 `ADDRESS(row, column, [abs_num], [a1], [sheet_text])`（A1 四档 `$C$2`/`C$2`/`$C2`/`C2`；
+a1=FALSE 走 R1C1 相对轴 `R[2]C[3]`；表名前缀按需单引号包裹并转义 `''`；行列越界或 abs_num ∉
+1..4 → #VALUE!）、`TYPE`（1 数值 / 2 文本 / 4 逻辑 / 16 错误 / 64 多格区域）、`ERROR.TYPE`
+（错误值或错误串 → 1..7，非错误 #N/A）、`ISREF`（Arg::Range 即引用）、`ISNA` / `ISERR`、
+`ISFORMULA` / `FORMULATEXT`（取引用格 f；非引用 #VALUE!；无公式 ISFORMULA=false、
+FORMULATEXT=#N/A）、`SHEET`（当前表序 / 跨表引用表序 / 表名字符串大小写不敏感，找不到 #N/A）、
+`SHEETS`（无参回工作簿表数、带引用回 1、其它 #VALUE!）。新 helper `val_type_code` /
+`error_type_code`。
+
+**诚实边界**：SHEET/SHEETS 无多表区域引用（Sheet1:Sheet3!A1 语法不支持）；SHEETS 带引用恒为 1；
+ADDRESS 的 relative R1C1 按 Excel 字面给 `R[n]C[n]`，不结合调用格位置换算偏移；ERROR.TYPE 的
+错误串要求完整错误代号（不接受 Excel 的 "Div/0" 等简称）；ISREF 只看实参形态（表达式结果如
+`A1+1` 为 FALSE，与 Excel 一致）；无 CELL/INFO/SHEET 区域计数。
+
+**守卫**：Rust 单测新增 `eval_address_and_info_phase2`（两表工作簿：ADDRESS 四档 A1/R1C1 + 表名
+引号 + 越界/非法；TYPE 五类；ERROR.TYPE 值与串 + 非错误；ISREF 引用/标量/区域/字符串；ISNA/
+ISERR；ISFORMULA/FORMULATEXT 本表/无公式/非引用/跨表；SHEET/SHEETS 无参/跨表/表名/未知/带引用），
+全量 `cargo test --lib` **232 passed + 15 ignored**（上轮 231+15，+1 用例）；`test-sheet-cli.mjs`
+**622/622**（595+27 条断言、函数计数 190）；`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 923.2s、五本账 md5 未动）。版本四枚仍 0.356.0。
