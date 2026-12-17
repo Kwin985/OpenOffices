@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 218,493 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 219,096 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,27 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.395 —— 对标 GridCraft 方向 38：工程函数族一期——进制转换与位运算（本轮不占版本号）
+
+工程函数此前是空白。这一轮补 15 枚：进制转换 12 枚 + 位运算 3 枚，函数 165 → 180，命令 51 条不变。
+
+- **进制转换 12 枚**：`BIN2DEC` / `DEC2BIN`、`HEX2DEC` / `DEC2HEX`、`OCT2DEC` / `DEC2OCT`，以及跨进制
+  `BIN2HEX` / `BIN2OCT` / `HEX2BIN` / `HEX2OCT` / `OCT2BIN` / `OCT2HEX`。Excel 口径：输入最长 10 位，
+  原值达符号位即按补码解释为负数（BIN 10 位 ±512、OCT 30 位 ±2^29、HEX 40 位 ±2^39）；如
+  `BIN2DEC("1111111111") = -1`、`DEC2BIN(-100) = "1110011100"`、`DEC2HEX(-54) = "FFFFFFFFCA"`。
+- **places 补零**：只作用于非负数（1..=10），不足所需位数或越界 → #NUM!；如 `DEC2BIN(9, 6) = "001001"`、
+  `HEX2BIN("F", 8) = "00001111"`；负数输出满 10 位补码且忽略 places。
+- **跨进制校验**：先按源位宽解释再按目标位宽范围校验，如 `HEX2BIN("FFFFF")` → #NUM!、
+  `HEX2BIN("FFFFFFFFFF") = "1111111111"`、`OCT2HEX("7777777777") = "FFFFFFFFFF"`。
+- **位运算 3 枚**：`BITAND` / `BITOR` / `BITXOR`（实参截断取整；<0 或 >2^48-1 → #NUM!；缺参 #VALUE!）；
+  如 `BITAND(13,25) = 9`、`BITOR(23,10) = 31`、`BITXOR(5,3) = 6`。
+- **诚实边界**：进制串不接受正负号与前缀（0x/0b）；BASE/DECIMAL/BITLSHIFT/BITRSHIFT、复数族（IM*）
+  与 ERF/单位换算未做；位运算只支持非负整数（Excel 同口径）。
+- **守卫**：新增 Rust 单测 `eval_engineering_functions_ext`（进制补码/边界/非法字符/places/跨进制越界，
+  位运算截断与范围）；全量 `cargo test --lib` **231 passed + 15 ignored**（上轮 230+15，+1 用例）；
+  `test-sheet-cli.mjs` **595/595**（565+30 条断言、函数计数 180）；`check-all --skip-slow` **13/13 全绿**。
+  版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.394 —— 对标 GridCraft 方向 37：财务族二期（本轮不占版本号）
 

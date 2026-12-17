@@ -1718,3 +1718,29 @@ CUMIPMT/CUMPRINC 要求 pv>0、rate>0、end≤nper、type∈{0,1}；FVSCHEDULE �
 守卫；FVSCHEDULE 1.33089 与缺参 #VALUE!），全量 `cargo test --lib` **230 passed + 15 ignored**
 （上轮 229+15，+1 用例）；`test-sheet-cli.mjs` **565/565**（552+13 条断言、函数计数 165）；
 `check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 578.1s、五本账 md5 未动）。版本四枚仍 0.356.0。
+
+## 五十四、对标 GridCraft 方向 38：工程函数族一期——进制转换与位运算（v0.395）
+
+工程函数此前面是空白（GridCraft 工程类覆盖进制/位运算）。这一轮补 15 枚：进制转换 12 枚
+（BIN2DEC / DEC2BIN / HEX2DEC / DEC2HEX / OCT2DEC / DEC2OCT / BIN2HEX / BIN2OCT / HEX2BIN /
+HEX2OCT / OCT2BIN / OCT2HEX）+ 位运算 3 枚（BITAND / BITOR / BITXOR），函数 165 → 180
+（命令 51 条不变）。
+
+**落地**：`sheet_cmd.rs` 新增 6 个 helper（`eng_text` 取文本去空白转大写、`eng_radix_parse`
+按进制解析、`eng_from_base` 源串按位宽解释补码、`eng_radix_str` 无符号转目标进制、`eng_to_base`
+十进制→目标进制带位宽/places 校验、`eng_bit` 位运算实参截断与范围校验）。Excel 口径：BIN/HEX/OCT
+输入最长 10 位，原值达符号位即按补码解释为负数（BIN 10 位 ±512、OCT 30 位 ±2^29、HEX 40 位
+±2^39）；负数输出满 10 位补码且忽略 places；非负数 places（1..=10）左补 0，不足所需位数或越界
+#NUM!；跨进制先按源位宽解释再按目标位宽校验（如 HEX2BIN("FFFFF") → #NUM!）；位运算实参截断
+取整、<0 或 >2^48-1 → #NUM!、缺参 → #VALUE!。
+
+**诚实边界**：进制串不接受正负号与前缀（0x/0b）；`eng_text` 对数值走现有 `Val::text()`（大数会
+落科学计数法，按非法串 #NUM!）；places 对负数只校验合法范围、不改输出位宽（按 Excel 忽略口径）；
+未做 BASE/DECIMAL/BITLSHIFT/BITRSHIFT/复数族（IM*）与 ERF/工程单位换算；位运算只支持
+非负整数（Excel 同口径）。
+
+**守卫**：Rust 单测新增 `eval_engineering_functions_ext`（BIN 普例/10 位补码/边界 511/-512/越界/
+非法字符、DEC2BIN 补零/places 不足/超 10/负数/越界、HEX 40 位补码/负数输出、OCT 30 位补码/
+负正输出、六组跨进制含越界 #NUM!、BITAND/BITOR/BITXOR 与截断/负数/2^48 边界/缺参），全量
+`cargo test --lib` **231 passed + 15 ignored**（上轮 230+15，+1 用例）；`test-sheet-cli.mjs`
+**594/594**（565+29 条断言、函数计数 180）；`check-all --skip-slow` **13/13 全绿**（16m35s：干净树 tsc+vite 177.1s、docx 保真账 328.1s、五本账 md5 未动）。版本四枚仍 0.356.0。
