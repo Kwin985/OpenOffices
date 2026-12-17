@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 216,642 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 217,137 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,26 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.391 —— 对标 GridCraft 方向 34：数学/三角族二期（本轮不占版本号）
+
+数学/三角此前只有 PI/EXP/LN/LOG/CEILING/FLOOR/TRUNC/ROUNDUP/ROUNDDOWN/SIGN/PRODUCT/SUMSQ/
+QUOTIENT/GCD/LCM（v0.369）；这一轮补 15 枚（三角、取整到偶/奇、阶乘、倍数、LOG10、SUMPRODUCT），
+函数 130 → 145，命令 51 条不变。
+
+- **三角与反三角**：`SIN/COS/TAN`（弧度制）、`ASIN/ACOS`（定义域 [-1,1]，越界 #NUM!）、`ATAN`、
+  `ATAN2(x_num, y_num)`（Excel 参数序是 (x, y) 即 arctan(y/x)；x=y=0 → #DIV/0!）、`RADIANS/DEGREES`。
+- **取整到偶/奇与阶乘**：`EVEN`（远离零取偶，EVEN(0)=0）、`ODD`（远离零取奇，Excel 口径 ODD(0)=1）；
+  `FACT`（先截断小数，n<0 #NUM!，>170 #NUM!）。
+- **MROUND / LOG10 / SUMPRODUCT**：`MROUND(n, multiple)` 最近倍数（半数远离零；multiple=0→0、异号
+  #NUM!）；`LOG10(x)`；`SUMPRODUCT(a1,[a2],…)` 逐位相乘求和（元素总数不等 / 空参 → #VALUE!）。
+- **分词器修旧坑**：ASCII 词原来只看「像不像 A1 引用」就把 `LOG10`/`ATAN2` 认成 Ref（LOG 列 10 行），
+  函数进不来；现在词后（可隔空格）紧跟 `(` 判函数调用走 Ident，裸 `LOG10` 仍按引用解析。
+- **诚实边界**：SUMPRODUCT 按元素总数摊平对齐，不校验二维形状；空格按 0 参与（本求值器既有语义）；
+  RAND/RANDBETWEEN（非确定性）与双曲/正割长尾未做；`LOG(x, base)` 仍走老 LOG。
+- **守卫**：新增 Rust 单测 `eval_trig_and_math_functions_ext`；全量 `cargo test --lib` **227 passed +
+  15 ignored**（上轮 226+15，+1 用例）；`test-sheet-cli.mjs` **527/527**（506+21 条断言、函数计数
+  145）；`check-all --skip-slow` 13/13 全绿。版本四枚仍 0.356.0。
 
 ## 发行说明：v0.390 —— 对标 GridCraft 方向 33：公式求值引用解析接索引（本轮不占版本号）
 

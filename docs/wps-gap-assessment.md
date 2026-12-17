@@ -1624,3 +1624,26 @@ v0.389 把命令层四处按坐标找格改成 `cell_index` 查表，但公式�
 Program Blacklist 拦 `wmic.exe`，v0.375 同款；替代实测：工作树 `tsc --noEmit` 0 错、`vite build` exit 0），
 `docx 保真账` 1800s 超时被杀（上轮 376s）单跑重验 1m15s 通过（md5 `7d5dcbc92fcbe73df018829e31015a81`
 同值）系抖，其余 11 项全绿、五本账复位 md5 未动。版本四枚仍 0.356.0。
+
+## 五十、对标 GridCraft 方向 34：数学/三角族二期（v0.391）
+
+项目数学此前只有 PI/EXP/LN/LOG/CEILING/FLOOR/TRUNC/ROUNDUP/ROUNDDOWN/SIGN/PRODUCT/SUMSQ/
+QUOTIENT/GCD/LCM（v0.369）。这一轮补三角/取整/阶乘/倍数/LOG10/SUMPRODUCT 共 15 枚，函数
+130 → 145（命令 51 条不变）。
+
+**落地**：`sheet_cmd.rs` 新增 `SIN/COS/TAN`（弧度制）、`ASIN/ACOS`（定义域 [-1,1] 越界 #NUM!）、
+`ATAN`、`ATAN2(x_num, y_num)`（Excel 参数序 (x,y) 即 arctan(y/x)；x=y=0 → #DIV/0!）、
+`RADIANS/DEGREES`、`EVEN`（远离零取偶，EVEN(0)=0）、`ODD`（远离零取奇，Excel 口径 ODD(0)=1）、
+`FACT`（先截断小数，n<0 或 >170 #NUM!）、`MROUND`（最近倍数、半数远离零；multiple=0→0，异号
+#NUM!）、`LOG10`、`SUMPRODUCT`（逐位相乘求和；元素总数不等或空参 #VALUE!）。
+
+**分词器修旧坑**：ASCII 词分支原来只看「像不像 A1 引用」就把 `LOG10`/`ATAN2` 认成 Ref（LOG 列
+10 行 / ATAN 列 2 行），函数根本进不来；现在词后（可隔空格）紧跟 `(` 即判函数调用走 Ident，
+裸 `LOG10` 仍按引用解析（向后兼容）。
+
+**诚实边界**：SUMPRODUCT 按元素总数摊平对齐，不校验二维形状；空格按 0 参与（本求值器既有语义）；
+布尔按 as_num；RAND/RANDBETWEEN（非确定性）与双曲/正割长尾未做；`LOG(x, base)` 仍走老 LOG。
+
+**守卫**：Rust 单测新增 `eval_trig_and_math_functions_ext`，全量 `cargo test --lib` **227 passed +
+15 ignored**（上轮 226+15，+1 用例）；`test-sheet-cli.mjs` **527/527**（506+21 条断言、函数计数
+145）；`check-all --skip-slow` **13/13 全绿**（15m21s，干净树 tsc+vite 266.9s、五本账 md5 未动）；版本四枚仍 0.356.0。
