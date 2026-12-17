@@ -1647,3 +1647,29 @@ QUOTIENT/GCD/LCM（v0.369）。这一轮补三角/取整/阶乘/倍数/LOG10/SUM
 **守卫**：Rust 单测新增 `eval_trig_and_math_functions_ext`，全量 `cargo test --lib` **227 passed +
 15 ignored**（上轮 226+15，+1 用例）；`test-sheet-cli.mjs` **527/527**（506+21 条断言、函数计数
 145）；`check-all --skip-slow` **13/13 全绿**（15m21s，干净树 tsc+vite 266.9s、五本账 md5 未动）；版本四枚仍 0.356.0。
+
+## 五十一、对标 GridCraft 方向 35：区域复制公式引用平移（v0.392）
+
+v0.388 的 `range.copy` 公式原样搬（该节诚实边界点名「不做 Excel 剪贴板的相对引用平移」）。
+本轮给 `range.copy` 加可选 `adjust:true`：按「目标左上 − 源左上」平移公式里的 A1 引用——
+`$A$1` 行列都锁、`$A1` 锁列、`A$1` 锁行；跨表前缀（`Sheet2!` / `'Sheet 1'!`）、字符串字面量、
+函数名（`LOG10(` / `ATAN2(`）原样保留；越界写 `#REF!`。回包新增 `adjust` / `formulasShifted`。
+
+**新 helper**：`translate_formula(src, dr, dc)` + `translate_ref_word`——字节级扫描：字符串与
+引号表名整段拷贝；ASCII 词先看后随 `!`（表前缀）或 `(`（函数调用，可隔空格）就原样搬；其余交
+`translate_ref_word` 判定是否 `[ $ ]字母[ $ ]数字` 并平移（列超 XFD 或行越界不算引用、原样留）。
+分词器新增 `Tok::ErrLit`（`#REF!` / `#DIV/0!` / `#VALUE!` / `#NAME?` / `#NUM!` / `#NULL!` / `#N/A`
+七枚，大小写不敏感），`factor` 直接出 `Val::Err`——越界写出的 `#REF!` 由此可求值。
+
+**CLI / MCP**：`rangecopy <文件> <源sheet> <源A1> <目标sheet> <目标左上> [all|values|formats]
+[adjust]`（第 7 参 `adjust` / `1` / `true`）；MCP `range.copy` 参数面补 `adjust` 描述。
+
+**诚实边界**：默认 `adjust=false` 保持旧行为；只 `range.copy` 生效（`sheet.duplicate` /
+`range.replace` 不动）；平移后缓存值 `v` 随源克隆未重算（要新值跑 `workbook.recalc`）；错误值在
+复合算术里沿用既有「`Val::Err` 按 0 参与」口径（`=#REF!+1` 不会传播成 `#REF!`，既有边界未改）；
+`$` 只在 A1 引用里识别；越界只写一枚 `#REF!`（不细分区域整体越界等更细 Excel 行为）。
+
+**守卫**：Rust 单测新增 `range_copy_adjust_translates_refs`（相对/双锁/锁列/锁行、字符串字面量、
+跨表前缀、函数名、越界 `#REF!`、默认不动、错误字面量求值）；全量 `cargo test --lib` **228 passed
++ 15 ignored**（上轮 227+15）；`test-sheet-cli.mjs` **536/536**（527+9 条断言）；`check-all --skip-slow`
+**13/13 全绿**（14m06s：干净树 tsc+vite 134.8s、docx 保真账 208.8s、五本账 md5 未动）；版本四枚仍 0.356.0。

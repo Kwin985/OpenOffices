@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 217,137 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 217,638 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,28 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.392 —— 对标 GridCraft 方向 35：区域复制公式引用平移（本轮不占版本号）
+
+v0.388 的 `range.copy` 把公式原样搬（诚实边界写着「不做 Excel 剪贴板的相对引用平移」）；这一轮
+加可选 `adjust:true` 补上这段剪贴板语义，命令数（51）与函数数（145）不变。
+
+- **`adjust`（缺省 false，向后兼容）**：`range.copy` 的 `all` / `values` 两路把公式里的 A1 引用按
+  「目标左上 − 源左上」平移——`$A$1` 行列都锁、`$A1` 锁列、`A$1` 锁行，未锁的轴才加位移；跨表
+  前缀（`Sheet2!` / `'Sheet 1'!`）与字符串字面量、函数名（`LOG10(`）原样保留；平移越界写 `#REF!`。
+  回包新增 `adjust` 与 `formulasShifted` 两枚。
+- **错误常量字面量**：分词器认 `#REF!` / `#DIV/0!` / `#VALUE!` / `#NAME?` / `#NUM!` / `#NULL!` /
+  `#N/A`（大小写不敏感），`=#REF!` 求值为 `{"error":"#REF!"}`——平移越界写出的 `#REF!` 由此可求值。
+- **CLI / MCP**：`rangecopy … [all|values|formats] [adjust]`（或 `1` / `true`）；MCP `range.copy`
+  参数面补 `adjust` 说明。
+- **诚实边界**：`adjust` 只对 `range.copy` 生效（`sheet.duplicate` / `range.replace` 不动）；平移后
+  的公式缓存值 `v` 仍随源克隆（未顺手重算，要新值跑 `workbook.recalc`）；错误值在复合算术里沿用
+  既有「`Val::Err` 按 0 参与」口径（`=#REF!+1` 不会传播成 `#REF!`，既有边界未改）；越界只写一个
+  `#REF!`，不细分区域引用整体越界等更细的 Excel 行为。
+- **守卫**：新增 Rust 单测 `range_copy_adjust_translates_refs`（相对/锁定/混合、字符串、跨表、
+  函数名、`#REF!` 越界、默认不动、错误字面量求值）；全量 `cargo test --lib` **228 passed +
+  15 ignored**（上轮 227+15，+1 用例）；`test-sheet-cli.mjs` **536/536**（527+9 条断言）；
+  `check-all --skip-slow` 13/13 全绿。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.391 —— 对标 GridCraft 方向 34：数学/三角族二期（本轮不占版本号）
 
