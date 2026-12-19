@@ -4072,6 +4072,124 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(g))
             }
 
+            // --- v0.405 工程/统计补充：贝塞尔四枚、ERF/ERFC 精确版、GAUSS/PHI、WEIBULL 双名 ---
+            // 整数阶 n 截断；负阶 Excel 报 #NUM!。I/J 允许负 x，K/Y 要求 x>0。
+            "BESSELI" | "BESSELJ" | "BESSELK" | "BESSELY" => {
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let nf = match num_strict(scalars.get(1)) {
+                    Some(v) => v.trunc(),
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                if nf < 0.0 || nf > 150.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let n = nf as u32;
+                if matches!(u.as_str(), "BESSELK" | "BESSELY") && x <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let r = match u.as_str() {
+                    "BESSELI" => bessel_i(n, x),
+                    "BESSELJ" => bessel_j(n, x),
+                    "BESSELK" => bessel_k(n, x),
+                    _ => bessel_y(n, x),
+                };
+                Ok(if r.is_finite() {
+                    Val::Num(r)
+                } else {
+                    Val::Err("#NUM!".into())
+                })
+            }
+            // ERF.PRECISE/ERFC.PRECISE：单参版，等价于 ERF(x)/ERFC(x)，不接受 upper 参数。
+            "ERF.PRECISE" => {
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let r = stat_erf(x);
+                Ok(if r.is_finite() {
+                    Val::Num(r)
+                } else {
+                    Val::Err("#NUM!".into())
+                })
+            }
+            "ERFC.PRECISE" => {
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let r = stat_erfc(x);
+                Ok(if r.is_finite() {
+                    Val::Num(r)
+                } else {
+                    Val::Err("#NUM!".into())
+                })
+            }
+            // GAUSS(z)=Φ(z)−0.5=½erf(z/√2)；PHI(x)=标准正态密度 e^{−x²/2}/√(2π)。
+            "GAUSS" => {
+                let z = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let r = 0.5 * stat_erf(z / std::f64::consts::SQRT_2);
+                Ok(if r.is_finite() {
+                    Val::Num(r)
+                } else {
+                    Val::Err("#NUM!".into())
+                })
+            }
+            "PHI" => {
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let r = (-x * x / 2.0).exp() / (2.0 * std::f64::consts::PI).sqrt();
+                Ok(if r.is_finite() {
+                    Val::Num(r)
+                } else {
+                    Val::Err("#NUM!".into())
+                })
+            }
+            // WEIBULL/WEIBULL.DIST(x,α,β,cumulative)：形状/尺度须为正，x<0 无定义。
+            "WEIBULL" | "WEIBULL.DIST" => {
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let alpha = match num_strict(scalars.get(1)) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let beta = match num_strict(scalars.get(2)) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                if x < 0.0 || alpha <= 0.0 || beta <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let cum = match scalars.get(3) {
+                    Some(Val::Bool(b)) => *b,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let r = (x / beta).powf(alpha);
+                let v = if cum {
+                    -(-r).exp_m1()
+                } else {
+                    alpha / beta * (x / beta).powf(alpha - 1.0) * (-r).exp()
+                };
+                Ok(if v.is_finite() {
+                    Val::Num(v)
+                } else {
+                    Val::Err("#NUM!".into())
+                })
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -4898,6 +5016,234 @@ fn stat_erfc(x: f64) -> f64 {
     } else {
         q
     }
+}
+
+// ---------------------------------------------------------------------------
+// v0.405 贝塞尔函数与专用分布辅助（纯 f64，无新依赖）
+// ---------------------------------------------------------------------------
+
+const EULER_GAMMA: f64 = 0.5772156649015329;
+
+/// I_n(x) 级数首项 (x/2)^n / n!；n 较大时逐项乘不影响整体精度。
+fn bessel_i_first(n: u32, h: f64) -> f64 {
+    let mut t = 1.0;
+    for k in 1..=n {
+        t *= h / k as f64;
+    }
+    t
+}
+
+/// 第一类修正贝塞尔 I_n(x)：|x|≤50 用收敛级数，大 x 用渐近展开；
+/// I_{−n}=I_n 在整数阶下由 Excel 端拒绝负阶，这里只处理 n≥0。
+fn bessel_i(n: u32, x: f64) -> f64 {
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let ax = x.abs();
+    let sign = if n % 2 == 1 && x < 0.0 { -1.0 } else { 1.0 };
+    if ax <= 50.0 {
+        let h = ax / 2.0;
+        let mut term = bessel_i_first(n, h);
+        let mut sum = term;
+        for k in 1..=300 {
+            term *= h * h / (k as f64 * (k + n) as f64);
+            sum += term;
+            if term.abs() < sum.abs() * 1e-16 {
+                break;
+            }
+        }
+        return sign * sum;
+    }
+    let mu = 4.0 * (n as f64) * (n as f64);
+    let mut term = 1.0;
+    let mut sum = 1.0;
+    for k in 1..=16 {
+        term *= -((2.0 * k as f64 - 1.0).powi(2) - mu) / (8.0 * k as f64 * ax);
+        sum += term;
+        if term.abs() < 1e-16 {
+            break;
+        }
+    }
+    sign * sum * ax.exp() / (2.0 * std::f64::consts::PI * ax).sqrt()
+}
+
+/// 第一类贝塞尔 J_n(x)：|x|≤50 用交错级数，大 x 用 P/Q 渐近展开。
+fn bessel_j(n: u32, x: f64) -> f64 {
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let ax = x.abs();
+    let sign = if n % 2 == 1 && x < 0.0 { -1.0 } else { 1.0 };
+    if ax <= 50.0 {
+        let h = ax / 2.0;
+        let mut term = bessel_i_first(n, h);
+        let mut sum = term;
+        for k in 1..=300 {
+            term *= -(h * h) / (k as f64 * (k + n) as f64);
+            sum += term;
+            if term.abs() < sum.abs() * 1e-16 {
+                break;
+            }
+        }
+        return sign * sum;
+    }
+    let mu = 4.0 * (n as f64) * (n as f64);
+    let mut p = 1.0;
+    let mut q = 0.0;
+    let mut prod = 1.0;
+    for k in 1..=12 {
+        prod *= (mu - (2.0 * k as f64 - 1.0).powi(2)) / (8.0 * k as f64 * ax);
+        if k % 2 == 1 {
+            q += prod * (-1.0f64).powi(((k - 1) / 2) as i32);
+        } else {
+            p += prod * (-1.0f64).powi((k / 2) as i32);
+        }
+    }
+    let phase = ax - (n as f64) * std::f64::consts::PI / 2.0 - std::f64::consts::FRAC_PI_4;
+    let v = (2.0 / (std::f64::consts::PI * ax)).sqrt()
+        * (phase.cos() * p - phase.sin() * q);
+    sign * v
+}
+
+/// 第二类修正贝塞尔 K_n(x)：x≤30 用 ∫₀∞ e^{−x cosh t}cosh(nt)dt 的 Simpson 积分，
+/// 大 x 用渐近展开；再用稳定向上的 K_{n+1}=K_{n−1}+2n/x·K_n 递推到目标阶。
+fn bessel_k(n: u32, x: f64) -> f64 {
+    if !x.is_finite() || x <= 0.0 {
+        return f64::NAN;
+    }
+    let base = if x <= 10.0 {
+        // K0 = −ln(x/2)·I0 + Σ (x²/4)^k (H_k−γ)/(k!)²；K1 = −K0′。
+        // 相比数值积分，级数在 x≤10 时没有区间截断误差；x>10 改渐近避免相消。
+        let z = x * x / 4.0;
+        let mut term = 1.0;
+        let mut h = 0.0;
+        let mut s0 = 0.0;
+        let mut s1 = 0.0;
+        for k in 0..300 {
+            if k > 0 {
+                term *= z / (k as f64 * k as f64);
+                h += 1.0 / k as f64;
+            }
+            let a = term * (h - EULER_GAMMA);
+            s0 += a;
+            s1 += k as f64 * a;
+            if k > 12 && a.abs() < s0.abs() * 1e-16 {
+                break;
+            }
+        }
+        let mut k0 = -(x / 2.0).ln() * bessel_i(0, x) + s0;
+        let mut k1 = bessel_i(0, x) / x + (x / 2.0).ln() * bessel_i(1, x) - 2.0 * s1 / x;
+        for j in 1..n {
+            let k2 = k0 + 2.0 * j as f64 / x * k1;
+            k0 = k1;
+            k1 = k2;
+        }
+        k1
+    } else {
+        let mu = 4.0 * (n as f64) * (n as f64);
+        let mut term = 1.0;
+        let mut sum = 1.0;
+        for k in 1..=16 {
+            term *= (mu - (2.0 * k as f64 - 1.0).powi(2)) / (8.0 * k as f64 * x);
+            sum += term;
+            if term.abs() < 1e-16 {
+                break;
+            }
+        }
+        sum * (std::f64::consts::PI / (2.0 * x)).sqrt() * (-x).exp()
+    };
+    base
+}
+
+/// 第二类贝塞尔 Y_0(x) 的 x<8 级数：
+/// Y0 = (2/π)[(ln(x/2)+γ)J0 + Σ_{k≥1}(−1)^{k+1}H_k(x²/4)^k/(k!)²]
+fn bessel_y0_small(x: f64) -> f64 {
+    let z = x * x / 4.0;
+    let mut term = 1.0; // (x²/4)^k/(k!)²
+    let mut h = 0.0; // H_k
+    let mut s = 0.0;
+    for k in 1..=200 {
+        term *= z / (k as f64 * k as f64);
+        h += 1.0 / k as f64;
+        let add = (-1.0f64).powi((k + 1) as i32) * h * term;
+        s += add;
+        if add.abs() < s.abs() * 1e-16 {
+            break;
+        }
+    }
+    2.0 / std::f64::consts::PI * (((x / 2.0).ln() + EULER_GAMMA) * bessel_j(0, x) + s)
+}
+
+/// Y_1(x)=−Y_0'(x)，由上级数逐项求导得到；避免直接套 DLMF 式时的 γ 符号陷阱。
+fn bessel_y1_small(x: f64) -> f64 {
+    let z = x * x / 4.0;
+    let mut term = 1.0; // z^k/(k!)²
+    let mut h = 0.0;
+    let mut s = 0.0;
+    for k in 1..=200 {
+        term *= z / (k as f64 * k as f64);
+        h += 1.0 / k as f64;
+        // k/(k!)² = 1/(k!(k−1)!)，故相对 z^k/(k!)² 再乘 k
+        let add = (-1.0f64).powi((k + 1) as i32) * h * term * k as f64;
+        s += add;
+        if add.abs() < s.abs() * 1e-16 {
+            break;
+        }
+    }
+    2.0 / std::f64::consts::PI
+        * (((x / 2.0).ln() + EULER_GAMMA) * bessel_j(1, x)
+            - bessel_j(0, x) / x
+            - 2.0 * s / x)
+}
+
+/// 第二类贝塞尔 Y_n(x)：小 x 用 Y0/Y1 级数，大 x 用与 J 同 P/Q 的渐近展开，
+/// n≥2 用 Y_{n+1}=2n/x·Y_n−Y_{n−1} 递推。
+fn bessel_y(n: u32, x: f64) -> f64 {
+    if !x.is_finite() || x <= 0.0 {
+        return f64::NAN;
+    }
+    if n == 0 {
+        return if x < 8.0 {
+            bessel_y0_small(x)
+        } else {
+            bessel_y_asym(0, x)
+        };
+    }
+    if n == 1 {
+        return if x < 8.0 {
+            bessel_y1_small(x)
+        } else {
+            bessel_y_asym(1, x)
+        };
+    }
+    let (mut y0, mut y1) = if x < 8.0 {
+        (bessel_y0_small(x), bessel_y1_small(x))
+    } else {
+        (bessel_y_asym(0, x), bessel_y_asym(1, x))
+    };
+    for k in 1..n {
+        let y2 = 2.0 * k as f64 / x * y1 - y0;
+        y0 = y1;
+        y1 = y2;
+    }
+    y1
+}
+
+fn bessel_y_asym(n: u32, x: f64) -> f64 {
+    let mu = 4.0 * (n as f64) * (n as f64);
+    let mut p = 1.0;
+    let mut q = 0.0;
+    let mut prod = 1.0;
+    for k in 1..=12 {
+        prod *= (mu - (2.0 * k as f64 - 1.0).powi(2)) / (8.0 * k as f64 * x);
+        if k % 2 == 1 {
+            q += prod * (-1.0f64).powi(((k - 1) / 2) as i32);
+        } else {
+            p += prod * (-1.0f64).powi((k / 2) as i32);
+        }
+    }
+    let phase = x - (n as f64) * std::f64::consts::PI / 2.0 - std::f64::consts::FRAC_PI_4;
+    (2.0 / (std::f64::consts::PI * x)).sqrt() * (phase.sin() * p + phase.cos() * q)
 }
 
 // ---------------------------------------------------------------------------
@@ -8607,7 +8953,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "COT", "COTH", "SEC", "SECH", "CSC", "CSCH", "ACOT", "ACOTH", "CEILING.MATH", "FLOOR.MATH",
         "COMPLEX", "IMAGINARY", "IMREAL", "IMABS", "IMARGUMENT", "IMCONJUGATE", "IMSUM", "IMSUB", "IMPRODUCT", "IMDIV",
         "IMEXP", "IMLN", "IMLOG10", "IMLOG2", "IMSQRT", "IMSIN", "IMCOS", "IMSINH", "IMCOSH", "IMPOWER",
-        "IMTAN", "IMCOT", "IMSEC", "IMCSC", "IMSECH", "IMCSCH", "ISO.CEILING", "CEILING.PRECISE", "FLOOR.PRECISE", "GAMMA"
+        "IMTAN", "IMCOT", "IMSEC", "IMCSC", "IMSECH", "IMCSCH", "ISO.CEILING", "CEILING.PRECISE", "FLOOR.PRECISE", "GAMMA",
+        "BESSELI", "BESSELJ", "BESSELK", "BESSELY", "ERF.PRECISE", "ERFC.PRECISE", "GAUSS", "PHI", "WEIBULL", "WEIBULL.DIST"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -10551,6 +10898,53 @@ mod tests {
         assert_eq!(ev("GAMMA(-1)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("GAMMA(\"x\")"), Val::Err("#VALUE!".into()));
         assert_eq!(ev("GAMMA()"), Val::Err("#VALUE!".into()));
+    }
+
+    #[test]
+    fn eval_engineering_functions_phase3() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        // 贝塞尔四枚：与独立级数/积分参考值核对；阶数截断，负阶 #NUM!
+        assert!(close(ev("BESSELI(1.5,1)").as_num(), 0.9816664285779076));
+        assert!(close(ev("BESSELI(-1.5,1)").as_num(), -0.9816664285779076));
+        assert!(close(ev("BESSELI(2,0)").as_num(), 2.2795853023360673));
+        assert!(close(ev("BESSELJ(1.9,2)").as_num(), 0.3299257276923872));
+        assert!(close(ev("BESSELJ(0,0)").as_num(), 1.0));
+        assert!(close(ev("BESSELK(1.5,1)").as_num(), 0.2773878004568439));
+        assert!(close(ev("BESSELK(1,2)").as_num(), 1.6248388986351772)); // K₂(1)
+        assert!(close(ev("BESSELY(2.5,1)").as_num(), 0.1459181379667859));
+        assert!(close(ev("BESSELY(1,1)").as_num(), -0.7812128213002888));
+        assert!(close(ev("BESSELY(2.5,2.9)").as_num(), ev("BESSELY(2.5,2)").as_num()));
+        assert_eq!(ev("BESSELJ(1,-1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BESSELK(0,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BESSELY(-1,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BESSELI(\"x\",1)"), Val::Err("#VALUE!".into()));
+
+        // ERF.PRECISE / ERFC.PRECISE：单参，负 x 保号；与 ERF/ERFC 同口径
+        assert!(close(ev("ERF.PRECISE(0.745)").as_num(), ev("ERF(0.745)").as_num()));
+        assert!(close(ev("ERFC.PRECISE(0.745)").as_num(), ev("ERFC(0.745)").as_num()));
+        assert!(ev("ERF.PRECISE(-0.5)").as_num() < 0.0);
+        assert!(ev("ERFC.PRECISE(-0.5)").as_num() > 1.0);
+        assert_eq!(ev("ERF.PRECISE(\"x\")"), Val::Err("#VALUE!".into()));
+
+        // GAUSS / PHI：正态 CDF 中心化与密度
+        assert!(close(ev("GAUSS(2)").as_num(), 0.4772498680518208));
+        assert!(close(ev("GAUSS(0)").as_num(), 0.0));
+        assert!(close(ev("PHI(2)").as_num(), 0.05399096651318806));
+        assert!(close(ev("PHI(0)").as_num(), 0.3989422804014327));
+        assert_eq!(ev("PHI()"), Val::Err("#VALUE!".into()));
+
+        // WEIBULL / WEIBULL.DIST：分布函数与密度，同名双拼一致
+        assert!(close(ev("WEIBULL(2.5,1.5,2.5,TRUE)").as_num(), 0.6321205588285577));
+        assert!(close(ev("WEIBULL(2.5,1.5,2.5,FALSE)").as_num(), 0.2207276647028654));
+        assert_eq!(ev("WEIBULL.DIST(2.5,1.5,2.5,1)"), ev("WEIBULL(2.5,1.5,2.5,TRUE)"));
+        assert_eq!(ev("WEIBULL(-1,1.5,2.5,TRUE)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("WEIBULL(1,0,2.5,TRUE)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("WEIBULL(1,1.5,-2.5,TRUE)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("WEIBULL(1,1.5,2.5)"), Val::Err("#VALUE!".into()));
     }
 
     #[test]
