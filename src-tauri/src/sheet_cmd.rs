@@ -4190,6 +4190,235 @@ impl<'a> Parser<'a> {
                 })
             }
 
+            // --- v0.406 日期/财务/对数正态补充 ---
+            // DATEVALUE/TIMEVALUE：只认文本；DATEVALUE 取日期整数，TIMEVALUE 取当日小数。
+            "DATEVALUE" => {
+                match date_text_serial(scalars.first()) {
+                    Some(v) => Ok(Val::Num(v)),
+                    None => Ok(Val::Err("#VALUE!".into())),
+                }
+            }
+            "TIMEVALUE" => {
+                match time_text_frac(scalars.first()) {
+                    Some(v) => Ok(Val::Num(v)),
+                    None => Ok(Val::Err("#VALUE!".into())),
+                }
+            }
+            // DAYS360(start,end,[method])：美国口径 method=FALSE 时月末按 30 日、
+            // 结束为月末且开始非月末则顺延到次月 1 日；欧洲口径只把 31 日夹到 30 日。
+            "DAYS360" => {
+                let (Some(s), Some(e)) = (num_strict(scalars.first()), num_strict(scalars.get(1))) else {
+                    return Ok(Val::Err("#VALUE!".into()));
+                };
+                let (Some((sy, sm, mut sd)), Some((mut ey, mut em, mut ed))) =
+                    (serial_to_ymd(s.floor()), serial_to_ymd(e.floor()))
+                else {
+                    return Ok(Val::Err("#NUM!".into()));
+                };
+                let european = match scalars.get(2) {
+                    Some(Val::Bool(b)) => *b,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => false,
+                };
+                if european {
+                    if sd == 31 { sd = 30; }
+                    if ed == 31 { ed = 30; }
+                } else {
+                    let s_last = sd == days_in_month(sy, sm);
+                    let e_last = ed == days_in_month(ey, em);
+                    if s_last {
+                        sd = 30;
+                    }
+                    if e_last {
+                        if s_last {
+                            ed = 30;
+                        } else {
+                            em += 1;
+                            ed = 1;
+                            if em > 12 {
+                                em = 1;
+                                ey += 1;
+                            }
+                        }
+                    }
+                }
+                Ok(Val::Num((360 * (ey - sy) + 30 * (em as i32 - sm as i32) + ed as i32 - sd as i32) as f64))
+            }
+            // NETWORKDAYS.INTL(start,end,[weekend],[holidays])：weekend 支持数字码 1..7/11..17
+            // 或周一..周日 7 位串；start>end 返回负数。
+            "NETWORKDAYS.INTL" => {
+                let (Some(s), Some(e)) = (num_strict(scalars.first()), num_strict(scalars.get(1))) else {
+                    return Ok(Val::Err("#VALUE!".into()));
+                };
+                let (Some(lo), Some(hi)) = (serial_to_civil_days(s.floor()), serial_to_civil_days(e.floor())) else {
+                    return Ok(Val::Err("#NUM!".into()));
+                };
+                let Some(off) = intl_weekend(scalars.get(2)) else {
+                    return Ok(Val::Err("#NUM!".into()));
+                };
+                let hols: HashSet<i64> = args
+                    .get(3)
+                    .map(|a| a.vals())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|v| serial_to_civil_days(v.as_num().floor()))
+                    .collect();
+                let sign = if lo <= hi { 1i64 } else { -1 };
+                let (a, b) = if sign == 1 { (lo, hi) } else { (hi, lo) };
+                let mut count = 0i64;
+                let mut d = a;
+                while d <= b {
+                    let dow = (d + 4).rem_euclid(7) as usize;
+                    if !off[dow] && !hols.contains(&d) {
+                        count += 1;
+                    }
+                    d += 1;
+                }
+                Ok(Val::Num((sign * count) as f64))
+            }
+            // WORKDAY.INTL(start,days,[weekend],[holidays])：days=0 直接回 start（不校正）。
+            "WORKDAY.INTL" => {
+                let (Some(start), Some(days)) = (num_strict(scalars.first()), num_strict(scalars.get(1))) else {
+                    return Ok(Val::Err("#VALUE!".into()));
+                };
+                let Some(cur) = serial_to_civil_days(start.floor()) else {
+                    return Ok(Val::Err("#NUM!".into()));
+                };
+                let Some(off) = intl_weekend(scalars.get(2)) else {
+                    return Ok(Val::Err("#NUM!".into()));
+                };
+                if days == 0.0 {
+                    return Ok(Val::Num(start));
+                }
+                let hols: HashSet<i64> = args
+                    .get(3)
+                    .map(|a| a.vals())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|v| serial_to_civil_days(v.as_num().floor()))
+                    .collect();
+                let step = if days > 0.0 { 1i64 } else { -1 };
+                let mut left = days.abs() as i64;
+                let mut d = cur;
+                while left > 0 {
+                    d += step;
+                    let dow = (d + 4).rem_euclid(7) as usize;
+                    if !off[dow] && !hols.contains(&d) {
+                        left -= 1;
+                    }
+                }
+                let (y, m, day) = civil_from_days(d);
+                Ok(ymd_to_serial(y, m, day).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
+            }
+            // MIRR(values,finance_rate,reinvest_rate)：正流按再投资利率滚到末期、
+            // 负流按融资利率折到首期，几何平均期收益。
+            "MIRR" => {
+                let flows: Vec<f64> = args.first().map(|a| a.vals()).unwrap_or_default()
+                    .iter().map(|v| v.as_num()).collect();
+                let (Some(fr), Some(rr)) = (num_strict(scalars.get(1)), num_strict(scalars.get(2))) else {
+                    return Ok(Val::Err("#VALUE!".into()));
+                };
+                if flows.len() < 2 || fr <= -1.0 || rr <= -1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let n = flows.len() as i32;
+                let mut pos = 0.0;
+                let mut neg = 0.0;
+                for (i, cf) in flows.iter().enumerate() {
+                    if *cf > 0.0 {
+                        pos += cf / (1.0 + rr).powi(i as i32);
+                    } else if *cf < 0.0 {
+                        neg += cf / (1.0 + fr).powi(i as i32);
+                    }
+                }
+                if pos <= 0.0 || neg >= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let ratio = pos * (1.0 + rr).powi(n - 1) / -neg;
+                let r = ratio.powf(1.0 / (n - 1) as f64) - 1.0;
+                Ok(if r.is_finite() { Val::Num(r) } else { Val::Err("#NUM!".into()) })
+            }
+            // XNPV/XIRR：非等间隔现金流，按实际天数/365 贴现；日期必须与金额等长。
+            "XNPV" | "XIRR" => {
+                // XNPV 的首参是利率，XIRR 的首参是现金流；两者日期/金额位置不同。
+                let (fi, di) = if u == "XNPV" { (1usize, 2usize) } else { (0usize, 1usize) };
+                let flows: Vec<f64> = args.get(fi).map(|a| a.vals()).unwrap_or_default()
+                    .iter().map(|v| v.as_num()).collect();
+                let dates: Vec<f64> = args.get(di).map(|a| a.vals()).unwrap_or_default()
+                    .iter().map(|v| v.as_num()).collect();
+                if flows.is_empty() || flows.len() != dates.len() {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let mut days = Vec::with_capacity(dates.len());
+                for d in &dates {
+                    match serial_to_civil_days(d.floor()) {
+                        Some(v) => days.push(v),
+                        None => return Ok(Val::Err("#NUM!".into())),
+                    }
+                }
+                let base = days[0];
+                let npv = |r: f64| -> f64 {
+                    if r <= -1.0 {
+                        return f64::NAN;
+                    }
+                    flows.iter().zip(days.iter())
+                        .map(|(cf, d)| cf / (1.0 + r).powf((*d - base) as f64 / 365.0))
+                        .sum()
+                };
+                if u == "XNPV" {
+                    let rate = match num_strict(scalars.first()) {
+                        Some(v) => v,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    };
+                    let v = npv(rate);
+                    Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+                } else {
+                    let guess = num_strict(scalars.get(2)).unwrap_or(0.1);
+                    Ok(solve_root(npv, guess).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
+                }
+            }
+            // LOGINV(p,mean,sd)=exp(mean+sd·z(p))；LOGNORMDIST 默认累计，可传第 4 参 FALSE 取密度。
+            "LOGINV" => {
+                let (Some(p), Some(mean), Some(sd)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else {
+                    return Ok(Val::Err("#VALUE!".into()));
+                };
+                if p <= 0.0 || p >= 1.0 || sd <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let v = (mean + sd * stat_normsinv(p)).exp();
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "LOGNORMDIST" => {
+                let (Some(x), Some(mean), Some(sd)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else {
+                    return Ok(Val::Err("#VALUE!".into()));
+                };
+                if x <= 0.0 || sd <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let z = (x.ln() - mean) / sd;
+                let cum = match scalars.get(3) {
+                    Some(Val::Bool(b)) => *b,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => true,
+                };
+                let v = if cum {
+                    stat_normal_cdf(z)
+                } else {
+                    (-z * z / 2.0).exp() / (x * sd * (2.0 * std::f64::consts::PI).sqrt())
+                };
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -4590,6 +4819,62 @@ fn ymd_to_serial(y: i32, m: u32, d: u32) -> Option<f64> {
 /// 判星期（(civil+4)%7，0=周日）与工作日循环用；虚构的序列号 60 会落到前一真实日。
 fn serial_to_civil_days(serial: f64) -> Option<i64> {
     serial_to_ymd(serial).map(|(y, m, d)| days_from_civil(y, m, d))
+}
+
+/// v0.406：WORKDAY.INTL / NETWORKDAYS.INTL 的周末口径。
+/// 返回 [周日..周六] 是否为休息日；数字码 1=周六日、2=周日一…7=周五六，
+/// 11=仅周日…17=仅周六；字符串按周一..周日 7 位，'1' 表示休息。
+fn intl_weekend(v: Option<&Val>) -> Option<[bool; 7]> {
+    let mut off = [false; 7];
+    match v {
+        None => {
+            off[0] = true;
+            off[6] = true;
+        }
+        Some(Val::Str(s)) => {
+            let t = s.trim();
+            if t.chars().count() != 7 || !t.chars().all(|c| c == '0' || c == '1') {
+                return None;
+            }
+            for (i, c) in t.chars().enumerate() {
+                if c == '1' {
+                    off[(i + 1) % 7] = true; // i=0 周一 → dow=1；i=6 周日 → dow=0
+                }
+            }
+        }
+        Some(other) => {
+            let code = num_strict(Some(other))?.trunc();
+            if (1.0..=7.0).contains(&code) {
+                let n = code as usize;
+                off[(n + 5) % 7] = true;
+                off[(n + 6) % 7] = true;
+            } else if (11.0..=17.0).contains(&code) {
+                off[(code - 11.0) as usize] = true;
+            } else {
+                return None;
+            }
+        }
+    }
+    Some(off)
+}
+
+/// v0.406：日期文本 → Excel 序列号；先试纯日期，再试带时间的日期串（取整数部分）。
+fn date_text_serial(v: Option<&Val>) -> Option<f64> {
+    match v {
+        Some(Val::Str(s)) => {
+            let t = s.trim();
+            value_parse_date(t).or_else(|| value_parse_datetime(t).map(|x| x.floor()))
+        }
+        _ => None,
+    }
+}
+
+/// v0.406：时间文本 → 当日小数；必须含冒号，避免把纯日期串当 0 点。
+fn time_text_frac(v: Option<&Val>) -> Option<f64> {
+    match v {
+        Some(Val::Str(s)) if s.contains(':') => value_parse_datetime(s.trim()).map(|x| x.fract()),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -8954,7 +9239,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "COMPLEX", "IMAGINARY", "IMREAL", "IMABS", "IMARGUMENT", "IMCONJUGATE", "IMSUM", "IMSUB", "IMPRODUCT", "IMDIV",
         "IMEXP", "IMLN", "IMLOG10", "IMLOG2", "IMSQRT", "IMSIN", "IMCOS", "IMSINH", "IMCOSH", "IMPOWER",
         "IMTAN", "IMCOT", "IMSEC", "IMCSC", "IMSECH", "IMCSCH", "ISO.CEILING", "CEILING.PRECISE", "FLOOR.PRECISE", "GAMMA",
-        "BESSELI", "BESSELJ", "BESSELK", "BESSELY", "ERF.PRECISE", "ERFC.PRECISE", "GAUSS", "PHI", "WEIBULL", "WEIBULL.DIST"
+        "BESSELI", "BESSELJ", "BESSELK", "BESSELY", "ERF.PRECISE", "ERFC.PRECISE", "GAUSS", "PHI", "WEIBULL", "WEIBULL.DIST",
+        "DATEVALUE", "TIMEVALUE", "DAYS360", "WORKDAY.INTL", "NETWORKDAYS.INTL", "MIRR", "XNPV", "XIRR", "LOGINV", "LOGNORMDIST"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -10945,6 +11231,74 @@ mod tests {
         assert_eq!(ev("WEIBULL(1,0,2.5,TRUE)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("WEIBULL(1,1.5,-2.5,TRUE)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("WEIBULL(1,1.5,2.5)"), Val::Err("#VALUE!".into()));
+    }
+
+    #[test]
+    fn eval_date_finance_lognormal_phase4() {
+        let d = |y, m, day| ymd_to_serial(y, m, day).unwrap();
+        let s = session(vec![
+            (0, 0, json!(d(2026, 1, 5)), None),  // A1 周一
+            (0, 1, json!(d(2026, 1, 6)), None),  // B1 周二
+            (0, 2, json!(d(2026, 1, 9)), None),  // C1 周五
+            (2, 0, json!(-120000.0), None),      // A3:F3 MIRR 现金流
+            (2, 1, json!(39000.0), None),
+            (2, 2, json!(30000.0), None),
+            (2, 3, json!(21000.0), None),
+            (2, 4, json!(37000.0), None),
+            (2, 5, json!(46000.0), None),
+            (3, 0, json!(d(2008, 1, 1)), None),  // A4:D4 XNPV/XIRR 日期
+            (3, 1, json!(d(2008, 3, 1)), None),
+            (3, 2, json!(d(2008, 10, 30)), None),
+            (3, 3, json!(d(2009, 2, 15)), None),
+            (4, 0, json!(-10000.0), None),       // A5:D5 XNPV/XIRR 现金流
+            (4, 1, json!(2750.0), None),
+            (4, 2, json!(4250.0), None),
+            (4, 3, json!(3250.0), None),
+            (5, 0, json!(d(2026, 1, 7)), None),  // A6 假日（周三）
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-8;
+
+        // DATEVALUE / TIMEVALUE：只认文本，日期取整数、时间取当日小数
+        assert_eq!(ev(r#"DATEVALUE("2026-01-05")"#), ev("A1"));
+        assert_eq!(ev(r#"DATEVALUE("1/5/2026")"#), ev("A1"));
+        assert_eq!(ev(r#"TIMEVALUE("13:30:00")"#), Val::Num(0.5625));
+        assert_eq!(ev(r#"TIMEVALUE("3:30 PM")"#), Val::Num(0.6458333333333334));
+        assert_eq!(ev("DATEVALUE(1)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(r#"TIMEVALUE("2026-01-05")"#), Val::Err("#VALUE!".into()));
+
+        // DAYS360：美国口径月末顺延，欧洲口径只夹 31 日
+        assert_eq!(ev("DAYS360(DATE(2026,1,1),DATE(2026,2,28))").as_num(), 60.0);
+        assert_eq!(ev("DAYS360(DATE(2026,1,1),DATE(2026,2,28),TRUE)").as_num(), 57.0);
+        assert_eq!(ev("DAYS360(DATE(2026,1,31),DATE(2026,2,28))").as_num(), 30.0);
+
+        // INTL 工作日：数字码、单日码与 7 位串三套口径；含假日
+        assert_eq!(ev("NETWORKDAYS.INTL(A1,C1)").as_num(), 5.0);
+        assert_eq!(ev("NETWORKDAYS.INTL(A1,C1,12)").as_num(), 4.0); // 周一休
+        assert_eq!(ev(r#"NETWORKDAYS.INTL(A1,C1,"0000011")"#).as_num(), 5.0);
+        assert_eq!(ev("NETWORKDAYS.INTL(A1,C1,1,A6:A6)").as_num(), 4.0);
+        assert_eq!(ev("WORKDAY.INTL(C1,1)"), ev("DATE(2026,1,12)"));
+        assert_eq!(ev("WORKDAY.INTL(C1,1,12)"), ev("DATE(2026,1,10)")); // 周六
+        assert_eq!(ev("WORKDAY.INTL(A1,0)"), ev("A1"));
+        assert_eq!(ev("NETWORKDAYS.INTL(A1,C1,99)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev(r#"WORKDAY.INTL(A1,1,"01")"#), Val::Err("#NUM!".into()));
+
+        // MIRR / XNPV / XIRR：非等间隔现金流
+        assert!(close(ev("MIRR(A3:F3,0.1,0.12)").as_num(), 0.1260941303659051));
+        assert!(close(ev("XNPV(0.09,A5:D5,A4:D4)").as_num(), -382.66007140899865));
+        assert!(close(ev("XIRR(A5:D5,A4:D4)").as_num(), 0.0337913776450417));
+        assert_eq!(ev("XNPV(-1,A5:D5,A4:D4)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("MIRR(A3:F3,0.1)"), Val::Err("#VALUE!".into()));
+
+        // LOGINV / LOGNORMDIST：中位数 exp(mean)=1，累计与密度互补口径
+        assert_eq!(ev("LOGINV(0.5,0,1)"), Val::Num(1.0));
+        assert!(close(ev("LOGINV(0.5,0,0.8)").as_num(), 1.0));
+        assert!(close(ev("LOGNORMDIST(1,0,0.8)").as_num(), 0.5));
+        assert!(close(ev("LOGNORMDIST(1,0,0.8,FALSE)").as_num(), 1.0 / (0.8 * (2.0 * std::f64::consts::PI).sqrt())));
+        assert_eq!(ev("LOGINV(0,0,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("LOGNORMDIST(-1,0,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("LOGNORMDIST(1,0,0)"), Val::Err("#NUM!".into()));
     }
 
     #[test]

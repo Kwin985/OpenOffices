@@ -145,7 +145,7 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 280 枚', fnList.length >= 280, `实得 ${fnList.length}`)
+  check('functions 扩到 290 枚', fnList.length >= 290, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
   check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH/XLOOKUP', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH', 'XLOOKUP'].every((x) => fnList.includes(x)))
   check('functions 含日期时间补全 TIME/HOUR/MINUTE/SECOND/TODAY/NOW/WEEKNUM/NETWORKDAYS/WORKDAY/YEARFRAC', ['TIME', 'HOUR', 'MINUTE', 'SECOND', 'TODAY', 'NOW', 'WEEKNUM', 'NETWORKDAYS', 'WORKDAY', 'YEARFRAC'].every((x) => fnList.includes(x)))
@@ -164,6 +164,7 @@ if (binExists) {
   check('functions 含方向45 复数族 COMPLEX/IMAGINARY/IMREAL/IMABS/IMARGUMENT/IMCONJUGATE/IMSUM/IMSUB/IMPRODUCT/IMDIV', ['COMPLEX', 'IMAGINARY', 'IMREAL', 'IMABS', 'IMARGUMENT', 'IMCONJUGATE', 'IMSUM', 'IMSUB', 'IMPRODUCT', 'IMDIV'].every((x) => fnList.includes(x)))
   check('functions 含方向47 复数收尾+取整新版+GAMMA', ['IMTAN', 'IMCOT', 'IMSEC', 'IMCSC', 'IMSECH', 'IMCSCH', 'ISO.CEILING', 'CEILING.PRECISE', 'FLOOR.PRECISE', 'GAMMA'].every((x) => fnList.includes(x)))
   check('functions 含方向48 贝塞尔/误差/正态/威布尔', ['BESSELI', 'BESSELJ', 'BESSELK', 'BESSELY', 'ERF.PRECISE', 'ERFC.PRECISE', 'GAUSS', 'PHI', 'WEIBULL', 'WEIBULL.DIST'].every((x) => fnList.includes(x)))
+  check('functions 含方向49 日期/财务/对数正态', ['DATEVALUE', 'TIMEVALUE', 'DAYS360', 'WORKDAY.INTL', 'NETWORKDAYS.INTL', 'MIRR', 'XNPV', 'XIRR', 'LOGINV', 'LOGNORMDIST'].every((x) => fnList.includes(x)))
   check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
   check('functions 含多条件聚合 COUNTIFS/SUMIFS/AVERAGEIF', ['COUNTIFS', 'SUMIFS', 'AVERAGEIF'].every((x) => fnList.includes(x)))
   check('functions 含文本族 FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T', ['FIND', 'SEARCH', 'SUBSTITUTE', 'REPLACE', 'REPT', 'EXACT', 'TEXTJOIN', 'T'].every((x) => fnList.includes(x)))
@@ -937,6 +938,36 @@ if (binExists) {
   check('WEIBULL(2.5,1.5,2.5,FALSE) ≈0.22073', closeM(evalLf('=WEIBULL(2.5,1.5,2.5,FALSE)'), 0.2207276647028654))
   check('WEIBULL.DIST 与 WEIBULL 同值', evalLf('=WEIBULL.DIST(2.5,1.5,2.5,1)') === evalLf('=WEIBULL(2.5,1.5,2.5,TRUE)'))
   check('WEIBULL 形状为 0 报 #NUM!', evalLf('=WEIBULL(1,0,2.5,TRUE)')?.error === '#NUM!')
+
+  // --- v0.406 日期/财务/对数正态补充 ---
+  const serialOf = (y, m, day) => Math.round((Date.UTC(y, m - 1, day) - Date.UTC(1899, 11, 30)) / 86400000)
+  check('DATEVALUE("2026-01-05") =DATE(2026,1,5)', evalLf('=DATEVALUE("2026-01-05")') === serialOf(2026, 1, 5))
+  check('TIMEVALUE("13:30:00") =0.5625', evalLf('=TIMEVALUE("13:30:00")') === 0.5625)
+  check('DATEVALUE(1) #VALUE!', evalLf('=DATEVALUE(1)')?.error === '#VALUE!')
+  check('DAYS360 美国口径 =60', evalLf('=DAYS360(DATE(2026,1,1),DATE(2026,2,28))') === 60)
+  check('DAYS360 欧洲口径 =57', evalLf('=DAYS360(DATE(2026,1,1),DATE(2026,2,28),TRUE)') === 57)
+  check('NETWORKDAYS.INTL 默认周末 =5', evalLf('=NETWORKDAYS.INTL(DATE(2026,1,5),DATE(2026,1,9))') === 5)
+  check('NETWORKDAYS.INTL 周一休 =4', evalLf('=NETWORKDAYS.INTL(DATE(2026,1,5),DATE(2026,1,9),12)') === 4)
+  check('NETWORKDAYS.INTL 串口径 =5', evalLf('=NETWORKDAYS.INTL(DATE(2026,1,5),DATE(2026,1,9),"0000011")') === 5)
+  check('WORKDAY.INTL 周五+1 =下周一', evalLf('=WORKDAY.INTL(DATE(2026,1,9),1)') === serialOf(2026, 1, 12))
+  check('WORKDAY.INTL 周一休跳周六', evalLf('=WORKDAY.INTL(DATE(2026,1,9),1,12)') === serialOf(2026, 1, 10))
+  check('NETWORKDAYS.INTL 非法码 #NUM!', evalLf('=NETWORKDAYS.INTL(DATE(2026,1,5),DATE(2026,1,9),99)')?.error === '#NUM!')
+
+  const finFx = await makeXlsx()
+  run(['write', finFx, 'Sheet1', 'A1:D1', JSON.stringify([[-10000, 2750, 4250, 3250]])])
+  run(['write', finFx, 'Sheet1', 'A2:D2', JSON.stringify([[serialOf(2008, 1, 1), serialOf(2008, 3, 1), serialOf(2008, 10, 30), serialOf(2009, 2, 15)]])])
+  const evalFin = (f) => JSON.parse(run(['eval', finFx, 'Sheet1', f]).stdout || '{}').result
+  check('XNPV(0.09) ≈-382.66', closeM(evalFin('=XNPV(0.09,A1:D1,A2:D2)'), -382.66007140899865))
+  check('XIRR ≈0.03379', closeM(evalFin('=XIRR(A1:D1,A2:D2)'), 0.0337913776450417))
+  check('XNPV(-1) #NUM!', evalFin('=XNPV(-1,A1:D1,A2:D2)')?.error === '#NUM!')
+
+  const mirrFx = await makeXlsx()
+  run(['write', mirrFx, 'Sheet1', 'A1:F1', JSON.stringify([[-120000, 39000, 30000, 21000, 37000, 46000]])])
+  const evalMirr = (f) => JSON.parse(run(['eval', mirrFx, 'Sheet1', f]).stdout || '{}').result
+  check('MIRR ≈0.12609', closeM(evalMirr('=MIRR(A1:F1,0.1,0.12)'), 0.1260941303659051))
+  check('LOGINV(0.5,0,1) =1', evalLf('=LOGINV(0.5,0,1)') === 1)
+  check('LOGNORMDIST(1,0,0.8) =0.5', closeM(evalLf('=LOGNORMDIST(1,0,0.8)'), 0.5))
+  check('LOGINV(0,0,1) #NUM!', evalLf('=LOGINV(0,0,1)')?.error === '#NUM!')
 
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()
