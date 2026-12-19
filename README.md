@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 297 | 223,172 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 300 | 223,674 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,28 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.402 —— 对标 GridCraft 方向 45：复数族基础 10 枚（本轮不占版本号）
+
+复数函数此前整族空白。这一轮补 10 枚基础（构造/分量/极坐标/共轭/四则），函数 240 → 250，
+命令 51 条不变。全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **构造与分量 3 枚**：`COMPLEX(real,[imaginary],[suffix])`（实部必填走 num_strict、虚部缺省 0；
+  suffix 仅小写 i/j、缺省 i，其余 #VALUE!）、`IMAGINARY`、`IMREAL`。
+- **极坐标与共轭 3 枚**：`IMABS`（hypot 防溢出）、`IMARGUMENT`（atan2，零复数 #DIV/0!）、
+  `IMCONJUGATE`（输出沿用首参 i/j 后缀）。
+- **四则 4 枚**：`IMSUM`（多参）、`IMSUB` / `IMDIV`（恰两参）、`IMPRODUCT`（多参）；
+  IMDIV 分母 0 报 #NUM!（与 IMARGUMENT 的 #DIV/0! 口径区分）。
+- **纯函数解析层**：`parse_complex`（`&str → Option<(f64,f64)>`，支持 a+bi / a+bj / 纯 i / 纯数字，
+  不引入复数类型或新依赖）、`format_complex`（复刻 Excel 的 0 / ±1 系数省略规则：
+  `3-1i → 3-i`、`0+1i → i`、`0+0i → 0`）。
+- **守卫**：新增 Rust 单测 `eval_complex_functions_phase4`（58 条断言：parse_complex 16 档、
+  format_complex 11 档、COMPLEX 13 档、分量/极坐标/共轭 15 档、四则 9 档、错误口径 8 档）；全量
+  `cargo test --lib` **238 passed + 15 ignored**（上轮 237+15，+1 用例）；`test-sheet-cli.mjs` **777/777**（758+19 条断言）（函数计数 250）；
+  `check-all --skip-slow` **13/13 全绿**（27m08s：干净树 tsc+vite 365.5s、docx 保真账 488.9s、pptx 128.3s、docx 往返 130.3s、xlsx 往返 104.5s、ODS 往返 100.1s、Rust lib 27.0s、命令层端到端 281.7s，五本账 md5 未动）。版本四枚仍 0.356.0。
+- **诚实边界**：不校验多参后缀一致性（Excel 的 IMDIV("3+4i","1-2j") 报 #VALUE!，本版按各自后缀
+  解析、输出沿用首参）；`IMSUB`/`IMDIV` 多余参数 #VALUE!；复数运算溢出走 f64 的 inf 不报 #NUM!；
+  IMSQRT/IMPOWER/IMLN/IMEXP/IM正弦族留待下轮。
 
 ## 发行说明：v0.401 —— 对标 GridCraft 方向 44：三角补齐——倒数/反三角剩余 8 枚与取整新版 CEILING.MATH/FLOOR.MATH（本轮不占版本号）
 

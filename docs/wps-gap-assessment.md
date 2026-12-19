@@ -1887,3 +1887,26 @@ TEXT 21、VALUE 12、PROPER 3、TEXTBEFORE/TEXTAFTER 10、ROMAN 11、ARABIC 6、
 **诚实边界**：倒数三角直接按 1/f 计算（SECH/CSCH 对极大 x 走 cosh/sinh 溢出为 inf → 0，不报 #NUM!）；SEC/CSC 的「π/2」按 f64 值而非精确角（SEC(PI()/2) 为有限大数而非 #DIV/0!）；mode 截断取整；significance 符号忽略（与 Excel 文档「符号被忽略」同口径）；ISO.CEILING / CEILING.PRECISE / FLOOR.PRECISE 与复数族仍未做（下轮候选）。
 
 **守卫**：Rust 单测新增 `eval_trig_and_math_phase4`（40 条断言：倒数三角 12 含除零、ACOT/ACOTH 8 含值域与定义域、CEILING.MATH 8 含 MS 文档示例与 significance 0/负号、FLOOR.MATH 8 含文档示例与 0.3/0.1 修正、非数值/缺参 4），全量 `cargo test --lib` **237 passed + 15 ignored**（上轮 236+15，+1 用例）；`test-sheet-cli.mjs` **758/758**（731+27 条断言）（函数计数 240）；`check-all --skip-slow` **13/13 全绿**（6m55s：干净树 tsc+vite 40.9s、docx 保真账 48.7s、pptx 47.0s、docx 往返 49.5s、xlsx 往返 39.7s、ODS 往返 39.5s、Rust lib 4.9s、命令层端到端 144.6s，五本账 md5 未动）。版本四枚仍 0.356.0。
+
+## 六十一、对标 GridCraft 方向 45：复数族基础——构造/分量/极坐标/共轭/四则（v0.402）
+
+复数函数此前整族空白。这一轮补 10 枚基础（构造 1、分量 2、极坐标 2、共轭 1、四则 4），
+函数 240 → 250（命令 51 条不变）。刻意不引入复数类型或新依赖，只在解析边界把字符串拆成两个 f64。
+
+**落地**：`sheet_cmd.rs` 新增 `COMPLEX(real,[imaginary],[suffix])`（实部必填走 num_strict、虚部缺省 0，
+suffix 仅小写 i/j、缺省 i，其余 #VALUE!）、`IMAGINARY`/`IMREAL`（分量）、`IMABS`（hypot 防溢出）、
+`IMARGUMENT`（atan2，零复数 #DIV/0!，与 MS 文档一致）、`IMCONJUGATE`（输出沿用首参 i/j 后缀）、
+`IMSUM`（多参）、`IMSUB`/`IMDIV`（恰两参）、`IMPRODUCT`（多参）；IMDIV 用共轭 trick
+`(a+bi)/(c+di)=[(ac+bd)+(bc-ad)i]/(c²+d²)`，分母 0 报 #NUM!（与 IMARGUMENT 的 #DIV/0! 区分）。
+新增两个纯函数 helper：`parse_complex`（`&str → Option<(f64,f64)>`，支持 a+bi / a+bj / 纯 i / 纯数字 /
+指数系数，无后缀、非法系数、非有限值一律 None）与 `format_complex`（复刻 Excel 的 0 / ±1 系数省略：
+`0+0i→0`、`0+1i→i`、`3-1i→3-i`、`0-4i→-4i`）。
+
+**诚实边界**：不校验多参后缀一致性（Excel 的 IMDIV("3+4i","1-2j") 报 #VALUE!，本版按各自后缀解析、
+输出沿用首参）；`IMSUB`/`IMDIV` 多余参数 #VALUE!；复数运算溢出走 f64 的 inf 不报 #NUM!；
+IMSQRT/IMPOWER/IMLN/IMLOG/IMEXP/IM正弦族留待下轮。
+
+**守卫**：Rust 单测新增 `eval_complex_functions_phase4`（58 条断言：parse_complex 16 档含纯 i/j 与非法形式、
+format_complex 11 档、COMPLEX 13 档含大写后缀、分量/极坐标/共轭 15 档、四则 9 档、错误口径 8 档），
+全量 `cargo test --lib` **238 passed + 15 ignored**（上轮 237+15，+1 用例）；`test-sheet-cli.mjs` **777/777**（758+19 条断言）（函数计数 250）；
+`check-all --skip-slow` **13/13 全绿**（27m08s：干净树 tsc+vite 365.5s、docx 保真账 488.9s、pptx 128.3s、docx 往返 130.3s、xlsx 往返 104.5s、ODS 往返 100.1s、Rust lib 27.0s、命令层端到端 281.7s，五本账 md5 未动）。版本四枚仍 0.356.0。

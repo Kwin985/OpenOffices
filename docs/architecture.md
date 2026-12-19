@@ -295,3 +295,6 @@ v0.400（方向 43，文本转换与计数补齐）：`sheet_cmd.rs` 新增 `TEX
 
 
 v0.401（方向 44，三角补齐 + 取整新版）：`sheet_cmd.rs` 新增 `COT`/`COTH`/`SEC`/`SECH`/`CSC`/`CSCH`（直接 1/f，分母为 0 #DIV/0!）、`ACOT`（π/2−atan(x)，值域 (0,π)）/`ACOTH`（atanh(1/x)，|x|>1 之外 #NUM!）、`CEILING.MATH`/`FLOOR.MATH`（num_strict 取数、significance 缺省 1 符号忽略且 0→0、负数 CEILING.MATH 默认朝零而 FLOOR.MATH 默认远离零、mode 非零反向；商经 `math_snap_int` 做「接近整数」修正，FLOOR.MATH(0.3,0.1)=0.3）；函数 230→240、命令 51 条不变，单测 +1（eval_trig_and_math_phase4，40 断言）。
+
+
+v0.402（方向 45，复数族基础）：`sheet_cmd.rs` 新增 `COMPLEX`/`IMAGINARY`/`IMREAL`/`IMABS`/`IMARGUMENT`/`IMCONJUGATE`/`IMSUM`/`IMSUB`/`IMPRODUCT`/`IMDIV`；新增纯函数 `parse_complex`(`&str→Option<(f64,f64)>`，支持 a+bi/a+bj/纯 i/纯数字/指数系数) 与 `format_complex`（复刻 Excel 0/±1 系数省略规则）；IMARGUMENT 零复数 #DIV/0!、IMDIV 分母 0 #NUM!；函数 240→250、命令 51 条不变，单测 +1（eval_complex_functions_phase4，58 断言）。
