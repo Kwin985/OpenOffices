@@ -4419,6 +4419,143 @@ impl<'a> Parser<'a> {
                 Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
             }
 
+            // v0.407 统计分布族：GAMMADIST/GAMMAINV、BETADIST、CHIDIST/CHIINV、
+            // TDIST、FDIST、HYPGEOMDIST、NEGBINOMDIST、CONFIDENCE。
+            "GAMMADIST" => {
+                let (Some(x), Some(a), Some(b)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                if x < 0.0 || a <= 0.0 || b <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let cum = match scalars.get(3) {
+                    Some(Val::Bool(c)) => *c,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => true,
+                };
+                let v = if cum {
+                    stat_gamma_p(a, x / b)
+                } else if x == 0.0 {
+                    if a > 1.0 { 0.0 } else if (a - 1.0).abs() < 1e-15 { 1.0 / b } else { return Ok(Val::Err("#NUM!".into())); }
+                } else {
+                    ((a - 1.0) * x.ln() - x / b - a * b.ln() - stat_lgamma(a)).exp()
+                };
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "GAMMAINV" => {
+                let (Some(p), Some(a), Some(b)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                if p <= 0.0 || p >= 1.0 || a <= 0.0 || b <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let v = b * stat_gamma_inv_p(a, p);
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "BETADIST" => {
+                let (Some(x), Some(a), Some(b)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let lo = match scalars.get(3) { Some(v) => num_strict(Some(v)), None => Some(0.0) };
+                let hi = match scalars.get(4) { Some(v) => num_strict(Some(v)), None => Some(1.0) };
+                let (Some(lo), Some(hi)) = (lo, hi) else { return Ok(Val::Err("#VALUE!".into())); };
+                if a <= 0.0 || b <= 0.0 || hi <= lo {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let xn = (x - lo) / (hi - lo);
+                if xn < 0.0 || xn > 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(stat_beta_inc(a, b, xn)))
+            }
+            "CHIDIST" => {
+                let (Some(x), Some(df)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = df.floor();
+                if x < 0.0 || df < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(stat_gamma_q(df / 2.0, x / 2.0)))
+            }
+            "CHIINV" => {
+                let (Some(p), Some(df)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = df.floor();
+                if p <= 0.0 || p >= 1.0 || df < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                // CHIINV(p,df) = 右尾概率 p 对应的临界值：Q(df/2, x/2)=p ⇒ P(df/2, x/2)=1−p。
+                let v = 2.0 * stat_gamma_inv_p(df / 2.0, 1.0 - p);
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "TDIST" => {
+                let (Some(x), Some(df), Some(tails)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = df.floor();
+                let tails = tails.floor();
+                if x < 0.0 || df < 1.0 || (tails != 1.0 && tails != 2.0) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                // 右尾 = ½·I_{df/(df+x²)}(df/2, 1/2)；双尾翻倍。
+                let ib = stat_beta_inc(df / 2.0, 0.5, df / (df + x * x));
+                Ok(Val::Num(if tails == 1.0 { 0.5 * ib } else { ib }))
+            }
+            "FDIST" => {
+                let (Some(x), Some(df1), Some(df2)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df1 = df1.floor();
+                let df2 = df2.floor();
+                if x < 0.0 || df1 < 1.0 || df2 < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(stat_beta_inc(df2 / 2.0, df1 / 2.0, df2 / (df2 + df1 * x))))
+            }
+            "HYPGEOMDIST" => {
+                let (Some(k), Some(n), Some(kp), Some(np)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                    num_strict(scalars.get(2)), num_strict(scalars.get(3)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let (k, n, kp, np) = (k.floor(), n.floor(), kp.floor(), np.floor());
+                if k < 0.0 || n < 0.0 || kp < 0.0 || np < 0.0 || k > kp || n > np || k > n || kp > np
+                    || k + (np - kp) < n || n - k > np - kp {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                // C(kp,k)·C(np−kp, n−k)/C(np,n)，走 lgamma 避免阶乘溢出。
+                let lg = stat_lgamma(kp + 1.0) - stat_lgamma(k + 1.0) - stat_lgamma(kp - k + 1.0)
+                    + stat_lgamma(np - kp + 1.0) - stat_lgamma(n - k + 1.0) - stat_lgamma(np - kp - (n - k) + 1.0)
+                    - (stat_lgamma(np + 1.0) - stat_lgamma(n + 1.0) - stat_lgamma(np - n + 1.0));
+                Ok(Val::Num(lg.exp()))
+            }
+            "NEGBINOMDIST" => {
+                let (Some(k), Some(r), Some(p)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let r = r.floor();
+                if k < 0.0 || k.floor() != k || r < 1.0 || p <= 0.0 || p >= 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                // C(k+r−1,k)·p^r·(1−p)^k
+                let lg = stat_lgamma(k + r) - stat_lgamma(k + 1.0) - stat_lgamma(r)
+                    + r * p.ln() + k * (1.0 - p).ln();
+                Ok(Val::Num(lg.exp()))
+            }
+            "CONFIDENCE" => {
+                let (Some(alpha), Some(sd), Some(n)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                if alpha <= 0.0 || alpha >= 1.0 || sd < 0.0 || n <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(stat_normsinv(1.0 - alpha / 2.0) * sd / n.sqrt()))
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -5301,6 +5438,65 @@ fn stat_erfc(x: f64) -> f64 {
     } else {
         q
     }
+}
+
+/// v0.407：正则化不完全 beta 的 Lentz 连分式（Numerical Recipes betacf）。
+fn stat_beta_cf(a: f64, b: f64, x: f64) -> f64 {
+    let fpmin = 1e-300;
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < fpmin { d = fpmin; }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..=500 {
+        let m2 = (2 * m) as f64;
+        let mf = m as f64;
+        let mut aa = mf * (b - mf) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < fpmin { d = fpmin; }
+        c = 1.0 + aa / c;
+        if c.abs() < fpmin { c = fpmin; }
+        d = 1.0 / d;
+        h *= d * c;
+        aa = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < fpmin { d = fpmin; }
+        c = 1.0 + aa / c;
+        if c.abs() < fpmin { c = fpmin; }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < 1e-15 { break; }
+    }
+    h
+}
+
+/// v0.407：正则化不完全 beta I_x(a,b)。x<(a+1)/(a+b+2) 走连分式，否则取补。
+fn stat_beta_inc(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 { return 0.0; }
+    if x >= 1.0 { return 1.0; }
+    let bt = (stat_lgamma(a + b) - stat_lgamma(a) - stat_lgamma(b)
+        + a * x.ln() + b * (1.0 - x).ln()).exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        bt * stat_beta_cf(a, b, x) / a
+    } else {
+        1.0 - bt * stat_beta_cf(b, a, 1.0 - x) / b
+    }
+}
+
+/// v0.407：求 t 使 P(a,t)=p（GAMMAINV/CHIINV 共用），单调二分。
+fn stat_gamma_inv_p(a: f64, p: f64) -> f64 {
+    let mut hi = 1.0_f64.max(a + 10.0 * a.sqrt() + 10.0);
+    while stat_gamma_p(a, hi) < p && hi < 1e12 { hi *= 2.0; }
+    let mut lo = 0.0;
+    for _ in 0..200 {
+        let mid = (lo + hi) / 2.0;
+        if stat_gamma_p(a, mid) < p { lo = mid; } else { hi = mid; }
+    }
+    (lo + hi) / 2.0
 }
 
 // ---------------------------------------------------------------------------
@@ -9240,7 +9436,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "IMEXP", "IMLN", "IMLOG10", "IMLOG2", "IMSQRT", "IMSIN", "IMCOS", "IMSINH", "IMCOSH", "IMPOWER",
         "IMTAN", "IMCOT", "IMSEC", "IMCSC", "IMSECH", "IMCSCH", "ISO.CEILING", "CEILING.PRECISE", "FLOOR.PRECISE", "GAMMA",
         "BESSELI", "BESSELJ", "BESSELK", "BESSELY", "ERF.PRECISE", "ERFC.PRECISE", "GAUSS", "PHI", "WEIBULL", "WEIBULL.DIST",
-        "DATEVALUE", "TIMEVALUE", "DAYS360", "WORKDAY.INTL", "NETWORKDAYS.INTL", "MIRR", "XNPV", "XIRR", "LOGINV", "LOGNORMDIST"
+        "DATEVALUE", "TIMEVALUE", "DAYS360", "WORKDAY.INTL", "NETWORKDAYS.INTL", "MIRR", "XNPV", "XIRR", "LOGINV", "LOGNORMDIST",
+        "GAMMADIST", "GAMMAINV", "BETADIST", "CHIDIST", "CHIINV", "TDIST", "FDIST", "HYPGEOMDIST", "NEGBINOMDIST", "CONFIDENCE"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -12585,5 +12782,51 @@ mod tests {
             s3.workbook.sheets[0].cells[CHAIN as usize].v,
             Some(json!(f64::from(CHAIN) + 1.0))
         );
+    }
+
+    #[test]
+    fn eval_stats_distributions_phase5() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-7;
+
+        // GAMMADIST / GAMMAINV：累计与密度，逆函数回代
+        assert!(close(ev("GAMMADIST(2,3,2,TRUE)").as_num(), 0.0803013970713942));
+        assert!(close(ev("GAMMADIST(2,3,2,FALSE)").as_num(), 0.09196986029286064));
+        assert!(close(ev("GAMMADIST(2,3,2)").as_num(), 0.0803013970713942)); // 默认累计
+        assert!(close(ev("GAMMAINV(0.7,3,2)").as_num(), 7.231135331731975));
+        assert!(close(ev("GAMMADIST(GAMMAINV(0.7,3,2),3,2,TRUE)").as_num(), 0.7));
+        assert_eq!(ev("GAMMADIST(-1,3,2,TRUE)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("GAMMAINV(1,3,2)"), Val::Err("#NUM!".into()));
+
+        // BETADIST：默认 [0,1] 与自定义 [A,B]
+        assert!(close(ev("BETADIST(0.5,2,3)").as_num(), 0.6875));
+        assert!(close(ev("BETADIST(0.7,2,3,0,10)").as_num(), 0.02672802999999999));
+        assert_eq!(ev("BETADIST(1.5,2,3)"), Val::Err("#NUM!".into()));
+
+        // CHIDIST / CHIINV：右尾与临界值
+        assert!(close(ev("CHIDIST(10,5)").as_num(), 0.07523524614651206));
+        assert!(close(ev("CHIINV(0.05,5)").as_num(), 11.070497693516348));
+        assert!(close(ev("CHIDIST(CHIINV(0.05,5),5)").as_num(), 0.05));
+        assert_eq!(ev("CHIDIST(-1,5)"), Val::Err("#NUM!".into()));
+
+        // TDIST：单尾/双尾，负 x 报错
+        assert!(close(ev("TDIST(2,10,1)").as_num(), 0.036694017385370224));
+        assert!(close(ev("TDIST(2,10,2)").as_num(), 0.07338803477074045));
+        assert_eq!(ev("TDIST(-2,10,2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("TDIST(2,10,3)"), Val::Err("#NUM!".into()));
+
+        // FDIST：F 分布右尾
+        assert!(close(ev("FDIST(3,5,10)").as_num(), 0.0655575620938442));
+        assert_eq!(ev("FDIST(-1,5,10)"), Val::Err("#NUM!".into()));
+
+        // HYPGEOMDIST / NEGBINOMDIST / CONFIDENCE
+        assert!(close(ev("HYPGEOMDIST(3,10,5,20)").as_num(), 0.3482972136222903));
+        assert_eq!(ev("HYPGEOMDIST(8,10,5,20)"), Val::Err("#NUM!".into()));
+        assert!(close(ev("NEGBINOMDIST(3,2,0.5)").as_num(), 0.125));
+        assert_eq!(ev("NEGBINOMDIST(3,2,1)"), Val::Err("#NUM!".into()));
+        assert!(close(ev("CONFIDENCE(0.05,10,100)").as_num(), 1.9599639845400545));
+        assert_eq!(ev("CONFIDENCE(1,10,100)"), Val::Err("#NUM!".into()));
     }
 }
