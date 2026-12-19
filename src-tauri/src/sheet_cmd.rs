@@ -2414,6 +2414,79 @@ impl<'a> Parser<'a> {
                 }
             }
 
+            // --- v0.398 数学族三期：双曲函数 6 枚 + 平方和族 3 枚 + MULTINOMIAL ---
+            // 双曲：SINH/COSH/TANH 直接算；ASINH/ACOSH/ATANH 用反双曲（ACOSH 域 x>=1、
+            // ATANH 域 |x|<1，越界 #NUM!）；结果溢出（非有限）也回 #NUM!。
+            "SINH" | "COSH" | "TANH" | "ASINH" | "ACOSH" | "ATANH" => {
+                let x = n0();
+                let bad = match u.as_str() {
+                    "ACOSH" => x < 1.0,
+                    "ATANH" => x.abs() >= 1.0,
+                    _ => false,
+                };
+                if bad {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let r = match u.as_str() {
+                    "SINH" => x.sinh(),
+                    "COSH" => x.cosh(),
+                    "TANH" => x.tanh(),
+                    "ASINH" => x.asinh(),
+                    "ACOSH" => x.acosh(),
+                    _ => x.atanh(),
+                };
+                Ok(if r.is_finite() {
+                    Val::Num(r)
+                } else {
+                    Val::Err("#NUM!".into())
+                })
+            }
+            // 平方和族：两区域逐位配对（元素总数不等 / 缺参 #VALUE!；空格按 0 参与）。
+            // SUMX2MY2=Σ(x²−y²)、SUMX2PY2=Σ(x²+y²)、SUMXMY2=Σ(x−y)²。
+            "SUMX2MY2" | "SUMX2PY2" | "SUMXMY2" => {
+                if args.len() < 2 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let xs = args[0].vals();
+                let ys = args[1].vals();
+                if xs.len() != ys.len() {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let mut acc = 0.0;
+                for (a, b) in xs.iter().zip(ys.iter()) {
+                    let (x, y) = (a.as_num(), b.as_num());
+                    acc += match u.as_str() {
+                        "SUMX2MY2" => x * x - y * y,
+                        "SUMX2PY2" => x * x + y * y,
+                        _ => (x - y) * (x - y),
+                    };
+                }
+                Ok(Val::Num(acc))
+            }
+            // MULTINOMIAL(n1, ...)：(Σn)!/Πn!，小数截断取整，负数/溢出 #NUM!、无参 #VALUE!；
+            // 用 lgamma 算对数阶乘避免阶乘溢出（结果四舍五入回整数）。
+            "MULTINOMIAL" => {
+                if args.is_empty() {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let mut total = 0.0;
+                let mut denom = 0.0;
+                for v in &nums {
+                    let n = v.trunc();
+                    if !n.is_finite() || n < 0.0 {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    total += n;
+                    denom += stat_lgamma(n + 1.0);
+                }
+                let r = (stat_lgamma(total + 1.0) - denom).exp();
+                Ok(if r.is_finite() {
+                    Val::Num(r.round())
+                } else {
+                    Val::Err("#NUM!".into())
+                })
+            }
+
             // --- v0.366 财务（Excel 符号：支出为负、收入为正；type=0 期末，type=1 期初）---
             // FV(rate, nper, pmt, [pv], [type])：到期终值
             "FV" => {
@@ -6652,7 +6725,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "IPMT", "PPMT", "SLN", "SYD", "DDB", "EFFECT", "NOMINAL", "CUMIPMT", "CUMPRINC", "FVSCHEDULE",
         "BIN2DEC", "DEC2BIN", "HEX2DEC", "DEC2HEX", "OCT2DEC", "DEC2OCT", "BIN2HEX", "BIN2OCT", "HEX2BIN", "HEX2OCT", "OCT2BIN", "OCT2HEX", "BITAND", "BITOR", "BITXOR",
         "ADDRESS", "TYPE", "ERROR.TYPE", "ISREF", "ISNA", "ISERR", "ISFORMULA", "FORMULATEXT", "SHEET", "SHEETS",
-        "CHAR", "CODE", "UNICHAR", "UNICODE", "CLEAN", "FIXED", "NUMBERVALUE", "DOLLAR", "VALUETOTEXT", "ARRAYTOTEXT"
+        "CHAR", "CODE", "UNICHAR", "UNICODE", "CLEAN", "FIXED", "NUMBERVALUE", "DOLLAR", "VALUETOTEXT", "ARRAYTOTEXT",
+        "SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH", "SUMX2MY2", "SUMX2PY2", "SUMXMY2", "MULTINOMIAL"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -8201,6 +8275,51 @@ mod tests {
         assert_eq!(ev("ARRAYTOTEXT(\"x\",1)"), st("\"x\""));
         assert_eq!(ev("ARRAYTOTEXT(A1:B1)"), st("0, 0"));
     }
+
+    #[test]
+    fn eval_math_functions_phase3() {
+        // A1:C1 = 3,4,5；A2:C2 = 2,3,4（平方和族配对）
+        let s = session(vec![
+            (0, 0, json!(3), None),
+            (0, 1, json!(4), None),
+            (0, 2, json!(5), None),
+            (1, 0, json!(2), None),
+            (1, 1, json!(3), None),
+            (1, 2, json!(4), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let near = |f: &str, want: f64| (ev(f).as_num() - want).abs() < 1e-9;
+
+        // 双曲：数值对齐标准库、恒等式、反双曲域与溢出
+        assert!(near("SINH(1)", 1.1752011936438014));
+        assert!(near("COSH(1)", 1.5430806348152437));
+        assert!(near("TANH(1)", 0.7615941559557649));
+        assert!(near("POWER(COSH(1),2)-POWER(SINH(1),2)", 1.0));
+        assert!(near("ASINH(1)", 0.8813735870195430));
+        assert!(near("ASINH(-1)", -0.8813735870195430));
+        assert!(near("ACOSH(2)", 1.3169578969248166));
+        assert!(near("ATANH(0.5)", 0.5493061443340549));
+        assert_eq!(ev("ACOSH(0.5)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ATANH(1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ATANH(-1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("SINH(1000)"), Val::Err("#NUM!".into()));
+
+        // 平方和族：SUMX2MY2=21 / SUMX2PY2=79 / SUMXMY2=3；长度不等与缺参 #VALUE!
+        assert_eq!(ev("SUMX2MY2(A1:C1,A2:C2)").as_num(), 21.0);
+        assert_eq!(ev("SUMX2PY2(A1:C1,A2:C2)").as_num(), 79.0);
+        assert_eq!(ev("SUMXMY2(A1:C1,A2:C2)").as_num(), 3.0);
+        assert_eq!(ev("SUMX2MY2(A1:A2,A2:C2)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("SUMX2MY2(A1:C1)"), Val::Err("#VALUE!".into()));
+
+        // MULTINOMIAL：9!/(2!3!4!)=1260、单参数=1、小数截断、负数 #NUM!、无参 #VALUE!
+        assert_eq!(ev("MULTINOMIAL(2,3,4)").as_num(), 1260.0);
+        assert_eq!(ev("MULTINOMIAL(3)").as_num(), 1.0);
+        assert_eq!(ev("MULTINOMIAL(2.9,0.9)").as_num(), 1.0);
+        assert_eq!(ev("MULTINOMIAL(-1,2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("MULTINOMIAL()"), Val::Err("#VALUE!".into()));
+    }
+
 
 
     #[test]
