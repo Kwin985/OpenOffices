@@ -3979,6 +3979,99 @@ impl<'a> Parser<'a> {
                 Ok(Val::Str(format_complex(re, im, complex_suffix(&scalars[0]))))
             }
 
+            // --- v0.404 复数族收尾：倒数/正切 6 枚（Excel 复数族最后一档）---
+            // 统一用双角公式的分母形式：tan=(sin2a+i·sinh2b)/(cos2a+cosh2b)，
+            // cot=(sin2a−i·sinh2b)/(cosh2b−cos2a)，sec/csc/sech/csch 为对应分母的倒数。
+            "IMTAN" | "IMCOT" | "IMSEC" | "IMCSC" | "IMSECH" | "IMCSCH" => {
+                if matches!(scalars.first(), Some(Val::Bool(_))) {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let (a, b) = match scalars.first().and_then(|v| parse_complex(&v.text())) {
+                    Some(z) => z,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                let suffix = complex_suffix(&scalars[0]);
+                let (re, im) = match u.as_str() {
+                    "IMTAN" => {
+                        let den = (2.0 * a).cos() + (2.0 * b).cosh();
+                        ((2.0 * a).sin() / den, (2.0 * b).sinh() / den)
+                    }
+                    "IMCOT" => {
+                        let den = (2.0 * b).cosh() - (2.0 * a).cos();
+                        ((2.0 * a).sin() / den, -(2.0 * b).sinh() / den)
+                    }
+                    "IMSEC" => {
+                        let den = (2.0 * a).cos() + (2.0 * b).cosh();
+                        (2.0 * a.cos() * b.cosh() / den, 2.0 * a.sin() * b.sinh() / den)
+                    }
+                    "IMCSC" => {
+                        let den = (2.0 * b).cosh() - (2.0 * a).cos();
+                        (2.0 * a.sin() * b.cosh() / den, -2.0 * a.cos() * b.sinh() / den)
+                    }
+                    "IMSECH" => {
+                        let den = (2.0 * a).cosh() + (2.0 * b).cos();
+                        (2.0 * a.cosh() * b.cos() / den, -2.0 * a.sinh() * b.sin() / den)
+                    }
+                    _ => {
+                        // IMCSCH
+                        let den = (2.0 * a).cosh() - (2.0 * b).cos();
+                        (2.0 * a.sinh() * b.cos() / den, -2.0 * a.cosh() * b.sin() / den)
+                    }
+                };
+                if !re.is_finite() || !im.is_finite() {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Str(format_complex(re, im, suffix)))
+            }
+
+            // --- v0.404 取整新版三兄弟：significance 符号忽略、number 或 significance 为 0 回 0 ---
+            "ISO.CEILING" | "CEILING.PRECISE" | "FLOOR.PRECISE" => {
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let sig = match scalars.get(1) {
+                    None => 1.0,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(s) => s,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                let s = sig.abs();
+                if s == 0.0 || x == 0.0 {
+                    return Ok(Val::Num(0.0));
+                }
+                let q = math_snap_int(x / s);
+                // CEILING.PRECISE/ISO.CEILING 数学上限（负数朝零）；FLOOR.PRECISE 数学下限（负数远离零）
+                let r = if u == "FLOOR.PRECISE" { q.floor() } else { q.ceil() };
+                // 乘积再归一 15 位：3*0.1 在二进制下是 0.30000000000000004，Excel 给 0.3
+                Ok(Val::Num(txt_norm15(r * s)))
+            }
+
+            // --- v0.404 GAMMA(x)=Γ(x)：负数非整数走反射公式 Γ(x)Γ(1−x)=π/sin(πx) ---
+            "GAMMA" => {
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                if x == 0.0 || (x < 0.0 && x.fract() == 0.0) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let pi = std::f64::consts::PI;
+                let g = if x > 0.0 && x.fract() == 0.0 && x <= 170.0 {
+                    // Γ(n)=(n−1)!；小整数走迭代避免 Lanczos exp 的 23.99999999999996
+                    (1..=(x as u64 - 1)).fold(1.0f64, |acc, k| acc * k as f64)
+                } else if x > 0.0 {
+                    stat_lgamma(x).exp()
+                } else {
+                    pi / ((pi * x).sin() * stat_lgamma(1.0 - x).exp())
+                };
+                if !g.is_finite() {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(g))
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -8513,7 +8606,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "TEXT", "VALUE", "PROPER", "TEXTBEFORE", "TEXTAFTER", "COUNTA", "COUNTBLANK", "ROMAN", "ARABIC", "SERIESSUM",
         "COT", "COTH", "SEC", "SECH", "CSC", "CSCH", "ACOT", "ACOTH", "CEILING.MATH", "FLOOR.MATH",
         "COMPLEX", "IMAGINARY", "IMREAL", "IMABS", "IMARGUMENT", "IMCONJUGATE", "IMSUM", "IMSUB", "IMPRODUCT", "IMDIV",
-        "IMEXP", "IMLN", "IMLOG10", "IMLOG2", "IMSQRT", "IMSIN", "IMCOS", "IMSINH", "IMCOSH", "IMPOWER"
+        "IMEXP", "IMLN", "IMLOG10", "IMLOG2", "IMSQRT", "IMSIN", "IMCOS", "IMSINH", "IMCOSH", "IMPOWER",
+        "IMTAN", "IMCOT", "IMSEC", "IMCSC", "IMSECH", "IMCSCH", "ISO.CEILING", "CEILING.PRECISE", "FLOOR.PRECISE", "GAMMA"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -10386,6 +10480,77 @@ mod tests {
 
         // j 后缀贯穿
         assert_eq!(ev(r##"IMLN("3+4j")"##), Val::Str("1.6094379124341+0.927295218001612j".into()));
+    }
+
+    #[test]
+    fn eval_complex_wrap_and_rounding_phase6() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let st = |x: &str| Val::Str(x.into());
+
+        // 复数倒数/正切 6 枚——参考值由 Python cmath 独立算出（tan=sin/cos、cot=cos/sin、sec=1/cos 等）
+        // 结果按 (re,im) 近似比较，避免 15 位归一后 Rust/Python 末位表示差异
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        let cz = |f: &str| -> (f64, f64) {
+            match ev(f) {
+                Val::Str(t) => parse_complex(&t).unwrap_or((f64::NAN, f64::NAN)),
+                _ => (f64::NAN, f64::NAN),
+            }
+        };
+        // IMTAN("4+3i") 逐字对齐 MS 文档示例
+        assert_eq!(ev(r##"IMTAN("4+3i")"##), st("0.00490825806749606+1.00070953606723i"));
+        for (f, wr, wi) in [
+            (r##"IMTAN("3+4i")"##, -0.000187346204629478, 0.999355987381473),
+            (r##"IMCOT("3+4i")"##, -0.000187587737983659, -1.000644392471559),
+            (r##"IMCOT("4+3i")"##, 0.00490118239430447, -0.999266927805902),
+            (r##"IMSEC("3+4i")"##, -0.0362534969158689, 0.00516434460775318),
+            (r##"IMCSC("3+4i")"##, 0.0051744731840194, 0.036275889628626),
+            (r##"IMSECH("3+4i")"##, -0.065294027857947, 0.0752249603027732),
+            (r##"IMCSCH("3+4i")"##, -0.0648774713706355, 0.0754898329158637),
+        ] {
+            let (x, y) = cz(f);
+            assert!(close(x, wr) && close(y, wi), "{f} => {x}+{y}i");
+        }
+        // j 后缀沿用
+        assert_eq!(ev(r##"IMTAN("4+3j")"##).text().ends_with('j'), true);
+        // 纯实数输入退化为实函数
+        { let (x, y) = cz(r##"IMTAN("1")"##); assert!(close(x, 1.5574077246549) && y == 0.0, "IMTAN(1)"); }
+        { let (x, y) = cz(r##"IMCOT("1")"##); assert!(close(x, 0.642092615934331) && y == 0.0, "IMCOT(1)"); }
+        // 错误口径：逻辑值 #VALUE!、非法文本 #NUM!、IMCOT(0) 分母 0 #NUM!
+        assert_eq!(ev("IMTAN(TRUE)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(r##"IMSEC("abc")"##), Val::Err("#NUM!".into()));
+        assert_eq!(ev(r##"IMCOT("0")"##), Val::Err("#NUM!".into()));
+        assert_eq!(ev(r##"IMCSCH("0")"##), Val::Err("#NUM!".into()));
+
+        // 取整新版三兄弟：significance 符号忽略、0 回 0、CEILING 数学上限 / FLOOR 数学下限
+        assert_eq!(ev("ISO.CEILING(4.3)"), Val::Num(5.0));
+        assert_eq!(ev("ISO.CEILING(-4.3)"), Val::Num(-4.0));
+        assert_eq!(ev("ISO.CEILING(4.3,2)"), Val::Num(6.0));
+        assert_eq!(ev("ISO.CEILING(4.3,-2)"), Val::Num(6.0));
+        assert_eq!(ev("ISO.CEILING(-4.3,2)"), Val::Num(-4.0));
+        assert_eq!(ev("CEILING.PRECISE(-4.3,-2)"), Val::Num(-4.0));
+        assert_eq!(ev("CEILING.PRECISE(0,5)"), Val::Num(0.0));
+        assert_eq!(ev("CEILING.PRECISE(5,0)"), Val::Num(0.0));
+        assert_eq!(ev("FLOOR.PRECISE(-3.2,-1)"), Val::Num(-4.0));
+        assert_eq!(ev("FLOOR.PRECISE(3.2,1)"), Val::Num(3.0));
+        assert_eq!(ev("FLOOR.PRECISE(-3.2,1)"), Val::Num(-4.0));
+        assert_eq!(ev("FLOOR.PRECISE(3.2,-1)"), Val::Num(3.0));
+        assert_eq!(ev("FLOOR.PRECISE(3.2)"), Val::Num(3.0));
+        assert_eq!(ev("FLOOR.PRECISE(0.3,0.1)"), Val::Num(0.3)); // snap 修正
+        assert_eq!(ev("FLOOR.PRECISE(\"x\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("ISO.CEILING()"), Val::Err("#VALUE!".into()));
+
+        // GAMMA：正数整数/半整数、负数非整数走反射公式、0 与负整数 #NUM!
+        assert_eq!(ev("GAMMA(5)"), Val::Num(24.0));
+        assert_eq!(ev("GAMMA(1)"), Val::Num(1.0));
+        assert!((ev("GAMMA(0.5)").as_num() - 1.77245385090552).abs() < 1e-12);
+        assert!((ev("GAMMA(-0.5)").as_num() + 3.54490770181103).abs() < 1e-12);
+        assert!((ev("GAMMA(-1.5)").as_num() - 2.36327180120735).abs() < 1e-12);
+        assert_eq!(ev("GAMMA(0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("GAMMA(-1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("GAMMA(\"x\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("GAMMA()"), Val::Err("#VALUE!".into()));
     }
 
     #[test]
