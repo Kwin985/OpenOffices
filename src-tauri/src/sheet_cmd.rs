@@ -4556,6 +4556,181 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(stat_normsinv(1.0 - alpha / 2.0) * sd / n.sqrt()))
             }
 
+            // v0.408 新版命名分布族：GAMMA.DIST/INV、BETA.DIST/INV、
+            // CHISQ.DIST(.RT/.INV/.INV.RT)、T.DIST/.RT（Excel 2010+ 命名）。
+            "GAMMA.DIST" => {
+                let (Some(x), Some(a), Some(b)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                if x < 0.0 || a <= 0.0 || b <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let cum = match scalars.get(3) {
+                    Some(Val::Bool(c)) => *c,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => true,
+                };
+                let v = if cum {
+                    stat_gamma_p(a, x / b)
+                } else if x == 0.0 {
+                    if a > 1.0 { 0.0 } else if (a - 1.0).abs() < 1e-15 { 1.0 / b } else { return Ok(Val::Err("#NUM!".into())); }
+                } else {
+                    ((a - 1.0) * x.ln() - x / b - a * b.ln() - stat_lgamma(a)).exp()
+                };
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "GAMMA.INV" => {
+                let (Some(p), Some(a), Some(b)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                if p <= 0.0 || p >= 1.0 || a <= 0.0 || b <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let v = b * stat_gamma_inv_p(a, p);
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "BETA.DIST" => {
+                let (Some(x), Some(a), Some(b)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let cum = match scalars.get(3) {
+                    Some(Val::Bool(c)) => *c,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => true,
+                };
+                let lo = match scalars.get(4) { Some(v) => num_strict(Some(v)), None => Some(0.0) };
+                let hi = match scalars.get(5) { Some(v) => num_strict(Some(v)), None => Some(1.0) };
+                let (Some(lo), Some(hi)) = (lo, hi) else { return Ok(Val::Err("#VALUE!".into())); };
+                if a <= 0.0 || b <= 0.0 || hi <= lo {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let xn = (x - lo) / (hi - lo);
+                if xn < 0.0 || xn > 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let v = if cum {
+                    stat_beta_inc(a, b, xn)
+                } else {
+                    ((a - 1.0) * xn.ln() + (b - 1.0) * (1.0 - xn).ln()
+                        + stat_lgamma(a + b) - stat_lgamma(a) - stat_lgamma(b)).exp() / (hi - lo)
+                };
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "BETA.INV" => {
+                let (Some(p), Some(a), Some(b)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let lo = match scalars.get(3) { Some(v) => num_strict(Some(v)), None => Some(0.0) };
+                let hi = match scalars.get(4) { Some(v) => num_strict(Some(v)), None => Some(1.0) };
+                let (Some(lo), Some(hi)) = (lo, hi) else { return Ok(Val::Err("#VALUE!".into())); };
+                if p <= 0.0 || p >= 1.0 || a <= 0.0 || b <= 0.0 || hi <= lo {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let v = lo + (hi - lo) * stat_beta_inv_p(a, b, p);
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "CHISQ.DIST" => {
+                let (Some(x), Some(df)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = df.floor();
+                if x < 0.0 || df < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let cum = match scalars.get(2) {
+                    Some(Val::Bool(c)) => *c,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => true,
+                };
+                let k = df / 2.0;
+                let v = if cum {
+                    stat_gamma_p(k, x / 2.0)
+                } else if x == 0.0 {
+                    if df > 2.0 { 0.0 } else if (df - 2.0).abs() < 1e-15 { 0.5 } else { return Ok(Val::Err("#NUM!".into())); }
+                } else {
+                    (-k * 2.0_f64.ln() - stat_lgamma(k) + (k - 1.0) * x.ln() - x / 2.0).exp()
+                };
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "CHISQ.DIST.RT" => {
+                let (Some(x), Some(df)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = df.floor();
+                if x < 0.0 || df < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(stat_gamma_q(df / 2.0, x / 2.0)))
+            }
+            "CHISQ.INV" => {
+                let (Some(p), Some(df)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = df.floor();
+                if p <= 0.0 || p >= 1.0 || df < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let v = 2.0 * stat_gamma_inv_p(df / 2.0, p);
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "CHISQ.INV.RT" => {
+                let (Some(p), Some(df)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = df.floor();
+                if p <= 0.0 || p >= 1.0 || df < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let v = 2.0 * stat_gamma_inv_p(df / 2.0, 1.0 - p);
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "T.DIST" => {
+                let (Some(x), Some(df)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = df.floor();
+                if df < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let cum = match scalars.get(2) {
+                    Some(Val::Bool(c)) => *c,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => true,
+                };
+                let v = if cum {
+                    let ib = stat_beta_inc(df / 2.0, 0.5, df / (df + x * x));
+                    if x >= 0.0 { 1.0 - 0.5 * ib } else { 0.5 * ib }
+                } else {
+                    (stat_lgamma((df + 1.0) / 2.0) - stat_lgamma(df / 2.0)
+                        - 0.5 * (df * std::f64::consts::PI).ln()
+                        - (df + 1.0) / 2.0 * (1.0 + x * x / df).ln()).exp()
+                };
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "T.DIST.RT" => {
+                let (Some(x), Some(df)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = df.floor();
+                if df < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let ib = stat_beta_inc(df / 2.0, 0.5, df / (df + x * x));
+                Ok(Val::Num(0.5 * ib))
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -5495,6 +5670,17 @@ fn stat_gamma_inv_p(a: f64, p: f64) -> f64 {
     for _ in 0..200 {
         let mid = (lo + hi) / 2.0;
         if stat_gamma_p(a, mid) < p { lo = mid; } else { hi = mid; }
+    }
+    (lo + hi) / 2.0
+}
+
+/// v0.408：求 x 使 I_x(a,b)=p（BETA.INV），在 [0,1] 上单调二分。
+fn stat_beta_inv_p(a: f64, b: f64, p: f64) -> f64 {
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    for _ in 0..200 {
+        let mid = (lo + hi) / 2.0;
+        if stat_beta_inc(a, b, mid) < p { lo = mid; } else { hi = mid; }
     }
     (lo + hi) / 2.0
 }
@@ -9437,7 +9623,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "IMTAN", "IMCOT", "IMSEC", "IMCSC", "IMSECH", "IMCSCH", "ISO.CEILING", "CEILING.PRECISE", "FLOOR.PRECISE", "GAMMA",
         "BESSELI", "BESSELJ", "BESSELK", "BESSELY", "ERF.PRECISE", "ERFC.PRECISE", "GAUSS", "PHI", "WEIBULL", "WEIBULL.DIST",
         "DATEVALUE", "TIMEVALUE", "DAYS360", "WORKDAY.INTL", "NETWORKDAYS.INTL", "MIRR", "XNPV", "XIRR", "LOGINV", "LOGNORMDIST",
-        "GAMMADIST", "GAMMAINV", "BETADIST", "CHIDIST", "CHIINV", "TDIST", "FDIST", "HYPGEOMDIST", "NEGBINOMDIST", "CONFIDENCE"
+        "GAMMADIST", "GAMMAINV", "BETADIST", "CHIDIST", "CHIINV", "TDIST", "FDIST", "HYPGEOMDIST", "NEGBINOMDIST", "CONFIDENCE",
+        "GAMMA.DIST", "GAMMA.INV", "BETA.DIST", "BETA.INV", "CHISQ.DIST", "CHISQ.DIST.RT", "CHISQ.INV", "CHISQ.INV.RT", "T.DIST", "T.DIST.RT"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -12828,5 +13015,45 @@ mod tests {
         assert_eq!(ev("NEGBINOMDIST(3,2,1)"), Val::Err("#NUM!".into()));
         assert!(close(ev("CONFIDENCE(0.05,10,100)").as_num(), 1.9599639845400545));
         assert_eq!(ev("CONFIDENCE(1,10,100)"), Val::Err("#NUM!".into()));
+    }
+
+    #[test]
+    fn eval_stats_dist_new_names_phase6() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-7;
+
+        // GAMMA.DIST / GAMMA.INV：与旧名同口径
+        assert!(close(ev("GAMMA.DIST(2,3,2,TRUE)").as_num(), 0.0803013970713942));
+        assert!(close(ev("GAMMA.DIST(2,3,2,FALSE)").as_num(), 0.09196986029286064));
+        assert!(close(ev("GAMMA.INV(0.7,3,2)").as_num(), 7.231135331731975));
+        assert!(close(ev("GAMMA.DIST(GAMMA.INV(0.7,3,2),3,2,TRUE)").as_num(), 0.7));
+        assert_eq!(ev("GAMMA.DIST(-1,3,2,TRUE)"), Val::Err("#NUM!".into()));
+
+        // BETA.DIST：第4参是 cumulative，第5/6参是 [A,B]；BETA.INV 回代
+        assert!(close(ev("BETA.DIST(0.5,2,3,TRUE)").as_num(), 0.6875));
+        assert!(close(ev("BETA.DIST(0.5,2,3,FALSE)").as_num(), 1.5));
+        assert!(close(ev("BETA.DIST(0.7,2,3,TRUE,0,10)").as_num(), 0.02672802999999999));
+        assert!(close(ev("BETA.INV(0.6875,2,3)").as_num(), 0.5));
+        assert!(close(ev("BETA.DIST(BETA.INV(0.6875,2,3),2,3,TRUE)").as_num(), 0.6875));
+        assert!(close(ev("BETA.INV(0.02672802999999999,2,3,0,10)").as_num(), 0.7));
+        assert_eq!(ev("BETA.DIST(1.5,2,3,TRUE)"), Val::Err("#NUM!".into()));
+
+        // CHISQ.DIST（累计/密度）、.RT、.INV、.INV.RT
+        assert!(close(ev("CHISQ.DIST(10,5,TRUE)").as_num(), 0.924764753853488));
+        assert!(close(ev("CHISQ.DIST(10,5,FALSE)").as_num(), 0.02833455534173446));
+        assert!(close(ev("CHISQ.DIST.RT(10,5)").as_num(), 0.07523524614651206));
+        assert!(close(ev("CHISQ.INV(0.05,5)").as_num(), 1.1454762260617697));
+        assert!(close(ev("CHISQ.INV.RT(0.05,5)").as_num(), 11.070497693516348));
+        assert!(close(ev("CHISQ.DIST.RT(CHISQ.INV.RT(0.05,5),5)").as_num(), 0.05));
+        assert_eq!(ev("CHISQ.DIST(-1,5,TRUE)"), Val::Err("#NUM!".into()));
+
+        // T.DIST（累计/密度）、T.DIST.RT
+        assert!(close(ev("T.DIST(2,10,TRUE)").as_num(), 0.9633059826146297));
+        assert!(close(ev("T.DIST(2,10,FALSE)").as_num(), 0.06114576632121823));
+        assert!(close(ev("T.DIST.RT(2,10)").as_num(), 0.036694017385370224));
+        assert!(close(ev("T.DIST(-2,10,TRUE)").as_num(), 0.036694017385370224));
+        assert_eq!(ev("T.DIST(2,0,TRUE)"), Val::Err("#NUM!".into()));
     }
 }
