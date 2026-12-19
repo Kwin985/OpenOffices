@@ -1987,3 +1987,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **口径对齐**：GAMMADIST 累计 P(a,x/b)、密度 x^(a−1)·e^(−x/b)/(b^a·Γ(a))；BETADIST 用 I_x(a,b) 且 x 先按 [A,B] 归一；CHIDIST 右尾 Q(df/2,x/2)；TDIST 单尾 ½·I、双尾翻倍；FDIST 右尾 I_{df2/(df2+df1·x)}；CONFIDENCE 用 z_{1−α/2}·sd/√n。参考值由独立实现的不完全 beta/gamma 计算，与 Excel 语义一致。
 - **诚实边界**：TDIST 仅支持 x≥0（老 Excel 口径），tails 仅 1/2；分布自由度按 floor 取整；GAMMAINV/CHIINV 用二分求逆，精度 ~1e-9，未达专用逼近的 1e-14 级；输入非法参数一律 #NUM!。不覆盖尾部极小概率下的相对精度、非整数自由度的插值语义。
 - **守卫**：Rust 单测 `eval_stats_distributions_phase5`；CLI 断言含累计/密度/逆函数回代、越界与非法参数错误码；函数计数 290→300。五本账 md5 未动，版本四枚保持 0.356.0。
+
+## 方向 51：新版命名分布族（v0.408）
+
+本轮补齐 Excel 2010+ 的新命名分布函数，十枚全部落在纯 Rust 求值器 `src-tauri/src/sheet_cmd.rs`。
+
+- **落地**：`GAMMA.DIST`/`GAMMA.INV`、`BETA.DIST`/`BETA.INV`、`CHISQ.DIST`/`CHISQ.DIST.RT`/`CHISQ.INV`/`CHISQ.INV.RT`、`T.DIST`/`T.DIST.RT`。函数 300→310，命令 51 条不变。
+- **公共底座**：复用 v0.399 不完全伽马 P/Q、v0.407 不完全 beta 与 `stat_gamma_inv_p`；新引入 `stat_beta_inv_p`（I_x(a,b)=p 在 [0,1] 二分）。全部 f64 实现，零新依赖。
+- **口径对齐**：GAMMA.DIST 与旧 GAMMADIST 同参同义；BETA.DIST 参数顺序为 (x,α,β,cumulative,[A],[B])，与旧 BETADIST 的 (x,α,β,[A],[B]) 不同，cumulative 在第 4 参，密度含 1/(hi−lo) 归一；BETA.INV(p,α,β,[A],[B]) 回代得 lo+(hi−lo)·I⁻¹(p)；CHISQ.DIST 累计 P(df/2,x/2)、密度 (1/2)^k·x^(k−1)·e^(−x/2)/Γ(k)（k=df/2）；CHISQ.DIST.RT 右尾 Q；CHISQ.INV 左尾分位 2·P⁻¹(df/2,p)、CHISQ.INV.RT 右尾分位 2·P⁻¹(df/2,1−p)；T.DIST 累计 1−½·I_{df/(df+x²)}(df/2,½)（x≥0）、密度 Γ((df+1)/2)/(√(dfπ)Γ(df/2))·(1+x²/df)^(−(df+1)/2)，T.DIST.RT 右尾 ½·I。参考值由独立实现的不完全 beta/gamma 计算。
+- **诚实边界**：自由度按 floor 取整；CHISQ.DIST 密度在 x=0 按 df 与 2 的关系退化（df>2→0、df=2→½、df<2→#NUM!）；GAMMA/BETA/CHISQ 的逆函数走二分精度 ~1e-9；x<0（GAMMA/CHISQ）与 p∈(0,1) 之外一律 #NUM!。T.DIST 支持负 x（左尾 <½），T.DIST.RT 全实轴。本轮未覆盖 T.INV/T.INV.2T、F.DIST 族、NORM.S.DIST、POISSON.DIST 等其余新名。
+- **守卫**：Rust 单测 `eval_stats_dist_new_names_phase6`；CLI 断言含累计/密度/逆函数回代、BETA.DIST 参数顺序、越界与非法参数错误码；函数计数 300→310。五本账 md5 未动，版本四枚保持 0.356.0。
