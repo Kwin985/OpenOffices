@@ -1282,6 +1282,147 @@ impl<'a> Parser<'a> {
                 _ => String::new(),
             })),
 
+            // --- v0.397 文本族三期：CHAR/CODE/UNICHAR/UNICODE/CLEAN/FIXED/NUMBERVALUE/DOLLAR/VALUETOTEXT/ARRAYTOTEXT ---
+            // CHAR(number)：1..255 转字符（截断取整；越界 #VALUE!）。
+            "CHAR" => {
+                let n = n0().trunc();
+                if !(1.0..=255.0).contains(&n) {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                Ok(match char::from_u32(n as u32) {
+                    Some(c) => Val::Str(c.to_string()),
+                    None => Val::Err("#VALUE!".into()),
+                })
+            }
+            // CODE(text)：首字符的码点（Unicode 口径；空串 #VALUE!）。
+            "CODE" => {
+                let s = s0();
+                match s.chars().next() {
+                    Some(c) => Ok(Val::Num(c as u32 as f64)),
+                    None => Ok(Val::Err("#VALUE!".into())),
+                }
+            }
+            // UNICHAR(number)：Unicode 码点 → 字符（排除 0 与代理区 D800-DFFF）。
+            "UNICHAR" => {
+                let n = n0().trunc();
+                if n < 1.0 || n > 1_114_111.0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let cp = n as u32;
+                if (0xD800..=0xDFFF).contains(&cp) {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                Ok(match char::from_u32(cp) {
+                    Some(c) => Val::Str(c.to_string()),
+                    None => Val::Err("#VALUE!".into()),
+                })
+            }
+            // UNICODE(text)：首字符的 Unicode 码点；空串 #VALUE!。
+            "UNICODE" => {
+                let s = s0();
+                match s.chars().next() {
+                    Some(c) => Ok(Val::Num(c as u32 as f64)),
+                    None => Ok(Val::Err("#VALUE!".into())),
+                }
+            }
+            // CLEAN(text)：去掉 ASCII 0-31 非打印控制字符。
+            "CLEAN" => Ok(Val::Str(s0().chars().filter(|c| (*c as u32) >= 32).collect())),
+            // FIXED(number, [decimals], [no_commas])：按 decimals（默认 2、截断取整）四舍五入
+            // （半数远离零；负 decimals 舍到小数点左侧），千分位分隔（no_commas=TRUE 不加）。
+            "FIXED" | "DOLLAR" => {
+                let x = n0();
+                let dec = scalars.get(1).map(|v| v.as_num().trunc() as i32).unwrap_or(2);
+                let commas = if u == "FIXED" {
+                    !args.get(2).map(|a| a.scalar().truthy()).unwrap_or(false)
+                } else {
+                    true
+                };
+                Ok(match fixed_text(x, dec, commas) {
+                    None => Val::Err("#NUM!".into()),
+                    Some(t) if u == "DOLLAR" => {
+                        if let Some(rest) = t.strip_prefix('-') {
+                            Val::Str(format!("(${rest})"))
+                        } else {
+                            Val::Str(format!("${t}"))
+                        }
+                    }
+                    Some(t) => Val::Str(t),
+                })
+            }
+            // NUMBERVALUE(text, [decimal_sep], [group_sep])：按本地分隔符解析数字；
+            // 结尾 % 逐个除 100；空串→0；分隔符同字符或非法数字 #VALUE!。
+            "NUMBERVALUE" => {
+                let raw = scalars.first().map(|v| v.text()).unwrap_or_default();
+                let dsep = scalars
+                    .get(1)
+                    .map(|v| v.text())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| ".".to_string());
+                let gsep = scalars
+                    .get(2)
+                    .map(|v| v.text())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| ",".to_string());
+                let dc = dsep.chars().next().unwrap();
+                let gc = gsep.chars().next().unwrap();
+                if dc == gc {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let mut t = raw.trim().to_string();
+                let mut pct = 0u32;
+                while let Some(stripped) = t.strip_suffix('%') {
+                    pct += 1;
+                    t = stripped.trim_end().to_string();
+                }
+                let cleaned: String = t
+                    .chars()
+                    .filter(|&c| c != gc)
+                    .map(|c| if c == dc { '.' } else { c })
+                    .collect();
+                if cleaned.is_empty() {
+                    return Ok(Val::Num(0.0));
+                }
+                Ok(match cleaned.parse::<f64>() {
+                    Ok(v) if v.is_finite() => Val::Num(v / 100f64.powi(pct as i32)),
+                    _ => Val::Err("#VALUE!".into()),
+                })
+            }
+            // VALUETOTEXT(value, [format])：format 0 简洁（默认）/1 严格（文本加引号，内部 " 双写）。
+            // ARRAYTOTEXT(array, [format])：数组元素按 ", " 连接，口径同上。
+            "VALUETOTEXT" | "ARRAYTOTEXT" => {
+                let fmt = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                if fmt != 0.0 && fmt != 1.0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let strict = fmt == 1.0;
+                let vals: Vec<Val> = if u == "VALUETOTEXT" {
+                    vec![scalars.first().cloned().unwrap_or(Val::Num(0.0))]
+                } else {
+                    args.first().map(|a| a.vals()).unwrap_or_default()
+                };
+                let parts: Vec<String> = vals
+                    .iter()
+                    .map(|v| match v {
+                        Val::Str(s) => {
+                            if strict {
+                                format!("\"{}\"", s.replace('"', "\"\""))
+                            } else {
+                                s.clone()
+                            }
+                        }
+                        Val::Bool(b) => {
+                            if *b {
+                                "TRUE".to_string()
+                            } else {
+                                "FALSE".to_string()
+                            }
+                        }
+                        other => other.text(),
+                    })
+                    .collect();
+                Ok(Val::Str(parts.join(", ")))
+            }
+
             // --- v0.365 日期（Excel 1900 序列号，纯算法不读系统时钟）---
             // DATE(year, month, day)：返回序列号；月份可越界（Excel 会把 13 月滚到次年）。
             "DATE" => {
@@ -3453,6 +3594,66 @@ fn ipmt_core(rate: f64, per: f64, nper: f64, pv: f64, fv: f64, typ: f64) -> Opti
         ip /= 1.0 + rate;
     }
     Some(ip)
+}
+
+/// v0.397：固定小数位文本（FIXED/DOLLAR 共用）。四舍五入（半数远离零），
+/// decimals<0 舍到小数点左侧；commas 加千分位；舍入为零不挂负号；非有限/过大 → None。
+fn fixed_text(x: f64, decimals: i32, commas: bool) -> Option<String> {
+    if !x.is_finite() {
+        return None;
+    }
+    let neg = x < 0.0;
+    let abs = x.abs();
+    let (int_digits, frac_digits) = if decimals >= 0 {
+        if decimals > 20 {
+            return None;
+        }
+        let d = decimals as usize;
+        let scale = 10f64.powi(decimals);
+        let scaled = (abs * scale + 0.5).floor();
+        if !scaled.is_finite() || scaled >= 1e30 {
+            return None;
+        }
+        let s = (scaled as u128).to_string();
+        if s.len() > d {
+            (s[..s.len() - d].to_string(), s[s.len() - d..].to_string())
+        } else {
+            ("0".to_string(), format!("{}{}", "0".repeat(d - s.len()), s))
+        }
+    } else {
+        let k = (-decimals) as u32;
+        if k > 20 {
+            return Some("0".to_string());
+        }
+        let scale = 10f64.powi(k as i32);
+        let scaled = (abs / scale + 0.5).floor() * scale;
+        if !scaled.is_finite() || scaled >= 1e30 {
+            return None;
+        }
+        ((scaled as u128).to_string(), String::new())
+    };
+    let is_zero = int_digits.chars().all(|c| c == '0')
+        && frac_digits.chars().all(|c| c == '0');
+    let mut out = String::new();
+    if neg && !is_zero {
+        out.push('-');
+    }
+    if commas {
+        let len = int_digits.len();
+        for (i, ch) in int_digits.chars().enumerate() {
+            if i > 0 && (len - i) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(ch);
+        }
+    } else {
+        out.push_str(&int_digits);
+    }
+    if decimals > 0 {
+        out.push('.');
+        out.push_str(&frac_digits);
+    }
+    Some(out)
 }
 
 /// v0.395：工程函数的输入统一取文本——去空白、转大写（数字按整数文本，如 1010 → "1010"）。
@@ -6450,7 +6651,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "AVERAGEIFS", "MAXIFS", "MINIFS", "LOOKUP", "AVEDEV", "DEVSQ", "TRIMMEAN", "PERCENTRANK", "SKEW", "KURT",
         "IPMT", "PPMT", "SLN", "SYD", "DDB", "EFFECT", "NOMINAL", "CUMIPMT", "CUMPRINC", "FVSCHEDULE",
         "BIN2DEC", "DEC2BIN", "HEX2DEC", "DEC2HEX", "OCT2DEC", "DEC2OCT", "BIN2HEX", "BIN2OCT", "HEX2BIN", "HEX2OCT", "OCT2BIN", "OCT2HEX", "BITAND", "BITOR", "BITXOR",
-        "ADDRESS", "TYPE", "ERROR.TYPE", "ISREF", "ISNA", "ISERR", "ISFORMULA", "FORMULATEXT", "SHEET", "SHEETS"
+        "ADDRESS", "TYPE", "ERROR.TYPE", "ISREF", "ISNA", "ISERR", "ISFORMULA", "FORMULATEXT", "SHEET", "SHEETS",
+        "CHAR", "CODE", "UNICHAR", "UNICODE", "CLEAN", "FIXED", "NUMBERVALUE", "DOLLAR", "VALUETOTEXT", "ARRAYTOTEXT"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -7944,6 +8146,62 @@ mod tests {
         assert_eq!(ev("SHEETS(A1)").as_num(), 1.0);
         assert_eq!(ev("SHEETS(\"Sheet1\")"), Val::Err("#VALUE!".into()));
     }
+
+    #[test]
+    fn eval_text_functions_phase3() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let st = |x: &str| Val::Str(x.to_string());
+
+        // CHAR / CODE / CLEAN
+        assert_eq!(ev("CHAR(65)"), st("A"));
+        assert_eq!(ev("CHAR(10)"), st("\n"));
+        assert_eq!(ev("CHAR(0)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("CHAR(256)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("CODE(\"A\")").as_num(), 65.0);
+        assert_eq!(ev("CODE(\"\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("CLEAN(\"a\u{7}b\")"), st("ab"));
+
+        // UNICHAR / UNICODE（含代理区拒绝与中文码点）
+        assert_eq!(ev("UNICHAR(9731)"), st("☃"));
+        assert_eq!(ev("UNICHAR(0)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("UNICHAR(55296)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("UNICODE(\"中\")").as_num(), 20013.0);
+
+        // FIXED：默认两位 + 千分位 / 指定小数 / 负小数舍到左侧 / 关千分位 / 负数 / 舍零去负号
+        assert_eq!(ev("FIXED(1234.567)"), st("1,234.57"));
+        assert_eq!(ev("FIXED(1234.567,1)"), st("1,234.6"));
+        assert_eq!(ev("FIXED(1234.567,-1)"), st("1,230"));
+        assert_eq!(ev("FIXED(1234.567,2,TRUE)"), st("1234.57"));
+        assert_eq!(ev("FIXED(-1234.567,2)"), st("-1,234.57"));
+        assert_eq!(ev("FIXED(0.5,0)"), st("1"));
+        assert_eq!(ev("FIXED(-0.4,0)"), st("0"));
+
+        // DOLLAR：千分位 + $ + 负数括号
+        assert_eq!(ev("DOLLAR(1234.567)"), st("$1,234.57"));
+        assert_eq!(ev("DOLLAR(1234.567,-2)"), st("$1,200"));
+        assert_eq!(ev("DOLLAR(-1234.567,2)"), st("($1,234.57)"));
+        assert_eq!(ev("DOLLAR(0)"), st("$0.00"));
+
+        // NUMBERVALUE：本地分隔符 / 百分号 / 默认分隔符 / 非法与分隔符相同
+        assert_eq!(ev("NUMBERVALUE(\"2.500,27\",\",\",\".\")").as_num(), 2500.27);
+        assert_eq!(ev("NUMBERVALUE(\"3.5%\")").as_num(), 0.035);
+        assert_eq!(ev("NUMBERVALUE(\"1,000\")").as_num(), 1000.0);
+        assert_eq!(ev("NUMBERVALUE(\"abc\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("NUMBERVALUE(\"1\",\",\",\",\")"), Val::Err("#VALUE!".into()));
+
+        // VALUETOTEXT / ARRAYTOTEXT：简洁与严格（文本加引号）、布尔大写、错误串、非法 format
+        assert_eq!(ev("VALUETOTEXT(\"hi\")"), st("hi"));
+        assert_eq!(ev("VALUETOTEXT(\"hi\",1)"), st("\"hi\""));
+        assert_eq!(ev("VALUETOTEXT(TRUE,0)"), st("TRUE"));
+        assert_eq!(ev("VALUETOTEXT(#DIV/0!)"), st("#DIV/0!"));
+        assert_eq!(ev("VALUETOTEXT(1,2)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("ARRAYTOTEXT(\"x\",0)"), st("x"));
+        assert_eq!(ev("ARRAYTOTEXT(\"x\",1)"), st("\"x\""));
+        assert_eq!(ev("ARRAYTOTEXT(A1:B1)"), st("0, 0"));
+    }
+
 
     #[test]
     fn range_write_bulk_and_formula() {
