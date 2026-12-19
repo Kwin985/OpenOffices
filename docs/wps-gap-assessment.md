@@ -1798,3 +1798,26 @@ UNICHAR 代理区/UNICODE 中文、FIXED 六档含负 decimals 与舍零去负�
 欧式/百分号/非法/分隔符相同、VALUETOTEXT/ARRAYTOTEXT 简洁严格与非法 format），全量
 `cargo test --lib` **233 passed + 15 ignored**（上轮 232+15，+1 用例）；`test-sheet-cli.mjs`
 **641/641**（622+19 条断言、函数计数 200）；`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394/v0.396 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 862.4s、五本账 md5 未动）。版本四枚仍 0.356.0。
+
+## 五十七、对标 GridCraft 方向 41：数学族三期——双曲函数、平方和族与多项式系数（v0.398）
+
+数学此前有三角/反三角/取整/阶乘/LOG10/SUMPRODUCT（v0.391）与 EVEN/ODD/FACT/MROUND 等，
+双曲与反双曲、平方差/平方和族、多项式系数都还空白。这一轮补 10 枚，函数 200 → 210
+（命令 51 条不变）。
+
+**落地**：`sheet_cmd.rs` 新增 `SINH`/`COSH`/`TANH` 与 `ASINH`/`ACOSH`/`ATANH`（ACOSH 定义域
+x≥1、ATANH 定义域 |x|<1 越界 #NUM!；结果非有限如 SINH(1000) 也回 #NUM!）；`SUMX2MY2` /
+`SUMX2PY2` / `SUMXMY2`（两区域逐位配对：Σ(x²−y²)、Σ(x²+y²)、Σ(x−y)²；元素总数不等或缺参
+#VALUE!，空格按 0 参与——本求值器既有语义，与 SUMPRODUCT 一致）；`MULTINOMIAL(n1, ...)`
+=(Σn)!/Πn!，用现有 `stat_lgamma` 算对数阶乘避免阶乘溢出，小数截断取整、负数/溢出 #NUM!、
+无参 #VALUE!，结果四舍五入回整数（得 1260 精确值）。
+
+**诚实边界**：MULTINOMIAL 按 `nums` 展平（区域/多层参数都摊平；不校验二维形状，与 SUMPRODUCT
+同口径）；SUMX2* 不校验二维形状仅比元素总数；双曲函数走 Rust 标准库（双精度，精度与 Excel
+一致到 ~1e-15，未单独做高精度补偿）；coth/sech/csch/acoth 等长尾与 ROMAN/ARABIC/SQRTPI/
+SERIESSUM 仍未做（下轮候选）。
+
+**守卫**：Rust 单测新增 `eval_math_functions_phase3`（双曲 12 条含恒等式与域/溢出、平方和族
+三值 21/79/3 与长度不等/缺参、MULTINOMIAL 1260/单参/小数截断/负数/无参），全量
+`cargo test --lib` **234 passed + 15 ignored**（上轮 233+15，+1 用例）；`test-sheet-cli.mjs`
+**658/658**（641+17 条断言、函数计数 210）；`check-all --skip-slow` **13/13 全绿**（28m14s：干净树 tsc+vite 312.2s、docx 保真账 543.8s、五本账 md5 未动）。版本四枚仍 0.356.0。

@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 220,520 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 220,909 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,25 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.398 —— 对标 GridCraft 方向 41：数学族三期——双曲函数、平方和族与多项式系数（本轮不占版本号）
+
+数学此前有三角/反三角/取整/阶乘/LOG10/SUMPRODUCT（v0.391）与 EVEN/ODD/FACT/MROUND 等，
+双曲与反双曲、平方差/平方和族、多项式系数都还空白。这一轮补 10 枚，函数 200 → 210，命令 51 条不变。
+
+- **双曲 6 枚**：`SINH`/`COSH`/`TANH` 与 `ASINH`/`ACOSH`/`ATANH`；ACOSH 定义域 x≥1、ATANH 定义域
+  |x|<1 越界 #NUM!；溢出（如 SINH(1000) 非有限）也回 #NUM!。
+- **平方和族 3 枚**：`SUMX2MY2` / `SUMX2PY2` / `SUMXMY2`（两区域逐位配对 Σ(x²−y²)、Σ(x²+y²)、
+  Σ(x−y)²；元素总数不等或缺参 #VALUE!；空格按 0 参与）。
+- **多项式系数**：`MULTINOMIAL(n1, ...)` = (Σn)!/Πn!，用现有 `stat_lgamma` 算对数阶乘避免溢出；
+  小数截断取整、负数/溢出 #NUM!、无参 #VALUE!，结果四舍五入回整数（`MULTINOMIAL(2,3,4) = 1260`）。
+- **诚实边界**：MULTINOMIAL 按 `nums` 摊平（不校验二维形状，同 SUMPRODUCT）；SUMX2* 只比元素总数；
+  双曲走 Rust 标准库双精度；coth/sech/csch/acoth 与 ROMAN/ARABIC/SQRTPI/SERIESSUM 仍未做（下轮候选）。
+- **守卫**：新增 Rust 单测 `eval_math_functions_phase3`（双曲 12 条含恒等式与域/溢出、平方和族
+  21/79/3 与长度不等、MULTINOMIAL 1260/单参/截断/负数/无参）；全量 `cargo test --lib`
+  **234 passed + 15 ignored**（上轮 233+15，+1 用例）；`test-sheet-cli.mjs` **658/658**
+  （641+17 条断言、函数计数 210）；`check-all --skip-slow` **13/13 全绿**。版本四枚仍 0.356.0
+  （房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.397 —— 对标 GridCraft 方向 40：文本函数族三期（本轮不占版本号）
 
