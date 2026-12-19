@@ -3230,6 +3230,191 @@ impl<'a> Parser<'a> {
                 None => Ok(Val::Err("#VALUE!".into())),
             },
 
+            // --- v0.399 工程族二期：任意进制 BASE/DECIMAL + 位移 BITLSHIFT/BITRSHIFT
+            //     + 比较 DELTA/GESTEP + 误差函数 ERF/ERFC ---
+            // BASE(number, radix, [min_length])：number 截断取整、须 0..=2^53-1；radix 2..=36；
+            // min_length 0..=255（超出 #NUM!）；结果大写、左侧补零到 min_length。
+            "BASE" => {
+                let number = match num_strict(scalars.first()) {
+                    Some(v) => v.trunc(),
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                if !(0.0..=9_007_199_254_740_991.0).contains(&number) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let radix = match eng_radix_ok(scalars.get(1)) {
+                    Some(r) => r,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                let min_len = match scalars.get(2) {
+                    None => 0usize,
+                    Some(v) => {
+                        let p = match num_strict(Some(v)) {
+                            Some(p) => p.trunc(),
+                            None => return Ok(Val::Err("#VALUE!".into())),
+                        };
+                        if !(0.0..=255.0).contains(&p) {
+                            return Ok(Val::Err("#NUM!".into()));
+                        }
+                        p as usize
+                    }
+                };
+                let mut s = eng_radix_str(number as u64, radix);
+                while s.len() < min_len {
+                    s.insert(0, '0');
+                }
+                Ok(Val::Str(s))
+            }
+            // DECIMAL(text, radix)：任意进制串 → 十进制；radix 2..=36，空串/非法字符/溢出 #NUM!。
+            "DECIMAL" => {
+                let txt = eng_text(scalars.first());
+                let radix = match eng_radix_ok(scalars.get(1)) {
+                    Some(r) => r,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                if txt.is_empty() {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let mut acc: u128 = 0;
+                for ch in txt.chars() {
+                    let d = match ch.to_digit(radix) {
+                        Some(d) => d as u128,
+                        None => return Ok(Val::Err("#NUM!".into())),
+                    };
+                    acc = match acc.checked_mul(radix as u128).and_then(|v| v.checked_add(d)) {
+                        Some(v) => v,
+                        None => return Ok(Val::Err("#NUM!".into())),
+                    };
+                }
+                Ok(Val::Num(acc as f64))
+            }
+            // BITLSHIFT/BITRSHIFT(number, shift_amount)：number 0..=2^48-1（eng_bit 口径）、
+            // |shift| ≤ 53 否则 #NUM!；负位移反向（BITLSHIFT 负值即右移）；结果超 2^48-1 #NUM!。
+            "BITLSHIFT" | "BITRSHIFT" => {
+                if args.len() < 2 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let x = match eng_bit(&scalars[0]) {
+                    Some(x) => x,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                let sh = match num_strict(scalars.get(1)) {
+                    Some(v) => v.trunc(),
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                if sh.abs() > 53.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let left = if u == "BITLSHIFT" { sh as i64 } else { -(sh as i64) };
+                let r = if left >= 0 {
+                    let v = (x as u128) << (left as u32);
+                    if v > 281_474_976_710_655u128 {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    v as f64
+                } else {
+                    let rsh = (-left) as u32;
+                    (if rsh >= 64 { 0 } else { x >> rsh }) as f64
+                };
+                Ok(Val::Num(r))
+            }
+            // DELTA(n1, [n2])：相等 1、否则 0；n2 缺省 0；非数值 #VALUE!。
+            "DELTA" => {
+                let a = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let b = match scalars.get(1) {
+                    None => 0.0,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(x) => x,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                Ok(Val::Num(if a == b { 1.0 } else { 0.0 }))
+            }
+            // GESTEP(n, [step])：n >= step 为 1，否则 0；step 缺省 0；非数值 #VALUE!。
+            "GESTEP" => {
+                let a = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let b = match scalars.get(1) {
+                    None => 0.0,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(x) => x,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                Ok(Val::Num(if a >= b { 1.0 } else { 0.0 }))
+            }
+            // ERF(lower, [upper])：省略 upper 时是 0→lower 的积分 erf(lower)；
+            // 给了 upper 则是 erf(upper)−erf(lower)。
+            "ERF" => {
+                let lo = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let r = match scalars.get(1) {
+                    None => stat_erf(lo),
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(hi) => stat_erf(hi) - stat_erf(lo),
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                Ok(if r.is_finite() {
+                    Val::Num(r)
+                } else {
+                    Val::Err("#NUM!".into())
+                })
+            }
+            // ERFC(x) = 1−erf(x)（x<0 时用 2−erfc(|x|)，避免相消丢精度）。
+            "ERFC" => {
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let r = stat_erfc(x);
+                Ok(if r.is_finite() {
+                    Val::Num(r)
+                } else {
+                    Val::Err("#NUM!".into())
+                })
+            }
+
+            // --- v0.399 数学零散：SQRTPI / FACTDOUBLE ---
+            // SQRTPI(x) = √(x·π)；x<0 #NUM!。
+            "SQRTPI" => {
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                if x < 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num((x * std::f64::consts::PI).sqrt()))
+            }
+            // FACTDOUBLE(x)：双阶乘，截断取整；x<0 或溢出 #NUM!；0 与 1 都是 1。
+            "FACTDOUBLE" => {
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v.trunc(),
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                if x < 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let mut acc = 1.0f64;
+                let mut k = x as u64;
+                while k > 1 {
+                    acc *= k as f64;
+                    if !acc.is_finite() {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    k -= 2;
+                }
+                Ok(Val::Num(acc))
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -3865,6 +4050,110 @@ fn eng_bit(v: &Val) -> Option<u64> {
         return None;
     }
     Some(x as u64)
+}
+
+/// v0.399：严格取数——只认数值与逻辑值，文本/错误/缺参一律 None（调用侧报 #VALUE!）。
+/// 与 `Val::as_num()` 的区别：后者把文本按 0 吞掉，DELTA/GESTEP/ERF 这类函数要报错。
+fn num_strict(v: Option<&Val>) -> Option<f64> {
+    match v? {
+        Val::Num(n) if n.is_finite() => Some(*n),
+        Val::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        _ => None,
+    }
+}
+
+/// v0.399：BASE/DECIMAL 的进制校验——截断取整后须落在 2..=36，否则 None（#NUM!）。
+fn eng_radix_ok(v: Option<&Val>) -> Option<u32> {
+    let x = num_strict(v)?.trunc();
+    if !(2.0..=36.0).contains(&x) {
+        return None;
+    }
+    Some(x as u32)
+}
+
+/// v0.399：正则化不完全伽马 P(a,x)。x < a+1 走级数，否则 1−Q（连分数）——
+/// 与 Numerical Recipes gser/gcf 同口径，双精度下误差 ~1e-15。
+fn stat_gamma_p(a: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= a + 1.0 {
+        return 1.0 - stat_gamma_q(a, x);
+    }
+    let gln = stat_lgamma(a);
+    let mut ap = a;
+    let mut sum = 1.0 / a;
+    let mut del = sum;
+    for _ in 0..500 {
+        ap += 1.0;
+        del *= x / ap;
+        sum += del;
+        if del.abs() < sum.abs() * 1e-16 {
+            break;
+        }
+    }
+    sum * (-x + a * x.ln() - gln).exp()
+}
+
+/// v0.399：正则化不完全伽马 Q(a,x)。x >= a+1 走 Lentz 连分数，否则 1−P。
+fn stat_gamma_q(a: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 1.0;
+    }
+    if x < a + 1.0 {
+        return 1.0 - stat_gamma_p(a, x);
+    }
+    let gln = stat_lgamma(a);
+    let fpmin = 1e-300;
+    let mut b = x + 1.0 - a;
+    let mut c = 1.0 / fpmin;
+    let mut d = 1.0 / b;
+    let mut h = d;
+    for i in 1..=500 {
+        let an = -(i as f64) * (i as f64 - a);
+        b += 2.0;
+        d = an * d + b;
+        if d.abs() < fpmin {
+            d = fpmin;
+        }
+        c = b + an / c;
+        if c.abs() < fpmin {
+            c = fpmin;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < 1e-16 {
+            break;
+        }
+    }
+    (-x + a * x.ln() - gln).exp() * h
+}
+
+/// v0.399：误差函数 erf(x) = sign(x)·P(1/2, x²)（|x| 大时走 1−Q 保精度）。
+fn stat_erf(x: f64) -> f64 {
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let p = stat_gamma_p(0.5, x * x);
+    if x < 0.0 {
+        -p
+    } else {
+        p
+    }
+}
+
+/// v0.399：余误差函数 erfc(x) = 1−erf(x)；x<0 用 erfc(−x)=2−erfc(x)，避免相消。
+fn stat_erfc(x: f64) -> f64 {
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let q = stat_gamma_q(0.5, x * x);
+    if x < 0.0 {
+        2.0 - q
+    } else {
+        q
+    }
 }
 
 /// 求根：Newton 迭代，失败退二分；区间默认 [-0.999999, 10]。不收敛返回 None。
@@ -6726,7 +7015,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "BIN2DEC", "DEC2BIN", "HEX2DEC", "DEC2HEX", "OCT2DEC", "DEC2OCT", "BIN2HEX", "BIN2OCT", "HEX2BIN", "HEX2OCT", "OCT2BIN", "OCT2HEX", "BITAND", "BITOR", "BITXOR",
         "ADDRESS", "TYPE", "ERROR.TYPE", "ISREF", "ISNA", "ISERR", "ISFORMULA", "FORMULATEXT", "SHEET", "SHEETS",
         "CHAR", "CODE", "UNICHAR", "UNICODE", "CLEAN", "FIXED", "NUMBERVALUE", "DOLLAR", "VALUETOTEXT", "ARRAYTOTEXT",
-        "SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH", "SUMX2MY2", "SUMX2PY2", "SUMXMY2", "MULTINOMIAL"
+        "SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH", "SUMX2MY2", "SUMX2PY2", "SUMXMY2", "MULTINOMIAL",
+        "BASE", "DECIMAL", "BITLSHIFT", "BITRSHIFT", "DELTA", "GESTEP", "ERF", "ERFC", "SQRTPI", "FACTDOUBLE"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -8131,6 +8421,91 @@ mod tests {
         assert_eq!(ev("BITAND(-1,1)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("BITAND(281474976710656,1)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("BITAND(1)"), Val::Err("#VALUE!".into()));
+    }
+
+    /// v0.399 方向42：工程族二期（BASE/DECIMAL/BITLSHIFT/BITRSHIFT/DELTA/GESTEP/ERF/ERFC）
+    /// + 数学零散（SQRTPI/FACTDOUBLE）。数值断言用 1e-9 容差比对 Excel 口径。
+    #[test]
+    fn eval_engineering_functions_phase2() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let st = |x: &str| Val::Str(x.to_string());
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        // BASE：进制 2..36、截断取整、补零到 min_length、越界 #NUM!
+        assert_eq!(ev("BASE(15,2)"), st("1111"));
+        assert_eq!(ev("BASE(100,16)"), st("64"));
+        assert_eq!(ev("BASE(15,2,10)"), st("0000001111"));
+        assert_eq!(ev("BASE(0,2,3)"), st("000"));
+        assert_eq!(ev("BASE(35,36)"), st("Z"));
+        assert_eq!(ev("BASE(15.9,2)"), st("1111")); // 截断
+        assert_eq!(ev("BASE(-1,2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BASE(15,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BASE(15,37)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BASE(15,2,-1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BASE(15,2,256)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BASE(\"x\",2)"), Val::Err("#VALUE!".into()));
+
+        // DECIMAL：大小写不敏感、任意进制、空串/非法字符/进制越界 #NUM!
+        assert_eq!(ev("DECIMAL(\"FF\",16)").as_num(), 255.0);
+        assert_eq!(ev("DECIMAL(\"ff\",16)").as_num(), 255.0);
+        assert_eq!(ev("DECIMAL(\"z\",36)").as_num(), 35.0);
+        assert_eq!(ev("DECIMAL(\"111\",2)").as_num(), 7.0);
+        assert_eq!(ev("DECIMAL(255,16)").as_num(), 597.0); // 数字实参按文本读作 "255"
+        assert_eq!(ev("DECIMAL(\"G\",16)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("DECIMAL(\"\",2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("DECIMAL(\"1\",1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("DECIMAL(\"1\",37)"), Val::Err("#NUM!".into()));
+
+        // 位移：负位移反向、|shift|>53 与结果超 2^48-1 报 #NUM!、缺参 #VALUE!
+        assert_eq!(ev("BITLSHIFT(4,2)").as_num(), 16.0);
+        assert_eq!(ev("BITRSHIFT(13,2)").as_num(), 3.0);
+        assert_eq!(ev("BITLSHIFT(16,-2)").as_num(), 4.0);
+        assert_eq!(ev("BITRSHIFT(4,-2)").as_num(), 16.0);
+        assert_eq!(ev("BITRSHIFT(0,53)").as_num(), 0.0);
+        assert_eq!(ev("BITLSHIFT(1,47)").as_num(), 140_737_488_355_328.0);
+        assert_eq!(ev("BITLSHIFT(1,48)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BITLSHIFT(1,54)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BITLSHIFT(-1,2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BITLSHIFT(4)"), Val::Err("#VALUE!".into()));
+
+        // DELTA/GESTEP：缺省第二参按 0；文本实参 #VALUE!
+        assert_eq!(ev("DELTA(5,5)").as_num(), 1.0);
+        assert_eq!(ev("DELTA(5,4)").as_num(), 0.0);
+        assert_eq!(ev("DELTA(0.5,0)").as_num(), 0.0);
+        assert_eq!(ev("DELTA(5)").as_num(), 0.0);
+        assert_eq!(ev("DELTA(\"5\",5)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("GESTEP(5,4)").as_num(), 1.0);
+        assert_eq!(ev("GESTEP(4,5)").as_num(), 0.0);
+        assert_eq!(ev("GESTEP(-4,-5)").as_num(), 1.0);
+        assert_eq!(ev("GESTEP(-1)").as_num(), 0.0);
+        assert_eq!(ev("GESTEP(\"a\")"), Val::Err("#VALUE!".into()));
+
+        // ERF/ERFC：单参 = erf(x)；双参 = erf(upper)−erf(lower)
+        assert!(close(ev("ERF(0)").as_num(), 0.0));
+        assert!(close(ev("ERF(1)").as_num(), 0.842_700_792_949_714_9));
+        assert!(close(ev("ERF(-1)").as_num(), -0.842_700_792_949_714_9));
+        assert!(close(ev("ERF(0.5,1)").as_num(), 0.322_200_915_136_668_4));
+        assert!(close(ev("ERF(3)").as_num(), 0.999_977_909_503_001_4));
+        assert!(close(ev("ERFC(1)").as_num(), 0.157_299_207_050_285_13));
+        assert!(close(ev("ERFC(0)").as_num(), 1.0));
+        assert!(close(ev("ERFC(-1)").as_num(), 1.842_700_792_949_714_9));
+        assert_eq!(ev("ERF(\"x\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("ERFC(\"x\")"), Val::Err("#VALUE!".into()));
+
+        // SQRTPI / FACTDOUBLE
+        assert!(close(ev("SQRTPI(1)").as_num(), 1.772_453_850_905_515_9));
+        assert_eq!(ev("SQRTPI(0)").as_num(), 0.0);
+        assert_eq!(ev("SQRTPI(-1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FACTDOUBLE(6)").as_num(), 48.0);
+        assert_eq!(ev("FACTDOUBLE(7)").as_num(), 105.0);
+        assert_eq!(ev("FACTDOUBLE(0)").as_num(), 1.0);
+        assert_eq!(ev("FACTDOUBLE(1)").as_num(), 1.0);
+        assert_eq!(ev("FACTDOUBLE(6.9)").as_num(), 48.0); // 截断
+        assert_eq!(ev("FACTDOUBLE(-1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FACTDOUBLE(300)").as_num(), 8.154_414_069_380_598e307); // 仍有限
+        assert_eq!(ev("FACTDOUBLE(400)"), Val::Err("#NUM!".into())); // 溢出
     }
 
     #[test]
