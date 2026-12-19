@@ -3758,6 +3758,82 @@ impl<'a> Parser<'a> {
                 })
             }
 
+            // --- v0.401 方向44：三角补齐 8 枚（COT/COTH/SEC/SECH/CSC/CSCH/ACOT/ACOTH）
+            //     + 取整新版 2 枚（CEILING.MATH / FLOOR.MATH）---
+            // 倒数三角：分母为 0 报 #DIV/0!（COT(0)、COTH(0)、CSC(0)、CSCH(0)）；SECH 恒有限。
+            "COT" => {
+                let t = n0().tan();
+                Ok(if t == 0.0 { Val::Err("#DIV/0!".into()) } else { Val::Num(1.0 / t) })
+            }
+            "COTH" => {
+                let t = n0().tanh();
+                Ok(if t == 0.0 { Val::Err("#DIV/0!".into()) } else { Val::Num(1.0 / t) })
+            }
+            "SEC" => {
+                let c = n0().cos();
+                Ok(if c == 0.0 { Val::Err("#DIV/0!".into()) } else { Val::Num(1.0 / c) })
+            }
+            "SECH" => Ok(Val::Num(1.0 / n0().cosh())),
+            "CSC" => {
+                let s = n0().sin();
+                Ok(if s == 0.0 { Val::Err("#DIV/0!".into()) } else { Val::Num(1.0 / s) })
+            }
+            "CSCH" => {
+                let s = n0().sinh();
+                Ok(if s == 0.0 { Val::Err("#DIV/0!".into()) } else { Val::Num(1.0 / s) })
+            }
+            // ACOT(x) = π/2 − atan(x)，值域 (0, π)：ACOT(0)=π/2、ACOT(-2)=π−atan(1/2)。
+            "ACOT" => Ok(Val::Num(std::f64::consts::FRAC_PI_2 - n0().atan())),
+            // ACOTH(x) = atanh(1/x)，仅 |x|>1 有定义，越界 #NUM!。
+            "ACOTH" => {
+                let x = n0();
+                if x.abs() <= 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num((1.0 / x).atanh()))
+            }
+            // CEILING.MATH(number, [significance], [mode]) / FLOOR.MATH(...)：
+            // significance 缺省 1 且符号忽略、为 0 结果 0；正数照常进/舍，
+            // 负数 CEILING.MATH 默认朝零（mode≠0 才远离零）、FLOOR.MATH 默认远离零（mode≠0 才朝零）。
+            "CEILING.MATH" | "FLOOR.MATH" => {
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let sig = match scalars.get(1) {
+                    None => 1.0,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(s) => s,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                let mode = match scalars.get(2) {
+                    None => 0.0,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(m) => m.trunc(),
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                let s = sig.abs();
+                if s == 0.0 {
+                    return Ok(Val::Num(0.0));
+                }
+                let q = math_snap_int(x / s);
+                let r = if u == "CEILING.MATH" {
+                    if x >= 0.0 || mode == 0.0 {
+                        q.ceil()
+                    } else {
+                        q.floor()
+                    }
+                } else if x >= 0.0 || mode == 0.0 {
+                    // FLOOR.MATH：正数向下；负数默认远离零（floor），mode 非零才朝零（ceil）
+                    q.floor()
+                } else {
+                    q.ceil()
+                };
+                Ok(Val::Num(r * s))
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -5301,6 +5377,17 @@ fn roman_pairs(form: i64) -> Vec<(u32, &'static str)> {
     }
     v.sort_by(|a, b| b.0.cmp(&a.0));
     v
+}
+
+/// v0.401：取整前的「商接近整数就视作整数」修正——0.3/0.1 在 f64 下是 2.9999999999999996，
+/// 直接 floor 会得到 2 而不是 3（FLOOR.MATH(0.3,0.1) 应为 0.3）。容差按量级取相对 1e-12。
+fn math_snap_int(q: f64) -> f64 {
+    let r = q.round();
+    if (q - r).abs() <= 1e-12 * r.abs().max(1.0) {
+        r
+    } else {
+        q
+    }
 }
 
 /// 在字符序列里找子串的全部不重叠出现位置（char 下标），`ci` 为大小写不敏感。
@@ -8191,7 +8278,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "CHAR", "CODE", "UNICHAR", "UNICODE", "CLEAN", "FIXED", "NUMBERVALUE", "DOLLAR", "VALUETOTEXT", "ARRAYTOTEXT",
         "SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH", "SUMX2MY2", "SUMX2PY2", "SUMXMY2", "MULTINOMIAL",
         "BASE", "DECIMAL", "BITLSHIFT", "BITRSHIFT", "DELTA", "GESTEP", "ERF", "ERFC", "SQRTPI", "FACTDOUBLE",
-        "TEXT", "VALUE", "PROPER", "TEXTBEFORE", "TEXTAFTER", "COUNTA", "COUNTBLANK", "ROMAN", "ARABIC", "SERIESSUM"
+        "TEXT", "VALUE", "PROPER", "TEXTBEFORE", "TEXTAFTER", "COUNTA", "COUNTBLANK", "ROMAN", "ARABIC", "SERIESSUM",
+        "COT", "COTH", "SEC", "SECH", "CSC", "CSCH", "ACOT", "ACOTH", "CEILING.MATH", "FLOOR.MATH"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -9803,6 +9891,66 @@ mod tests {
         let ev2 = |f: &str| eval_with(f, sh2, &mut HashSet::new()).unwrap();
         assert_eq!(ev2("SERIESSUM(2,0,1,B1:B3)").as_num(), 17.0); // 1·1+2·2+3·4
         assert_eq!(ev2("SERIESSUM(2,0,1)"), Val::Err("#VALUE!".into()));
+    }
+
+    /// v0.401 方向44：三角补齐（COT/COTH/SEC/SECH/CSC/CSCH/ACOT/ACOTH）与取整新版
+    /// （CEILING.MATH/FLOOR.MATH）：对照 MS 文档示例与定义域/除零错误。
+    #[test]
+    fn eval_trig_and_math_phase4() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        // 倒数三角
+        assert!(close(ev("COT(PI()/4)").as_num(), 1.0));
+        assert_eq!(ev("COT(0)"), Val::Err("#DIV/0!".into()));
+        assert!(close(ev("COTH(1)").as_num(), 1.313_035_285_499_331_2));
+        assert_eq!(ev("COTH(0)"), Val::Err("#DIV/0!".into()));
+        assert!(close(ev("SEC(0)").as_num(), 1.0));
+        assert!(close(ev("SEC(1)").as_num(), 1.850_815_717_680_925_5));
+        assert!(close(ev("SECH(0)").as_num(), 1.0));
+        assert!(close(ev("SECH(1)").as_num(), 0.648_054_273_663_885_5));
+        assert!(close(ev("CSC(1)").as_num(), 1.188_395_105_778_121_2));
+        assert_eq!(ev("CSC(0)"), Val::Err("#DIV/0!".into()));
+        assert!(close(ev("CSCH(1)").as_num(), 0.850_918_128_239_321_6));
+        assert_eq!(ev("CSCH(0)"), Val::Err("#DIV/0!".into()));
+
+        // 反三角：ACOT 值域 (0, π)；ACOTH 仅 |x|>1
+        assert!(close(ev("ACOT(2)").as_num(), 0.463_647_609_000_806_1));
+        assert!(close(ev("ACOT(0)").as_num(), std::f64::consts::FRAC_PI_2));
+        assert!(close(ev("ACOT(-2)").as_num(), 2.677_945_044_588_987));
+        assert!(close(ev("ACOTH(2)").as_num(), 0.549_306_144_334_054_9));
+        assert!(close(ev("ACOTH(-2)").as_num(), -0.549_306_144_334_054_9));
+        assert_eq!(ev("ACOTH(1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ACOTH(-1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ACOTH(0.5)"), Val::Err("#NUM!".into()));
+
+        // CEILING.MATH：MS 文档示例 25 / 7 / -8 / -6，另测 mode 反向、significance 0 与负号忽略
+        assert!(close(ev("CEILING.MATH(24.3,5)").as_num(), 25.0));
+        assert!(close(ev("CEILING.MATH(6.7)").as_num(), 7.0));
+        assert!(close(ev("CEILING.MATH(-8.1,2)").as_num(), -8.0));
+        assert!(close(ev("CEILING.MATH(-5.5,2,-1)").as_num(), -6.0));
+        assert!(close(ev("CEILING.MATH(-8.1,2,1)").as_num(), -10.0));
+        assert!(close(ev("CEILING.MATH(6.7,-1)").as_num(), 7.0)); // significance 符号忽略
+        assert_eq!(ev("CEILING.MATH(5,0)").as_num(), 0.0);
+        assert!(close(ev("CEILING.MATH(0.3,0.1)").as_num(), 0.3)); // 小数误差修正
+
+        // FLOOR.MATH：MS 文档示例 20 / 6 / -10 / -4
+        assert!(close(ev("FLOOR.MATH(24.3,5)").as_num(), 20.0));
+        assert!(close(ev("FLOOR.MATH(6.7)").as_num(), 6.0));
+        assert!(close(ev("FLOOR.MATH(-8.1,2)").as_num(), -10.0));
+        assert!(close(ev("FLOOR.MATH(-5.5,2,-1)").as_num(), -4.0));
+        assert!(close(ev("FLOOR.MATH(10,2)").as_num(), 10.0));
+        assert!(close(ev("FLOOR.MATH(0.3,0.1)").as_num(), 0.3));
+        assert!(close(ev("FLOOR.MATH(-6.3,1,-1)").as_num(), -6.0));
+        assert_eq!(ev("FLOOR.MATH(5,0)").as_num(), 0.0);
+
+        // 非数值 / 缺参
+        assert_eq!(ev("CEILING.MATH(\"x\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FLOOR.MATH(\"x\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("CEILING.MATH()"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FLOOR.MATH()"), Val::Err("#VALUE!".into()));
     }
 
     #[test]
