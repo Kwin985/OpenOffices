@@ -1977,3 +1977,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 **诚实边界**：日期串只认房规既有的 ISO 与 `m/d/yyyy` 形态，不跟 Excel 的区域设置；DAYS360 只实现 360/30 的两种标准口径，未做 `method` 的其它变体；INTL 周末串必须正好 7 位，非整数数字码 #NUM!；XIRR 根受 `solve_root` 的 (-0.999999,10) 区间限制，超出返回 #NUM!；MIRR 要求正负流同时存在；LOGINV/LOGNORMDIST 要求 p∈(0,1)、x>0、sd>0。零新依赖。
 
 **守卫**：Rust 单测新增 `eval_date_finance_lognormal_phase4`（35 条断言：日期文本 6、DAYS360 3、INTL 工作日 10、财务 7、对数正态 9），全量 `cargo test --lib` 242 passed + 15 ignored（上轮 241+15）；`test-sheet-cli.mjs` 845/845（826+19 条断言）（函数计数 290）；`check-all --skip-slow` 10/13（三红均为环境项：干净树项沙箱拦 wmic.exe，单跑 tsc --noEmit/vite build exit 0；docx 保真账与 xlsx 往返账各 1800s 超时，单跑重试 1m51s/1m35s 通过；五本账 md5 未动）。版本四枚仍 0.356.0。
+
+## 方向 50：统计分布族（v0.407）
+
+本轮对标 GridCraft 的统计分布面，补齐十枚经典分布函数，全部落在纯 Rust 求值器 `src-tauri/src/sheet_cmd.rs`。
+
+- **落地**：`GAMMADIST`（累计/密度双口径）、`GAMMAINV`、`BETADIST`（含 [A,B] 缩放）、`CHIDIST`、`CHIINV`、`TDIST`（单/双尾）、`FDIST`、`HYPGEOMDIST`、`NEGBINOMDIST`、`CONFIDENCE`。函数 290→300，命令 51 条不变。
+- **公共底座**：复用 v0.399 的正则化不完全伽马 P/Q；新引入正则化不完全 beta（`stat_beta_cf` Lentz 连分式 + `stat_beta_inc` 取补）；`stat_gamma_inv_p` 单调二分供 GAMMAINV/CHIINV 共用；组合数走 lgamma 避免阶乘溢出。全部 f64 实现，零新依赖。
+- **口径对齐**：GAMMADIST 累计 P(a,x/b)、密度 x^(a−1)·e^(−x/b)/(b^a·Γ(a))；BETADIST 用 I_x(a,b) 且 x 先按 [A,B] 归一；CHIDIST 右尾 Q(df/2,x/2)；TDIST 单尾 ½·I、双尾翻倍；FDIST 右尾 I_{df2/(df2+df1·x)}；CONFIDENCE 用 z_{1−α/2}·sd/√n。参考值由独立实现的不完全 beta/gamma 计算，与 Excel 语义一致。
+- **诚实边界**：TDIST 仅支持 x≥0（老 Excel 口径），tails 仅 1/2；分布自由度按 floor 取整；GAMMAINV/CHIINV 用二分求逆，精度 ~1e-9，未达专用逼近的 1e-14 级；输入非法参数一律 #NUM!。不覆盖尾部极小概率下的相对精度、非整数自由度的插值语义。
+- **守卫**：Rust 单测 `eval_stats_distributions_phase5`；CLI 断言含累计/密度/逆函数回代、越界与非法参数错误码；函数计数 290→300。五本账 md5 未动，版本四枚保持 0.356.0。

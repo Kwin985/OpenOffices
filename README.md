@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 312 | 226,199 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 313 | 226,883 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,16 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.407 —— 对标 GridCraft 方向 50：统计分布族（本轮不占版本号）
+
+本轮补 10 枚经典统计分布函数，函数 290 → 300（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **伽马/贝塔**：`GAMMADIST`（累计 P(a,x/b) 与密度双口径）、`GAMMAINV`（单调二分求逆）；`BETADIST` 用正则化不完全 beta I_x(a,b)，支持 [A,B] 缩放。
+- **卡方/t/F**：`CHIDIST`/`CHIINV` 右尾 Q(df/2,x/2) 与临界值；`TDIST` 单/双尾经 I_{df/(df+x²)}(df/2,½)；`FDIST` 右尾 I_{df2/(df2+df1·x)}(df2/2,df1/2)。
+- **离散/区间**：`HYPGEOMDIST`/`NEGBINOMDIST` 走 lgamma 组合数避免阶乘溢出；`CONFIDENCE` = z_{1−α/2}·sd/√n。
+- **诚实边界**：TDIST 仅 x≥0、tails 仅 1/2；自由度按 floor 取整；GAMMAINV/CHIINV 二分求逆精度 ~1e-9；非法参数一律 #NUM!。新引入 `stat_beta_cf`/`stat_beta_inc`/`stat_gamma_inv_p` 辅助，纯 f64 零新依赖。
+- **守卫**：Rust 单测新增 `eval_stats_distributions_phase5`，全量 `cargo test --lib` 243 passed + 15 ignored（上轮 242+15）；`test-sheet-cli.mjs` 867/867（845+22 条断言）（函数计数 300）；`check-all --skip-slow` 10/13（三红均为环境项：干净树项沙箱拦 wmic.exe，替代实测 tsc --noEmit/vite build exit 0；docx 保真账与 xlsx 往返账在主门禁内 1800s 超时，单跑重试分别 4m42s/3m20s 通过，覆盖 99.0%/98.4% 与 65/65 保留；五本账 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.406 —— 对标 GridCraft 方向 49：日期文本/360 日/INTL 工作日 + MIRR/XNPV/XIRR + 对数正态（本轮不占版本号）
 

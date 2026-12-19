@@ -310,3 +310,4 @@ v0.405（方向 48，贝塞尔/误差精确版/正态/威布尔）：`sheet_cmd.
 
 
 v0.406（方向 49，日期/财务/对数正态补充）：`sheet_cmd.rs` 新增 `DATEVALUE`/`TIMEVALUE`（复用 VALUE 的日期时间解析，日期取整数、时间取小数）、`DAYS360`（美国月末顺延/欧洲 31 夹 30）、`WORKDAY.INTL`/`NETWORKDAYS.INTL`（周末数字码 1..7/11..17 与周一..周日 7 位串、假日范围）、`MIRR`（正流按再投资利率滚到末期、负流按融资利率折现后几何平均）、`XNPV`/`XIRR`（实际天数/365 非等间隔贴现，复用 solve_root）、`LOGINV`/`LOGNORMDIST`（正态分位映射与累计/密度）。函数 280→290、命令 51 条不变，单测 +1（eval_date_finance_lognormal_phase4，35 断言）。
+- v0.407（对标 GridCraft 方向 50）：统计分布族十枚落地——`GAMMADIST`/`GAMMAINV`（复用 v0.399 正则化不完全伽马，逆函数走单调二分）、`BETADIST`（新增正则化不完全 beta 连分式 `stat_beta_cf`/`stat_beta_inc`，支持 [A,B] 缩放）、`CHIDIST`/`CHIINV`（右尾 Q(df/2,x/2) 与临界值）、`TDIST`（单/双尾经 I_{df/(df+x²)}(df/2,½)）、`FDIST`（I_{df2/(df2+df1·x)}(df2/2,df1/2)）、`HYPGEOMDIST`/`NEGBINOMDIST`（lgamma 组合数避开阶乘溢出）、`CONFIDENCE`（z_{1−α/2}·sd/√n）。新增辅助 `stat_beta_cf`/`stat_beta_inc`/`stat_gamma_inv_p`，纯 f64 无新依赖；函数 290→300，命令仍 51 条。
