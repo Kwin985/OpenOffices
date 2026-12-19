@@ -289,3 +289,6 @@ Node 毫秒戳的访问日志判，而 `dangerousInsecureTransportProtocol` 只�
 
 
 v0.399（方向 42，工程族二期）：`sheet_cmd.rs` 求值器补 `BASE`/`DECIMAL`（任意进制 2..36；BASE 上限 2^53-1、min_length 0..255 越界 #NUM!，DECIMAL 空串/非法字符/溢出 #NUM!）、`BITLSHIFT`/`BITRSHIFT`（0..2^48-1、|shift|≤53、负位移反向、结果越界 #NUM!）、`DELTA`/`GESTEP`（缺省第二参按 0、文本实参 #VALUE!）、`ERF`/`ERFC`（新增 `stat_gamma_p`/`stat_gamma_q` 正则化不完全伽马：x<a+1 走级数、否则 Lentz 连分数；ERFC 负值走 2−erfc(|x|) 免相消）与数学零散 `SQRTPI`/`FACTDOUBLE`；新增严格取数 helper `num_strict`（只认数值与逻辑值）让比较/误差族对文本实参报 #VALUE!；函数 210→220、命令 51 条不变，单测 +1（235 passed+15 ignored）、CLI 守卫 690/690。
+
+
+v0.400（方向 43，文本转换与计数补齐）：`sheet_cmd.rs` 新增 `TEXT`（格式码引擎：0/#/? 占位、千分位、尾逗号缩放、百分号、分号分段、y/m/d/h/s 与 AM/PM、[h]/[m]/[s]、文本段 @；`txt_norm15` 先归一 15 位有效数字再半数远离零）、`VALUE`（数字含千分位校验/指数/百分号，日期时间含 AM/PM）、`PROPER`、`TEXTBEFORE`/`TEXTAFTER`（instance 正负、match_mode、match_end）、`COUNTA`/`COUNTBLANK`、`ROMAN`（form 0..4 扩展减法对）/`ARABIC`、`SERIESSUM`；口径修正：`RangeVal` 新增 `blanks` 标记 + `cell_is_blank`，`COUNT` 改为只数数值格，`ISBLANK`/`ISNUMBER`/`ISTEXT`/`ISLOGICAL` 改为认空格标记（此前引用真空格取值 0 被误判）；函数 220→230、命令 51 条不变，单测 +1（eval_text_convert_and_count_phase4）。

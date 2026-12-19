@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 291 | 221,708 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 294 | 222,562 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,32 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.400 —— 对标 GridCraft 方向 43：文本转换与计数补齐——TEXT/VALUE、文本切分、COUNTA/COUNTBLANK 与罗马数字（本轮不占版本号）
+
+文本族此前没有主动的格式码渲染与文本转数值，计数族只有 COUNT（还把空格与文本一并计入）。
+这一轮补 10 枚并修三处口径，函数 220 → 230，命令 51 条不变。
+
+- **TEXT(value, format_text)**：数字格式码（`0`/`#`/`?` 占位、千分位、尾逗号按 1000 缩放、`%`、
+  分号分段正/负/零/文本、日期时间码 y/m/d/h/s 与 AM/PM、`[h]/[m]/[s]` 经过时间、文本段 `@`）；
+  先按 Excel 口径归一到 15 位有效数字再半数远离零 —— `TEXT(0.285,"0%")` = 29%（二进制下 28.4999…）。
+- **VALUE(text)**：数字（千分位分组校验、指数、结尾百分号）与日期时间（`yyyy-mm-dd`、`m/d/yyyy`、
+  `h:mm[:ss]`、AM/PM），认不出 #VALUE!。
+- **PROPER / TEXTBEFORE / TEXTAFTER**：首字母大写；按分隔符实例切分（instance 正数从头、负数从尾，
+  0 报 #VALUE!、越界 #N/A；match_mode 0/1 大小写；match_end 1 把文本末尾也算一次分隔符）。
+- **计数补齐 2 枚 + 修 COUNT 与 ISBLANK/ISNUMBER/ISTEXT/ISLOGICAL**：给 `RangeVal` 加 `blanks` 标记
+  （表里没这格，或既无值也无公式）；`COUNTA` 不计真空格、`COUNTBLANK` 真空格与空文本都计、`COUNT`
+  只数数值格；引用真空格时 ISBLANK=TRUE、ISNUMBER=FALSE（此前取值 0 被误判）。
+- **罗马数字 2 枚 + SERIESSUM**：`ROMAN(number, [form])`（0..3999，form 0..4 逐级放宽减法对，
+  499 五档与 Excel 文档示例一致）、`ARABIC(text)`（通用减法规则、前导负号、空串回 0）、
+  `SERIESSUM(x, n, m, 系数)` = Σ aᵢ·x^(n+i·m)。
+- **诚实边界**：格式码里的引号字面量、`[Red]`/`[>100]` 颜色与条件段、`_x`/`*x` 填充都不渲染
+  （公式分词器不支持字符串内嵌引号，格式码里的引号只能来自单元格值）；科学计数与分数格式未做；
+  ROMAN 的 form 1..4 按扩展减法对贪心生成（499 五档与文档一致，更大数不保证最短写法）；
+  ARABIC 不校验书写顺序（`IIII` 也认）；VALUE 不认货币符号与两位年份。
+- **守卫**：新增 Rust 单测 `eval_text_convert_and_count_phase4`（79 条断言）；全量 `cargo test --lib`
+  **236 passed + 15 ignored**（上轮 235+15，+1 用例）；`test-sheet-cli.mjs` **731/731**（690+41 条断言）（函数计数 230）；`check-all --skip-slow`
+  **13/13 全绿**（11m51s：干净树 tsc+vite 126.6s、docx 保真账 332.3s、pptx 保真 47.2s、docx 往返 54.6s、xlsx 往返 40.0s、ODS 往返 38.8s、Rust lib 4.7s、命令层端到端 64.7s，五本账 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.399 —— 对标 GridCraft 方向 42：工程族二期——任意进制、位移、比较与误差函数，附数学零散两枚（本轮不占版本号）
 
