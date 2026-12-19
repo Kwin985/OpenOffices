@@ -3834,6 +3834,82 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(r * s))
             }
 
+            // --- v0.402 复数族基础 ---
+            // COMPLEX(real,[imaginary],[suffix])：实部必填、虚部缺省 0；
+            // suffix 仅接受小写 "i"/"j"（Excel 口径），缺省 "i"。
+            "COMPLEX" => {
+                let re = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let im = match scalars.get(1) {
+                    None => 0.0,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(x) => x,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                let suffix = match scalars.get(2) {
+                    None => 'i',
+                    Some(Val::Str(s)) if s == "i" => 'i',
+                    Some(Val::Str(s)) if s == "j" => 'j',
+                    _ => return Ok(Val::Err("#VALUE!".into())),
+                };
+                Ok(Val::Str(format_complex(re, im, suffix)))
+            }
+            "IMAGINARY" | "IMREAL" | "IMABS" | "IMARGUMENT" | "IMCONJUGATE" => {
+                let (a, b) = match scalars.first().and_then(|v| parse_complex(&v.text())) {
+                    Some(z) => z,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                match u.as_str() {
+                    "IMAGINARY" => Ok(Val::Num(b)),
+                    "IMREAL" => Ok(Val::Num(a)),
+                    "IMABS" => Ok(Val::Num(a.hypot(b))),
+                    "IMARGUMENT" => {
+                        if a == 0.0 && b == 0.0 {
+                            Ok(Val::Err("#DIV/0!".into()))
+                        } else {
+                            Ok(Val::Num(b.atan2(a)))
+                        }
+                    }
+                    _ => Ok(Val::Str(format_complex(a, -b, complex_suffix(&scalars[0])))),
+                }
+            }
+            "IMSUM" | "IMSUB" | "IMPRODUCT" | "IMDIV" => {
+                let mut zs = Vec::with_capacity(scalars.len());
+                for v in &scalars {
+                    match parse_complex(&v.text()) {
+                        Some(z) => zs.push(z),
+                        None => return Ok(Val::Err("#NUM!".into())),
+                    }
+                }
+                if zs.is_empty() || (u == "IMSUB" || u == "IMDIV") && zs.len() != 2 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let suffix = complex_suffix(&scalars[0]);
+                let (mut a, mut b) = zs[0];
+                if u == "IMSUM" || u == "IMSUB" {
+                    for (k, &(c, d)) in zs.iter().enumerate().skip(1) {
+                        let sign = if u == "IMSUB" && k > 0 { -1.0 } else { 1.0 };
+                        a += sign * c;
+                        b += sign * d;
+                    }
+                } else if u == "IMPRODUCT" {
+                    for &(c, d) in zs.iter().skip(1) {
+                        (a, b) = (a * c - b * d, a * d + b * c);
+                    }
+                } else {
+                    let (c, d) = zs[1];
+                    let den = c * c + d * d;
+                    if den == 0.0 {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    (a, b) = ((a * c + b * d) / den, (b * c - a * d) / den);
+                }
+                Ok(Val::Str(format_complex(a, b, suffix)))
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -4469,6 +4545,90 @@ fn eng_bit(v: &Val) -> Option<u64> {
         return None;
     }
     Some(x as u64)
+}
+
+/// v0.402：复数文本解析——Excel 复数以 "a+bi"/"a+bj" 字符串为接口。
+/// 返回 (实部, 虚部)；空串、缺后缀、非法系数或非有限值一律 None（调用侧报 #NUM!）。
+/// 纯函数：不引入复数类型或新依赖，只在边界处把字符串拆成两个 f64。
+fn parse_complex(s: &str) -> Option<(f64, f64)> {
+    if s.is_empty() {
+        return None;
+    }
+    let (body, suffixed) = match s.as_bytes().last()? {
+        b'i' | b'I' | b'j' | b'J' => (&s[..s.len() - 1], true),
+        _ => (s, false),
+    };
+    if body.is_empty() {
+        // 只剩后缀字符："i"/"j"（及大写）即 0+1i；空串已在上文排除。
+        return Some((0.0, 1.0));
+    }
+    // 分隔符从第二个字符起找（首字符可能是符号），取第一个；余下交给 parse 校验。
+    let sep = body
+        .char_indices()
+        .find(|(i, ch)| *i > 0 && (*ch == '+' || *ch == '-'))
+        .map(|(i, _)| i);
+    let coeff = |t: &str| -> Option<f64> {
+        match t {
+            "" | "+" => Some(1.0),
+            "-" => Some(-1.0),
+            _ => {
+                let v: f64 = t.parse().ok()?;
+                v.is_finite().then_some(v)
+            }
+        }
+    };
+    let (re, im) = if let Some(i) = sep {
+        if !suffixed {
+            return None; // "3+4" 无虚部后缀不是合法复数
+        }
+        (body[..i].parse::<f64>().ok()?, coeff(&body[i..])?)
+    } else if suffixed {
+        (0.0, coeff(body)?)
+    } else {
+        (body.parse::<f64>().ok()?, 0.0)
+    };
+    if !re.is_finite() || !im.is_finite() {
+        return None;
+    }
+    Some((re, im))
+}
+
+/// v0.402：复数输出后缀——沿用第一个实参的 i/j 口径（大小写统一小写，与 Excel 一致）。
+fn complex_suffix(v: &Val) -> char {
+    let t = v.text();
+    if t.ends_with('j') || t.ends_with('J') {
+        'j'
+    } else {
+        'i'
+    }
+}
+
+fn fmt_complex_num(n: f64) -> String {
+    if n.fract() == 0.0 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
+/// v0.402：复数格式化——复刻 Excel 的 0/±1 系数省略规则：
+/// "0+0i"→"0"、"0+1i"→"i"、"3-1i"→"3-i"、"0-4i"→"-4i"。
+fn format_complex(re: f64, im: f64, suffix: char) -> String {
+    if re == 0.0 && im == 0.0 {
+        return "0".into();
+    }
+    let mag = if im.abs() == 1.0 {
+        String::new()
+    } else {
+        fmt_complex_num(im.abs())
+    };
+    if re == 0.0 {
+        return format!("{}{}{}", if im < 0.0 { "-" } else { "" }, mag, suffix);
+    }
+    if im == 0.0 {
+        return fmt_complex_num(re);
+    }
+    format!("{}{}{}{}", fmt_complex_num(re), if im < 0.0 { "-" } else { "+" }, mag, suffix)
 }
 
 /// v0.399：严格取数——只认数值与逻辑值，文本/错误/缺参一律 None（调用侧报 #VALUE!）。
@@ -8279,7 +8439,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH", "SUMX2MY2", "SUMX2PY2", "SUMXMY2", "MULTINOMIAL",
         "BASE", "DECIMAL", "BITLSHIFT", "BITRSHIFT", "DELTA", "GESTEP", "ERF", "ERFC", "SQRTPI", "FACTDOUBLE",
         "TEXT", "VALUE", "PROPER", "TEXTBEFORE", "TEXTAFTER", "COUNTA", "COUNTBLANK", "ROMAN", "ARABIC", "SERIESSUM",
-        "COT", "COTH", "SEC", "SECH", "CSC", "CSCH", "ACOT", "ACOTH", "CEILING.MATH", "FLOOR.MATH"
+        "COT", "COTH", "SEC", "SECH", "CSC", "CSCH", "ACOT", "ACOTH", "CEILING.MATH", "FLOOR.MATH",
+        "COMPLEX", "IMAGINARY", "IMREAL", "IMABS", "IMARGUMENT", "IMCONJUGATE", "IMSUM", "IMSUB", "IMPRODUCT", "IMDIV"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -9951,6 +10112,99 @@ mod tests {
         assert_eq!(ev("FLOOR.MATH(\"x\")"), Val::Err("#VALUE!".into()));
         assert_eq!(ev("CEILING.MATH()"), Val::Err("#VALUE!".into()));
         assert_eq!(ev("FLOOR.MATH()"), Val::Err("#VALUE!".into()));
+    }
+
+    #[test]
+    fn eval_complex_functions_phase4() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let st = |x: &str| Val::Str(x.into());
+
+        // parse_complex：纯函数直接测（含缺省系数、i/j、负数实部、边界）
+        assert_eq!(parse_complex("3+4i"), Some((3.0, 4.0)));
+        assert_eq!(parse_complex("3-4i"), Some((3.0, -4.0)));
+        assert_eq!(parse_complex("-3+4i"), Some((-3.0, 4.0)));
+        assert_eq!(parse_complex("-3-4i"), Some((-3.0, -4.0)));
+        assert_eq!(parse_complex("i"), Some((0.0, 1.0)));
+        assert_eq!(parse_complex("-i"), Some((0.0, -1.0)));
+        assert_eq!(parse_complex("j"), Some((0.0, 1.0)));
+        assert_eq!(parse_complex("4i"), Some((0.0, 4.0)));
+        assert_eq!(parse_complex("3"), Some((3.0, 0.0)));
+        assert_eq!(parse_complex("3+i"), Some((3.0, 1.0)));
+        assert_eq!(parse_complex("3-i"), Some((3.0, -1.0)));
+        assert_eq!(parse_complex(""), None);
+        assert_eq!(parse_complex("3+4"), None); // 无后缀
+        assert_eq!(parse_complex("hello"), None);
+        assert_eq!(parse_complex("i+4i"), None); // 实部非数字
+        assert_eq!(parse_complex("3+4k"), None); // 非法后缀
+        assert_eq!(parse_complex("1e2i"), Some((0.0, 100.0)));
+
+        // format_complex：0/±1 系数省略规则
+        for (re, im, suf, want) in [
+            (0.0, 0.0, 'i', "0"),
+            (0.0, 1.0, 'i', "i"),
+            (0.0, -1.0, 'i', "-i"),
+            (3.0, 1.0, 'i', "3+i"),
+            (3.0, -1.0, 'i', "3-i"),
+            (3.0, 4.0, 'i', "3+4i"),
+            (3.0, -4.0, 'i', "3-4i"),
+            (3.0, 0.0, 'i', "3"),
+            (0.0, 4.0, 'i', "4i"),
+            (0.0, -4.0, 'i', "-4i"),
+            (3.0, 4.0, 'j', "3+4j"),
+        ] {
+            assert_eq!(format_complex(re, im, suf), want, "format {re},{im},{suf}");
+        }
+
+        // COMPLEX
+        assert_eq!(ev("COMPLEX(3,4)"), st("3+4i"));
+        assert_eq!(ev("COMPLEX(3,-4)"), st("3-4i"));
+        assert_eq!(ev("COMPLEX(3,4,\"j\")"), st("3+4j"));
+        assert_eq!(ev("COMPLEX(3,0)"), st("3"));
+        assert_eq!(ev("COMPLEX(0,1)"), st("i"));
+        assert_eq!(ev("COMPLEX(0,-1)"), st("-i"));
+        assert_eq!(ev("COMPLEX(0,0)"), st("0"));
+        assert_eq!(ev("COMPLEX(3,1)"), st("3+i"));
+        assert_eq!(ev("COMPLEX(3)"), st("3"));
+        assert_eq!(ev("COMPLEX(3,4,\"I\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("COMPLEX(3,4,\"k\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("COMPLEX()"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("COMPLEX(\"3\",4)"), Val::Err("#VALUE!".into()));
+
+        // 分量 / 极坐标 / 共轭
+        assert_eq!(ev(r##"IMAGINARY("3+4i")"##), Val::Num(4.0));
+        assert_eq!(ev(r##"IMREAL("3+4i")"##), Val::Num(3.0));
+        assert_eq!(ev(r##"IMAGINARY("i")"##), Val::Num(1.0));
+        assert_eq!(ev(r##"IMREAL("3")"##), Val::Num(3.0));
+        assert_eq!(ev(r##"IMABS("3+4i")"##), Val::Num(5.0));
+        assert_eq!(ev(r##"IMABS("i")"##), Val::Num(1.0));
+        assert!(close(ev(r##"IMARGUMENT("3+4i")"##).as_num(), 0.927_295_218_001_612_2));
+        assert!(close(ev(r##"IMARGUMENT("i")"##).as_num(), std::f64::consts::FRAC_PI_2));
+        assert_eq!(ev(r##"IMARGUMENT("0")"##), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev(r##"IMARGUMENT("0+0i")"##), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev(r##"IMCONJUGATE("3+4i")"##), st("3-4i"));
+        assert_eq!(ev(r##"IMCONJUGATE("3+4j")"##), st("3-4j"));
+        assert_eq!(ev(r##"IMCONJUGATE("3-4i")"##), st("3+4i"));
+
+        // 四则
+        assert_eq!(ev(r##"IMSUM("3+4i","1-2i")"##), st("4+2i"));
+        assert_eq!(ev(r##"IMSUM("3+4i",1)"##), st("4+4i"));
+        assert_eq!(ev(r##"IMSUB("3+4i","1-2i")"##), st("2+6i"));
+        assert_eq!(ev(r##"IMPRODUCT("3+4i","1-2i")"##), st("11-2i"));
+        assert_eq!(ev(r##"IMPRODUCT("3+4i",2)"##), st("6+8i"));
+        assert_eq!(ev(r##"IMDIV("3+4i","1-2i")"##), st("-1+2i"));
+        assert_eq!(ev(r##"IMDIV("3+4i","3+4i")"##), st("1"));
+
+        // 错误口径
+        assert_eq!(ev(r##"IMAGINARY("abc")"##), Val::Err("#NUM!".into()));
+        assert_eq!(ev(r##"IMREAL("")"##), Val::Err("#NUM!".into()));
+        assert_eq!(ev(r##"IMDIV("3+4i","0")"##), Val::Err("#NUM!".into()));
+        assert_eq!(ev(r##"IMSUM("bad")"##), Val::Err("#NUM!".into()));
+        assert_eq!(ev("IMSUM()"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(r##"IMSUB("3+4i")"##), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(r##"IMDIV("3+4i")"##), Val::Err("#VALUE!".into()));
     }
 
     #[test]
