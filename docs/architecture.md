@@ -304,3 +304,6 @@ v0.403（方向 46，复数族二期）：`sheet_cmd.rs` 新增 `IMEXP`/`IMLN`/`
 
 
 v0.404（方向 47，复数族收尾 + 取整新版 + GAMMA）：`sheet_cmd.rs` 新增 `IMTAN`/`IMCOT`（双角公式 tan=(sin2a+i·sinh2b)/(cos2a+cosh2b)、cot=(sin2a−i·sinh2b)/(cosh2b−cos2a)）与 `IMSEC`/`IMCSC`/`IMSECH`/`IMCSCH`（共轭除以模平方，分母 0 #NUM!、逻辑值 #VALUE!）；新增 `ISO.CEILING`/`CEILING.PRECISE`/`FLOOR.PRECISE`（significance 取绝对值、0 回 0、CEILING 数学上限/FLOOR 数学下限，商经 math_snap_int、乘积经 txt_norm15 归一）；新增 `GAMMA`（小整数走阶乘迭代、其余 Lanczos exp、负数非整数走反射公式 Γ(x)Γ(1−x)=π/sin(πx)、0 与负整数 #NUM!）；函数 260→270、命令 51 条不变，单测 +1（eval_complex_wrap_and_rounding_phase6）。
+
+
+v0.405（方向 48，贝塞尔/误差精确版/正态/威布尔）：`sheet_cmd.rs` 新增 `BESSELI`/`BESSELJ`（|x|≤50 收敛级数 + 大 x P/Q 渐近，负 x 按阶数奇偶保号）、`BESSELK`（小 x 用 K0/K1 对数级数与稳定向上递推，大 x 渐近）、`BESSELY`（Y0 级数逐项求导得 Y1，再向上递推）、`ERF.PRECISE`/`ERFC.PRECISE`、`GAUSS`/`PHI`、`WEIBULL`/`WEIBULL.DIST`（累计用 exp_m1 保尾精度）。整数阶截断、负阶与 K/Y 的 x≤0 报 #NUM!；函数 270→280、命令 51 条不变，单测 +1（eval_engineering_functions_phase3，29 断言）。

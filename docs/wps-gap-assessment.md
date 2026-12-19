@@ -1947,3 +1947,17 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 **诚实边界**：复数倒数族用双角公式，极点附近（分母趋零）舍入误差放大；大虚部 sinh/cosh 溢出报 #NUM!；GAMMA 用 Lanczos 双精度近似（~1e-15），极大 x 溢出报 #NUM!，反射公式在负整数附近 sin(πx) 趋零会放大误差（负整数已显式拦截）；IMLOG（任意底数）Excel 本就没有，未做。
 
 **守卫**：Rust 单测新增 `eval_complex_wrap_and_rounding_phase6`（32 条断言：复数倒数/正切 20 含 MS 文档逐字与错误口径、取整三兄弟 15、GAMMA 9），全量 `cargo test --lib` **240 passed + 15 ignored**（上轮 239+15，+1 用例）；`test-sheet-cli.mjs` **811/811**（794+17 条断言）（函数计数 270）；`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394/v0.396/v0.399/v0.403 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 689.6s、命令层端到端 582.4s、五本账 md5 未动）。版本四枚仍 0.356.0。
+
+## 六十四、对标 GridCraft 方向 48：贝塞尔四枚 + 误差精确版 + 正态/威布尔（v0.405）
+
+工程与统计尾部再补 10 枚，函数 270 → 280（命令 51 条不变）。全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+**落地**：
+
+- 贝塞尔四枚：`BESSELI`/`BESSELJ` 用 I_n/J_n 的幂级数（|x|≤50）与 P/Q 渐近展开（大 x），负 x 按整数阶奇偶保号；`BESSELK` 在 x≤10 用 K0=−ln(x/2)·I0+Σ(x²/4)^k(H_k−γ)/(k!)² 与 K1=−K0′ 的级数，再走稳定向上递推 K_{n+1}=K_{n−1}+2n/x·K_n，x>10 用渐近；`BESSELY` 的 Y1 由 Y0 级数逐项求导得到（避免直接套 DLMF 式时 γ 系数错位），再向上递推 Y_{n+1}=2n/x·Y_n−Y_{n−1}。阶数截断为整数，负阶报 #NUM!；K/Y 要求 x>0。
+- `ERF.PRECISE`/`ERFC.PRECISE` 为单参版，复用 `stat_erf`/`stat_erfc`（负 x 保号）；`GAUSS(z)=½erf(z/√2)`；`PHI(x)=e^{−x²/2}/√(2π)`。
+- `WEIBULL`/`WEIBULL.DIST(x,α,β,cumulative)`：累计 `1−e^{−(x/β)^α}` 用 `exp_m1` 保尾部精度，密度 `α/β·(x/β)^{α−1}·e^{−(x/β)^α}`；x<0 或 α/β≤0 报 #NUM!，cumulative 必填（逻辑或 0/1）。
+
+**诚实边界**：贝塞尔只接受整数阶且 n>150 报 #NUM!；K/Y 在 x→0 奇异按 #NUM! 拦截，极点附近舍入误差放大；Y_n 向上递推在 n 接近 x 时误差可能累积；K 的级数在 x>10 切渐近，避免 I0 与大项相消。GAUSS/PHI 为单参版，未做 NORM.S.DIST 别名；没有非整数阶（Excel 亦只接受整数阶）。零新依赖。
+
+**守卫**：Rust 单测新增 `eval_engineering_functions_phase3`（29 条断言：贝塞尔 14、误差/正态 8、威布尔 7），全量 `cargo test --lib` **241 passed + 15 ignored**（上轮 240+15，+1 用例）；`test-sheet-cli.mjs` **826/826**（811+15 条断言）（函数计数 280）；`check-all --skip-slow` 11/13（两红均为环境项：干净树项沙箱拦 wmic.exe，单跑 tsc --noEmit/vite build exit 0；docx 保真账 1800s 超时退出码 null，单跑重试 2m11s 通过、覆盖 99.0%/98.4%；五本账 md5 未动）。版本四枚仍 0.356.0。

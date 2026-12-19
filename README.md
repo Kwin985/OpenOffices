@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 306 | 224,902 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 309 | 225,506 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,16 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.405 —— 对标 GridCraft 方向 48：贝塞尔四枚、误差函数精确版、正态与威布尔（本轮不占版本号）
+
+本轮补 10 枚工程/统计函数，函数 270 → 280（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **贝塞尔四枚**：`BESSELI`/`BESSELJ` 用收敛级数（|x|≤50）与 P/Q 渐近展开（大 x），允许负 x 并按阶数奇偶保号；`BESSELK` 小 x 用 K0/K1 对数级数 + 稳定向上递推（K_{n+1}=K_{n−1}+2n/x·K_n），大 x 走渐近；`BESSELY` 由 Y0 级数逐项求导得 Y1（避开 γ 符号陷阱），再向上递推，x>0 之外报 #NUM!。阶数截断为整数，负阶报 #NUM!。
+- **误差/正态**：`ERF.PRECISE`/`ERFC.PRECISE` 为单参精确版（复用 stat_erf/stat_erfc，负 x 保号）；`GAUSS(z)=½erf(z/√2)`；`PHI(x)=e^{−x²/2}/√(2π)`。
+- **威布尔**：`WEIBULL`/`WEIBULL.DIST`(x,α,β,cumulative)，累计 `1−e^{−(x/β)^α}` 用 exp_m1 保尾部精度，密度为 `α/β·(x/β)^{α−1}·e^{−(x/β)^α}`；x<0 或 α/β≤0 报 #NUM!，cumulative 必填。
+- **诚实边界**：贝塞尔大阶数（n>150）直接 #NUM!；K/Y 在 x→0 奇异按 #NUM! 拦截，极点附近舍入误差放大；Y_n 向上递推在 n 接近 x 时误差可能累积；未做非整数阶（Excel 亦只接受整数阶）。GAUSS/PHI 为单参版，未做 NORM.S.DIST 别名。零新依赖。
+- **守卫**：Rust 单测新增 `eval_engineering_functions_phase3`（贝塞尔 14、误差/正态 8、威布尔 7），全量 `cargo test --lib` 241 passed + 15 ignored（上轮 240+15）；`test-sheet-cli.mjs` 826/826（811+15 条断言）（函数计数 280）；`check-all --skip-slow` 11/13（两红均为环境项：干净树 tsc+vite 沙箱拦 wmic.exe，替代实测工作树 tsc --noEmit/vite build exit 0；docx 保真账 1800s 超时退出码 null，单跑重试 2m11s 通过、覆盖 99.0%/98.4%、五本账 md5 未动；其余 11 项全绿）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.404 —— 对标 GridCraft 方向 47：复数族收尾 + 取整新版三兄弟 + GAMMA（本轮不占版本号）
 
