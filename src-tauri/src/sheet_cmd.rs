@@ -488,6 +488,10 @@ struct RangeVal {
     rows: usize,
     cols: usize,
     vals: Vec<Val>,
+    /// v0.400：与 vals 同序的「真空」标记——表里没这格，或这格既无值也无公式。
+    /// 求值器对空格的取值是 `Val::Num(0.0)`，单看值分不出「0」与「空」；
+    /// COUNTA / COUNTBLANK / ISBLANK 必须靠这个标记（Excel 口径）。
+    blanks: Vec<bool>,
     /// 跨表引用（Sheet2!A1）时记表名；同表引用为 None（ISFORMULA/FOLLOWTEXT/SHEET 要用）。
     sheet: Option<String>,
 }
@@ -708,6 +712,23 @@ fn json_to_val(v: &Value) -> Val {
         Value::Bool(b) => Val::Bool(*b),
         Value::Null => Val::Num(0.0),
         _ => Val::Str(v.to_string()),
+    }
+}
+
+/// v0.400：这格在表里是不是「真空」——没有这条记录，或记录里既无值也无公式。
+/// 有公式的格不算空（哪怕公式算出 ""，COUNTA 仍计 1；COUNTBLANK 另按空文本计）。
+fn cell_is_blank(
+    sheet: &crate::xlsx::SheetPayload,
+    index: &EvalIndex,
+    r: u32,
+    c: u32,
+) -> bool {
+    match index.cell(sheet, r, c) {
+        None => true,
+        Some(cp) => {
+            let no_value = matches!(&cp.v, None | Some(Value::Null));
+            no_value && cp.f.is_none()
+        }
     }
 }
 
@@ -934,8 +955,10 @@ impl<'a> Parser<'a> {
                     (r, c, r, c)
                 };
                 let mut vals = Vec::new();
+                let mut blanks = Vec::new();
                 for r in r1..=r2 {
                     for c in c1..=c2 {
+                        blanks.push(cell_is_blank(target, self.index, r, c));
                         vals.push(cell_val(self.book, target, r, c, self.stack, self.index)?);
                     }
                 }
@@ -945,6 +968,7 @@ impl<'a> Parser<'a> {
                     rows: (r2 - r1 + 1) as usize,
                     cols: (c2 - c1 + 1) as usize,
                     vals,
+                    blanks,
                     sheet: Some(sn),
                 }));
             } else if let (Some(Tok::Ref(a)), Some(Tok::Colon)) =
@@ -961,8 +985,10 @@ impl<'a> Parser<'a> {
                 };
                 let (r1, c1, r2, c2) = parse_range(&format!("{a}:{b}"))?;
                 let mut vals = Vec::new();
+                let mut blanks = Vec::new();
                 for r in r1..=r2 {
                     for c in c1..=c2 {
+                        blanks.push(cell_is_blank(self.sheet, self.index, r, c));
                         vals.push(cell_val(self.book, self.sheet, r, c, self.stack, self.index)?);
                     }
                 }
@@ -972,6 +998,7 @@ impl<'a> Parser<'a> {
                     rows: (r2 - r1 + 1) as usize,
                     cols: (c2 - c1 + 1) as usize,
                     vals,
+                    blanks,
                     sheet: None,
                 }));
             } else if matches!(self.peek(), Some(Tok::Ref(_)))
@@ -986,8 +1013,17 @@ impl<'a> Parser<'a> {
                 if let Some(Tok::Ref(a)) = self.peek().cloned() {
                     self.pos += 1;
                     let (r, c) = parse_a1(&a)?;
+                    let blank = cell_is_blank(self.sheet, self.index, r, c);
                     let v = cell_val(self.book, self.sheet, r, c, self.stack, self.index)?;
-                    out.push(Arg::Range(RangeVal { r1: r, c1: c, rows: 1, cols: 1, vals: vec![v], sheet: None }));
+                    out.push(Arg::Range(RangeVal {
+                        r1: r,
+                        c1: c,
+                        rows: 1,
+                        cols: 1,
+                        vals: vec![v],
+                        blanks: vec![blank],
+                        sheet: None,
+                    }));
                 }
             } else {
                 out.push(Arg::Scalar(self.expr()?));
@@ -1025,7 +1061,34 @@ impl<'a> Parser<'a> {
             "AVG" | "AVERAGE" => Ok(Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().sum::<f64>() / nums.len() as f64 })),
             "MIN" => Ok(Val::Num(nums.iter().copied().fold(f64::INFINITY, f64::min))),
             "MAX" => Ok(Val::Num(nums.iter().copied().fold(f64::NEG_INFINITY, f64::max))),
-            "COUNT" => Ok(Val::Num(nums.len() as f64)),
+            // v0.400：COUNT 改 Excel 口径——区域里只数数值格（真空格、文本、逻辑、错误都不计）；
+            // 直接写进参数表的数字、逻辑值与「文本形式的数字」照旧计入。
+            "COUNT" => {
+                let mut n = 0.0;
+                for a in &args {
+                    match a {
+                        Arg::Scalar(v) => {
+                            let counts = match v {
+                                Val::Num(_) | Val::Bool(_) => true,
+                                Val::Str(s) => s.trim().parse::<f64>().is_ok(),
+                                Val::Err(_) => false,
+                            };
+                            if counts {
+                                n += 1.0;
+                            }
+                        }
+                        Arg::Range(r) => {
+                            for (i, v) in r.vals.iter().enumerate() {
+                                let blank = r.blanks.get(i).copied().unwrap_or(false);
+                                if !blank && matches!(v, Val::Num(_)) {
+                                    n += 1.0;
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(Val::Num(n))
+            }
             "ABS" => Ok(Val::Num(n0().abs())),
             "ROUND" => {
                 let f = 10f64.powi(nums.get(1).copied().unwrap_or(0.0) as i32);
@@ -2797,14 +2860,39 @@ impl<'a> Parser<'a> {
             }
 
             // --- v0.371 信息 ---
-            "ISBLANK" => Ok(Val::Bool(match scalars.first() {
+            // v0.400：改为认空格标记——引用的真空格为 TRUE（此前取值 0 被误判为 FALSE）。
+            "ISBLANK" => Ok(Val::Bool(match args.first() {
                 None => true,
-                Some(Val::Str(s)) => s.is_empty(),
-                _ => false,
+                Some(Arg::Range(r)) => {
+                    r.blanks.first().copied().unwrap_or(false)
+                        || matches!(r.vals.first(), Some(Val::Str(s)) if s.is_empty())
+                }
+                Some(Arg::Scalar(v)) => matches!(v, Val::Str(s) if s.is_empty()),
             })),
-            "ISNUMBER" => Ok(Val::Bool(matches!(scalars.first(), Some(Val::Num(_))))),
-            "ISTEXT" => Ok(Val::Bool(matches!(scalars.first(), Some(Val::Str(_))))),
-            "ISLOGICAL" => Ok(Val::Bool(matches!(scalars.first(), Some(Val::Bool(_))))),
+            "ISNUMBER" => Ok(Val::Bool(match args.first() {
+                Some(Arg::Range(r)) => {
+                    !r.blanks.first().copied().unwrap_or(false)
+                        && matches!(r.vals.first(), Some(Val::Num(_)))
+                }
+                Some(Arg::Scalar(v)) => matches!(v, Val::Num(_)),
+                None => false,
+            })),
+            "ISTEXT" => Ok(Val::Bool(match args.first() {
+                Some(Arg::Range(r)) => {
+                    !r.blanks.first().copied().unwrap_or(false)
+                        && matches!(r.vals.first(), Some(Val::Str(_)))
+                }
+                Some(Arg::Scalar(v)) => matches!(v, Val::Str(_)),
+                None => false,
+            })),
+            "ISLOGICAL" => Ok(Val::Bool(match args.first() {
+                Some(Arg::Range(r)) => {
+                    !r.blanks.first().copied().unwrap_or(false)
+                        && matches!(r.vals.first(), Some(Val::Bool(_)))
+                }
+                Some(Arg::Scalar(v)) => matches!(v, Val::Bool(_)),
+                None => false,
+            })),
             "ISERROR" => Ok(Val::Bool(matches!(scalars.first(), Some(Val::Err(_))))),
             "ISEVEN" => {
                 let n = n0();
@@ -3413,6 +3501,261 @@ impl<'a> Parser<'a> {
                     k -= 2;
                 }
                 Ok(Val::Num(acc))
+            }
+
+            // --- v0.400 方向43：文本转换（TEXT/VALUE/PROPER/TEXTBEFORE/TEXTAFTER）
+            //     + 计数补齐（COUNTA/COUNTBLANK）+ 罗马数字（ROMAN/ARABIC）+ SERIESSUM ---
+            // TEXT(value, format_text)：数字格式码（0/#/?、千分位、尾逗号缩放、百分号、分段 ;
+            // 与日期时间码）+ 文本段 @；颜色/条件段忽略；格式非法 #VALUE!。
+            "TEXT" => {
+                if args.len() < 2 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                if let Some(Val::Err(e)) = scalars.first() {
+                    return Ok(Val::Err(e.clone()));
+                }
+                let fmt = scalars.get(1).map(|v| v.text()).unwrap_or_default();
+                let v = scalars.first().cloned().unwrap_or(Val::Num(0.0));
+                match text_format(&v, &fmt) {
+                    Ok(s) => Ok(Val::Str(s)),
+                    Err(e) => Ok(Val::Err(e.into())),
+                }
+            }
+            // VALUE(text)：数字（含千分位/指数/结尾百分号）或日期时间；认不出 #VALUE!。
+            "VALUE" => match scalars.first() {
+                Some(Val::Num(n)) => Ok(Val::Num(*n)),
+                Some(Val::Str(s)) => match value_parse(s) {
+                    Some(v) => Ok(Val::Num(v)),
+                    None => Ok(Val::Err("#VALUE!".into())),
+                },
+                Some(Val::Err(e)) => Ok(Val::Err(e.clone())),
+                _ => Ok(Val::Err("#VALUE!".into())),
+            },
+            // PROPER(text)：每个词首字母大写、其余小写（词边界＝非字母字符）。
+            "PROPER" => {
+                let mut out = String::new();
+                let mut prev_alpha = false;
+                for ch in s0().chars() {
+                    if ch.is_alphabetic() {
+                        if prev_alpha {
+                            out.extend(ch.to_lowercase());
+                        } else {
+                            out.extend(ch.to_uppercase());
+                        }
+                        prev_alpha = true;
+                    } else {
+                        out.push(ch);
+                        prev_alpha = false;
+                    }
+                }
+                Ok(Val::Str(out))
+            }
+            // TEXTBEFORE/TEXTAFTER(text, delimiter, [instance_num], [match_mode], [match_end])：
+            // instance 缺省 1、正数从头数、负数从尾数、0 或越界 #N/A（0 另报 #VALUE!）；
+            // match_mode 0 区分大小写 / 1 不区分；match_end 1 时把文本末尾也算一次分隔符；空分隔符 #VALUE!。
+            "TEXTBEFORE" | "TEXTAFTER" => {
+                let text = s0();
+                let delim = match scalars.get(1) {
+                    Some(v) => v.text(),
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                if delim.is_empty() {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let inst = match scalars.get(2) {
+                    None => 1.0,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(x) => x.trunc(),
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                if !inst.is_finite() || inst == 0.0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let mode = match scalars.get(3) {
+                    None => 0.0,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(x) => x.trunc(),
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                let mend = match scalars.get(4) {
+                    None => 0.0,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(x) => x.trunc(),
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                if (mode != 0.0 && mode != 1.0) || (mend != 0.0 && mend != 1.0) {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let hay: Vec<char> = text.chars().collect();
+                let needle: Vec<char> = delim.chars().collect();
+                let mut insts = text_instances(&hay, &needle, mode == 1.0);
+                if mend == 1.0 {
+                    insts.push((hay.len(), hay.len()));
+                }
+                let idx = if inst > 0.0 {
+                    inst as i64 - 1
+                } else {
+                    insts.len() as i64 + inst as i64
+                };
+                if idx < 0 || idx as usize >= insts.len() {
+                    return Ok(Val::Err("#N/A".into()));
+                }
+                let (st, en) = insts[idx as usize];
+                let picked: String = if u == "TEXTBEFORE" {
+                    hay[..st].iter().collect()
+                } else {
+                    hay[en..].iter().collect()
+                };
+                Ok(Val::Str(picked))
+            }
+            // COUNTA(...)：非空计数——真空格不计，有公式的格计 1（哪怕算出 ""），标量实参计 1。
+            "COUNTA" => {
+                let mut n = 0.0;
+                for a in &args {
+                    match a {
+                        Arg::Scalar(_) => n += 1.0,
+                        Arg::Range(r) => {
+                            for (i, _) in r.vals.iter().enumerate() {
+                                if !r.blanks.get(i).copied().unwrap_or(false) {
+                                    n += 1.0;
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(Val::Num(n))
+            }
+            // COUNTBLANK(range)：真空格 + 值为空文本的格（公式算出 "" 也算空）。
+            "COUNTBLANK" => {
+                let mut n = 0.0;
+                for a in &args {
+                    match a {
+                        Arg::Scalar(v) => {
+                            if matches!(v, Val::Str(s) if s.is_empty()) {
+                                n += 1.0;
+                            }
+                        }
+                        Arg::Range(r) => {
+                            for (i, v) in r.vals.iter().enumerate() {
+                                let blank = r.blanks.get(i).copied().unwrap_or(false);
+                                if blank || matches!(v, Val::Str(s) if s.is_empty()) {
+                                    n += 1.0;
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(Val::Num(n))
+            }
+            // ROMAN(number, [form])：0..=3999 整数（越界/非数值 #VALUE!），form 0..=4 逐级放宽减法对。
+            "ROMAN" => {
+                let n = match num_strict(scalars.first()) {
+                    Some(v) => v.trunc(),
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                if !(0.0..=3999.0).contains(&n) {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let form = match scalars.get(1) {
+                    None => 0.0,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(x) => x.trunc(),
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                if !(0.0..=4.0).contains(&form) {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let mut left = n as u32;
+                let mut out = String::new();
+                for (val, sym) in roman_pairs(form as i64) {
+                    while left >= val {
+                        out.push_str(sym);
+                        left -= val;
+                    }
+                }
+                Ok(Val::Str(out))
+            }
+            // ARABIC(text)：罗马数字 → 数值（减法对按「小于后一位则减」通用规则解析）；
+            // 空串回 0，前导 `-` 取负，非法字符 #VALUE!。
+            "ARABIC" => {
+                let t = s0();
+                let t = t.trim();
+                if t.is_empty() {
+                    return Ok(Val::Num(0.0));
+                }
+                let (neg, body) = match t.strip_prefix('-') {
+                    Some(rest) => (true, rest),
+                    None => (false, t),
+                };
+                if body.is_empty() {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let mut vals = Vec::with_capacity(body.len());
+                for ch in body.chars() {
+                    let v = match ch.to_ascii_uppercase() {
+                        'I' => 1i64,
+                        'V' => 5,
+                        'X' => 10,
+                        'L' => 50,
+                        'C' => 100,
+                        'D' => 500,
+                        'M' => 1000,
+                        _ => return Ok(Val::Err("#VALUE!".into())),
+                    };
+                    vals.push(v);
+                }
+                let mut total = 0i64;
+                for i in 0..vals.len() {
+                    let next = vals.get(i + 1).copied().unwrap_or(0);
+                    if vals[i] < next {
+                        total -= vals[i];
+                    } else {
+                        total += vals[i];
+                    }
+                }
+                Ok(Val::Num(if neg { -total } else { total } as f64))
+            }
+            // SERIESSUM(x, n, m, coefficients)：Σ a_i · x^(n + i·m)；系数里的文本/错误 #VALUE!。
+            "SERIESSUM" => {
+                if args.len() < 4 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let x = match num_strict(scalars.first()) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let n = match num_strict(scalars.get(1)) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let m = match num_strict(scalars.get(2)) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let mut acc = 0.0;
+                for (i, cv) in args[3].vals().iter().enumerate() {
+                    let a = match cv {
+                        Val::Num(v) => *v,
+                        Val::Bool(b) => {
+                            if *b {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        }
+                        _ => return Ok(Val::Err("#VALUE!".into())),
+                    };
+                    acc += a * x.powf(n + i as f64 * m);
+                }
+                Ok(if acc.is_finite() {
+                    Val::Num(acc)
+                } else {
+                    Val::Err("#NUM!".into())
+                })
             }
 
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
@@ -4155,6 +4498,837 @@ fn stat_erfc(x: f64) -> f64 {
         q
     }
 }
+
+// ---------------------------------------------------------------------------
+// v0.400 文本转换（TEXT / VALUE）、罗马数字与文本切分
+// ---------------------------------------------------------------------------
+
+/// TEXT 数字占位：0 必显、# 可省、? 缺位补空格。
+#[derive(Clone, Copy, PartialEq)]
+enum TxtSlot {
+    Zero,
+    Hash,
+    Question,
+}
+
+/// TEXT 的日期/时间码（第二字段是原样重复次数，决定是否补零）。
+#[derive(Clone, Copy, PartialEq)]
+enum TxtDate {
+    Year4,
+    Year2,
+    MonthFull,
+    MonthAbbr,
+    MonthLetter,
+    MonthNum,
+    DayFull,
+    DayAbbr,
+    DayNum,
+    Hour,
+    Sec,
+    AmPm,
+    ElapsedH,
+    ElapsedM,
+    ElapsedS,
+}
+
+enum TxtTok {
+    Lit(String),
+    Slot(TxtSlot),
+    Point,
+    /// 逗号：数字占位之间 → 千分位；最后一个占位之后 → 按 1000 缩放（渲染前判定）。
+    Comma,
+    Percent,
+    At,
+    Date(TxtDate, usize),
+    /// `_x` / `*x`：占位宽度，本实现不渲染任何字符。
+    Skip,
+}
+
+const TXT_MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December",
+];
+const TXT_WEEKDAYS: [&str; 7] = [
+    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+];
+
+/// 从 `i` 起数连续同名（大小写不敏感）字母的个数。
+fn txt_run_len(cs: &[char], i: usize, want: char) -> usize {
+    let mut n = 0;
+    while i + n < cs.len() && cs[i + n].eq_ignore_ascii_case(&want) {
+        n += 1;
+    }
+    n
+}
+
+/// 按 `;` 切格式段（引号、反斜杠转义与方括号内的分号不切）；超过 4 段算非法。
+fn text_sections(fmt: &str) -> Result<Vec<String>, &'static str> {
+    let cs: Vec<char> = fmt.chars().collect();
+    let mut secs = Vec::new();
+    let mut cur = String::new();
+    let mut i = 0;
+    while i < cs.len() {
+        match cs[i] {
+            '"' => {
+                cur.push('"');
+                i += 1;
+                while i < cs.len() && cs[i] != '"' {
+                    cur.push(cs[i]);
+                    i += 1;
+                }
+                if i >= cs.len() {
+                    return Err("#VALUE!");
+                }
+                cur.push('"');
+                i += 1;
+            }
+            '\\' => {
+                cur.push('\\');
+                if i + 1 < cs.len() {
+                    cur.push(cs[i + 1]);
+                }
+                i += 2;
+            }
+            '[' => {
+                cur.push('[');
+                i += 1;
+                while i < cs.len() && cs[i] != ']' {
+                    cur.push(cs[i]);
+                    i += 1;
+                }
+                if i >= cs.len() {
+                    return Err("#VALUE!");
+                }
+                cur.push(']');
+                i += 1;
+            }
+            ';' => {
+                secs.push(std::mem::take(&mut cur));
+                i += 1;
+            }
+            c => {
+                cur.push(c);
+                i += 1;
+            }
+        }
+    }
+    secs.push(cur);
+    if secs.len() > 4 {
+        return Err("#VALUE!");
+    }
+    Ok(secs)
+}
+
+/// 格式段 → 记号序列。支持：引号字面量、`\x` 转义、`_x`/`*x` 跳过、`[Red]`/`[>100]`
+/// 忽略、`[h]/[m]/[s]` 经过时间、0/#/? 占位、`.`、`,`、`%`、`@`，以及 y/m/d/h/s 与 AM/PM。
+fn text_tokens(sec: &str) -> Result<Vec<TxtTok>, &'static str> {
+    let cs: Vec<char> = sec.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < cs.len() {
+        let ch = cs[i];
+        match ch {
+            '"' => {
+                let mut lit = String::new();
+                i += 1;
+                while i < cs.len() && cs[i] != '"' {
+                    lit.push(cs[i]);
+                    i += 1;
+                }
+                if i >= cs.len() {
+                    return Err("#VALUE!");
+                }
+                i += 1;
+                out.push(TxtTok::Lit(lit));
+            }
+            '\\' => {
+                if i + 1 >= cs.len() {
+                    return Err("#VALUE!");
+                }
+                out.push(TxtTok::Lit(cs[i + 1].to_string()));
+                i += 2;
+            }
+            '_' | '*' => {
+                if i + 1 >= cs.len() {
+                    return Err("#VALUE!");
+                }
+                out.push(TxtTok::Skip);
+                i += 2;
+            }
+            '[' => {
+                let mut tag = String::new();
+                i += 1;
+                while i < cs.len() && cs[i] != ']' {
+                    tag.push(cs[i]);
+                    i += 1;
+                }
+                if i >= cs.len() {
+                    return Err("#VALUE!");
+                }
+                i += 1;
+                match tag.trim().to_ascii_lowercase().as_str() {
+                    "h" => out.push(TxtTok::Date(TxtDate::ElapsedH, 1)),
+                    "m" => out.push(TxtTok::Date(TxtDate::ElapsedM, 1)),
+                    "s" => out.push(TxtTok::Date(TxtDate::ElapsedS, 1)),
+                    // 颜色与条件段（[Red]、[>100]）不参与渲染，本实现如实忽略
+                    _ => {}
+                }
+            }
+            '0' => {
+                out.push(TxtTok::Slot(TxtSlot::Zero));
+                i += 1;
+            }
+            '#' => {
+                out.push(TxtTok::Slot(TxtSlot::Hash));
+                i += 1;
+            }
+            '?' => {
+                out.push(TxtTok::Slot(TxtSlot::Question));
+                i += 1;
+            }
+            '.' => {
+                out.push(TxtTok::Point);
+                i += 1;
+            }
+            ',' => {
+                out.push(TxtTok::Comma);
+                i += 1;
+            }
+            '%' => {
+                out.push(TxtTok::Percent);
+                i += 1;
+            }
+            '@' => {
+                out.push(TxtTok::At);
+                i += 1;
+            }
+            'y' | 'Y' => {
+                let n = txt_run_len(&cs, i, 'y');
+                out.push(TxtTok::Date(
+                    if n >= 3 { TxtDate::Year4 } else { TxtDate::Year2 },
+                    n,
+                ));
+                i += n;
+            }
+            'm' | 'M' => {
+                let n = txt_run_len(&cs, i, 'm');
+                out.push(TxtTok::Date(
+                    match n {
+                        1 | 2 => TxtDate::MonthNum,
+                        3 => TxtDate::MonthAbbr,
+                        4 => TxtDate::MonthFull,
+                        _ => TxtDate::MonthLetter,
+                    },
+                    n,
+                ));
+                i += n;
+            }
+            'd' | 'D' => {
+                let n = txt_run_len(&cs, i, 'd');
+                out.push(TxtTok::Date(
+                    match n {
+                        1 | 2 => TxtDate::DayNum,
+                        3 => TxtDate::DayAbbr,
+                        _ => TxtDate::DayFull,
+                    },
+                    n,
+                ));
+                i += n;
+            }
+            'h' | 'H' => {
+                let n = txt_run_len(&cs, i, 'h');
+                out.push(TxtTok::Date(TxtDate::Hour, n));
+                i += n;
+            }
+            's' | 'S' => {
+                let n = txt_run_len(&cs, i, 's');
+                out.push(TxtTok::Date(TxtDate::Sec, n));
+                i += n;
+            }
+            'a' | 'A' => {
+                let rest: String = cs[i..].iter().collect::<String>().to_ascii_lowercase();
+                if rest.starts_with("am/pm") {
+                    out.push(TxtTok::Date(TxtDate::AmPm, 5));
+                    i += 5;
+                } else if rest.starts_with("a/p") {
+                    out.push(TxtTok::Date(TxtDate::AmPm, 3));
+                    i += 3;
+                } else {
+                    out.push(TxtTok::Lit(ch.to_string()));
+                    i += 1;
+                }
+            }
+            _ => {
+                out.push(TxtTok::Lit(ch.to_string()));
+                i += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Excel 口径：先把数值归一到 15 位有效数字再参与四舍五入。
+/// 二进制下 0.285*100 = 28.499999999999996，直接半数远离零会得到 28，
+/// Excel 的 TEXT(0.285,"0%") 是 29%。
+fn txt_norm15(x: f64) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+    let e = x.abs().log10().floor() as i32;
+    let f = 10f64.powi(14 - e);
+    if !f.is_finite() || f == 0.0 {
+        return x;
+    }
+    (x * f).round() / f
+}
+
+/// 数值按 `frac` 位小数四舍五入（半数远离零）后拆成 (整数串, 小数串)。
+fn txt_split_digits(abs: f64, frac: usize) -> Option<(String, String)> {
+    if !abs.is_finite() || frac > 20 {
+        return None;
+    }
+    let v = txt_norm15(abs);
+    let scale = 10f64.powi(frac as i32);
+    let scaled = (v * scale + 0.5).floor();
+    if !scaled.is_finite() || scaled >= 1e30 {
+        return None;
+    }
+    let s = (scaled as u128).to_string();
+    if frac == 0 {
+        return Some((s, String::new()));
+    }
+    if s.len() > frac {
+        Some((s[..s.len() - frac].to_string(), s[s.len() - frac..].to_string()))
+    } else {
+        Some(("0".to_string(), format!("{}{}", "0".repeat(frac - s.len()), s)))
+    }
+}
+
+/// 数值段渲染：占位按位填充、千分位、尾逗号缩放、百分号；`neg` 为单段格式下的负号。
+fn text_render_number(num: f64, toks: &[TxtTok], neg: bool) -> Result<String, &'static str> {
+    let mut int_slots: Vec<TxtSlot> = Vec::new();
+    let mut frac_slots: Vec<TxtSlot> = Vec::new();
+    let mut after_point = false;
+    let mut percents = 0i32;
+    let mut scale_commas = 0i32;
+    let mut group = false;
+    for (i, t) in toks.iter().enumerate() {
+        match t {
+            TxtTok::Point => after_point = true,
+            TxtTok::Slot(s) => {
+                if after_point {
+                    frac_slots.push(*s)
+                } else {
+                    int_slots.push(*s)
+                }
+            }
+            TxtTok::Percent => percents += 1,
+            TxtTok::Comma => {
+                let before = toks[..i].iter().any(|x| matches!(x, TxtTok::Slot(_)));
+                let after = toks[i + 1..]
+                    .iter()
+                    .take_while(|x| !matches!(x, TxtTok::Point))
+                    .any(|x| matches!(x, TxtTok::Slot(_)));
+                if before && after && !after_point {
+                    group = true;
+                } else if before {
+                    scale_commas += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let x = num.abs() * 100f64.powi(percents) / 1000f64.powi(scale_commas);
+    if !x.is_finite() {
+        return Err("#NUM!");
+    }
+    let (int_s, frac_s) = txt_split_digits(x, frac_slots.len()).ok_or("#NUM!")?;
+
+    // 整数位：从右往左把数字填进占位，多出来的最高位挂在最前
+    let int_digits: Vec<char> = int_s.chars().collect();
+    let mut assign: Vec<Option<char>> = vec![None; int_slots.len()];
+    let mut di = int_digits.len();
+    for k in (0..int_slots.len()).rev() {
+        if di > 0 {
+            di -= 1;
+            assign[k] = Some(int_digits[di]);
+        }
+    }
+    let extra: String = int_digits[..di].iter().collect();
+    // 「全 # 无 0」且整数部分为 0 → 不显示整数位（Excel：TEXT(0,"#") = ""）
+    let has_zero_slot = int_slots.iter().any(|s| *s == TxtSlot::Zero);
+    let show_int = !(int_s == "0" && !has_zero_slot);
+    let int_total = extra.chars().count() + assign.iter().filter(|a| a.is_some()).count();
+
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    }
+    let mut int_emitted = 0usize;
+    let mut slot_i = 0usize;
+    let mut extra_done = !show_int || extra.is_empty();
+    let frac_digits: Vec<char> = frac_s.chars().collect();
+    for t in toks {
+        match t {
+            TxtTok::Lit(s) => out.push_str(s),
+            TxtTok::Percent => out.push('%'),
+            TxtTok::Point => out.push('.'),
+            TxtTok::Comma | TxtTok::Skip | TxtTok::At | TxtTok::Date(_, _) => {}
+            TxtTok::Slot(kind) => {
+                let in_frac = slot_i >= int_slots.len();
+                if !in_frac {
+                    if !extra_done {
+                        for c in extra.chars() {
+                            if group && int_emitted > 0 && (int_total - int_emitted) % 3 == 0 {
+                                out.push(',');
+                            }
+                            out.push(c);
+                            int_emitted += 1;
+                        }
+                        extra_done = true;
+                    }
+                    if show_int {
+                        match assign[slot_i] {
+                            Some(c) => {
+                                if group && int_emitted > 0 && (int_total - int_emitted) % 3 == 0
+                                {
+                                    out.push(',');
+                                }
+                                out.push(c);
+                                int_emitted += 1;
+                            }
+                            None => match kind {
+                                TxtSlot::Zero => out.push('0'),
+                                TxtSlot::Hash => {}
+                                TxtSlot::Question => out.push(' '),
+                            },
+                        }
+                    } else {
+                        match kind {
+                            TxtSlot::Zero => out.push('0'),
+                            TxtSlot::Hash => {}
+                            TxtSlot::Question => out.push(' '),
+                        }
+                    }
+                    slot_i += 1;
+                } else {
+                    let k = slot_i - int_slots.len();
+                    if k < frac_digits.len() {
+                        out.push(frac_digits[k]);
+                    } else {
+                        match kind {
+                            TxtSlot::Zero => out.push('0'),
+                            TxtSlot::Hash => {}
+                            TxtSlot::Question => out.push(' '),
+                        }
+                    }
+                    slot_i += 1;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 日期/时间段渲染。分钟判定：m 紧跟 h 之后或紧挨 s 之前即当分钟。
+fn text_render_date(v: &Val, toks: &[TxtTok]) -> Result<String, &'static str> {
+    let num = match v {
+        Val::Num(n) => *n,
+        other => return Ok(other.text()),
+    };
+    let is_minute: Vec<bool> = (0..toks.len())
+        .map(|i| {
+            if !matches!(toks[i], TxtTok::Date(TxtDate::MonthNum, _)) {
+                return false;
+            }
+            let prev = (0..i).rev().find_map(|k| match &toks[k] {
+                TxtTok::Date(d, _) => Some(*d),
+                _ => None,
+            });
+            let next = (i + 1..toks.len()).find_map(|k| match &toks[k] {
+                TxtTok::Date(d, _) => Some(*d),
+                _ => None,
+            });
+            matches!(prev, Some(TxtDate::Hour)) || matches!(next, Some(TxtDate::Sec))
+        })
+        .collect();
+    let has_ymd = toks.iter().enumerate().any(|(i, t)| {
+        matches!(t, TxtTok::Date(d, _) if !is_minute[i]
+            && matches!(d, TxtDate::Year4 | TxtDate::Year2 | TxtDate::MonthNum
+                | TxtDate::MonthFull | TxtDate::MonthAbbr | TxtDate::MonthLetter
+                | TxtDate::DayNum | TxtDate::DayAbbr | TxtDate::DayFull))
+    });
+    let has_time = toks.iter().any(|t| {
+        matches!(t, TxtTok::Date(TxtDate::Hour | TxtDate::Sec | TxtDate::ElapsedH
+            | TxtDate::ElapsedM | TxtDate::ElapsedS, _))
+    });
+    if !num.is_finite() {
+        return Err("#NUM!");
+    }
+    // 只有时间码时只看小数部分（TEXT(0.5,"hh:mm") = "12:00"，日期部分不参与）
+    let serial = if has_ymd || !has_time { num } else { num - num.floor() };
+    let (y, mo, d) = if has_ymd {
+        serial_to_ymd(serial.floor()).ok_or("#NUM!")?
+    } else {
+        (1900, 1, 1)
+    };
+    let frac = serial - serial.floor();
+    let total_secs = (frac * 86400.0).round() as i64;
+    let h = (total_secs / 3600).rem_euclid(24);
+    let mi = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    let has_ampm = toks
+        .iter()
+        .any(|t| matches!(t, TxtTok::Date(TxtDate::AmPm, _)));
+    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+    let wd = serial_to_civil_days(serial.floor())
+        .map(|c| (c + 4).rem_euclid(7) as usize)
+        .unwrap_or(0);
+
+    let mut out = String::new();
+    for (i, t) in toks.iter().enumerate() {
+        match t {
+            TxtTok::Lit(s) => out.push_str(s),
+            TxtTok::Percent => out.push('%'),
+            TxtTok::Point => out.push('.'),
+            TxtTok::Comma => out.push(','),
+            TxtTok::At => out.push_str(&v.text()),
+            TxtTok::Slot(_) | TxtTok::Skip => {}
+            TxtTok::Date(kind, width) => {
+                let pad = *width >= 2;
+                let piece = match kind {
+                    TxtDate::Year4 => format!("{:04}", y),
+                    TxtDate::Year2 => format!("{:02}", y.rem_euclid(100)),
+                    TxtDate::MonthFull => TXT_MONTHS[(mo - 1) as usize].to_string(),
+                    TxtDate::MonthAbbr => TXT_MONTHS[(mo - 1) as usize][..3].to_string(),
+                    TxtDate::MonthLetter => TXT_MONTHS[(mo - 1) as usize][..1].to_string(),
+                    TxtDate::MonthNum => {
+                        let n = if is_minute[i] { mi } else { mo as i64 };
+                        if pad {
+                            format!("{:02}", n)
+                        } else {
+                            format!("{}", n)
+                        }
+                    }
+                    TxtDate::DayFull => TXT_WEEKDAYS[wd].to_string(),
+                    TxtDate::DayAbbr => TXT_WEEKDAYS[wd][..3].to_string(),
+                    TxtDate::DayNum => {
+                        if pad {
+                            format!("{:02}", d)
+                        } else {
+                            format!("{}", d)
+                        }
+                    }
+                    TxtDate::Hour => {
+                        let hh = if has_ampm { h12 } else { h };
+                        if pad {
+                            format!("{:02}", hh)
+                        } else {
+                            format!("{}", hh)
+                        }
+                    }
+                    TxtDate::Sec => {
+                        if pad {
+                            format!("{:02}", s)
+                        } else {
+                            format!("{}", s)
+                        }
+                    }
+                    TxtDate::AmPm => {
+                        if h < 12 {
+                            "AM".to_string()
+                        } else {
+                            "PM".to_string()
+                        }
+                    }
+                    TxtDate::ElapsedH => format!("{}", (serial * 24.0).floor() as i64),
+                    TxtDate::ElapsedM => format!("{}", (serial * 1440.0).floor() as i64),
+                    TxtDate::ElapsedS => format!("{}", (serial * 86400.0).floor() as i64),
+                };
+                out.push_str(&piece);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// TEXT(value, format_text) 主入口：选段 + 渲染。
+fn text_format(v: &Val, fmt: &str) -> Result<String, &'static str> {
+    if fmt.trim().eq_ignore_ascii_case("general") {
+        return Ok(v.text());
+    }
+    let secs = text_sections(fmt)?;
+    let (idx, neg) = match v {
+        Val::Str(_) | Val::Bool(_) => {
+            if secs.len() >= 4 {
+                (3, false)
+            } else {
+                // 没有文本段时，文本与逻辑值原样返回
+                return Ok(v.text());
+            }
+        }
+        Val::Err(e) => return Ok(e.clone()),
+        Val::Num(n) => {
+            if *n < 0.0 && secs.len() >= 2 {
+                (1, false)
+            } else if *n == 0.0 && secs.len() >= 3 {
+                (2, false)
+            } else {
+                (0, *n < 0.0)
+            }
+        }
+    };
+    let toks = text_tokens(&secs[idx])?;
+    let has_date = toks.iter().any(|t| matches!(t, TxtTok::Date(_, _)));
+    if has_date {
+        return text_render_date(v, &toks);
+    }
+    let has_slot = toks.iter().any(|t| matches!(t, TxtTok::Slot(_)));
+    if !has_slot {
+        // 纯字面量段（或文本段）：数字不参与显示，只把 @ 换成值
+        let mut out = String::new();
+        for t in &toks {
+            match t {
+                TxtTok::Lit(s) => out.push_str(s),
+                TxtTok::At => out.push_str(&v.text()),
+                TxtTok::Percent => out.push('%'),
+                TxtTok::Point => out.push('.'),
+                TxtTok::Comma => out.push(','),
+                TxtTok::Slot(_) | TxtTok::Skip | TxtTok::Date(_, _) => {}
+            }
+        }
+        return Ok(out);
+    }
+    match v {
+        Val::Num(n) => text_render_number(*n, &toks, neg),
+        other => Ok(other.text()),
+    }
+}
+
+/// 纯数字（可带符号、千分位、小数、指数）。
+fn value_parse_number(s: &str) -> Option<f64> {
+    let cs: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    let mut neg = false;
+    if i < cs.len() && (cs[i] == '+' || cs[i] == '-') {
+        neg = cs[i] == '-';
+        i += 1;
+    }
+    let mut groups: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut digits = 0usize;
+    while i < cs.len() {
+        let c = cs[i];
+        if c.is_ascii_digit() {
+            cur.push(c);
+            digits += 1;
+            i += 1;
+        } else if c == ',' {
+            if cur.is_empty() {
+                return None;
+            }
+            groups.push(std::mem::take(&mut cur));
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    groups.push(cur);
+    if groups.len() > 1 {
+        if groups[0].is_empty() || groups[0].len() > 3 {
+            return None;
+        }
+        if groups[1..].iter().any(|g| g.len() != 3) {
+            return None;
+        }
+    }
+    let int_part: String = groups.concat();
+    let mut frac_part = String::new();
+    let mut seen_dot = false;
+    if i < cs.len() && cs[i] == '.' {
+        seen_dot = true;
+        i += 1;
+        while i < cs.len() && cs[i].is_ascii_digit() {
+            frac_part.push(cs[i]);
+            digits += 1;
+            i += 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    let mut exp = 0i32;
+    if i < cs.len() && (cs[i] == 'e' || cs[i] == 'E') {
+        i += 1;
+        let mut sign = 1i32;
+        if i < cs.len() && (cs[i] == '+' || cs[i] == '-') {
+            if cs[i] == '-' {
+                sign = -1;
+            }
+            i += 1;
+        }
+        let mut e = String::new();
+        while i < cs.len() && cs[i].is_ascii_digit() {
+            e.push(cs[i]);
+            i += 1;
+        }
+        if e.is_empty() {
+            return None;
+        }
+        exp = sign * e.parse::<i32>().ok()?;
+    }
+    if i != cs.len() {
+        return None;
+    }
+    let mut body = String::new();
+    if neg {
+        body.push('-');
+    }
+    body.push_str(if int_part.is_empty() { "0" } else { &int_part });
+    if seen_dot {
+        body.push('.');
+        body.push_str(if frac_part.is_empty() { "0" } else { &frac_part });
+    }
+    let base: f64 = body.parse().ok()?;
+    Some(base * 10f64.powi(exp))
+}
+
+/// 日期串 → 序列号。只认 `yyyy-mm-dd` / `yyyy/mm/dd` 与 `m/d/yyyy`（年份必须 4 位）。
+fn value_parse_date(p: &str) -> Option<f64> {
+    let sep = if p.contains('-') { '-' } else { '/' };
+    let parts: Vec<&str> = p.split(sep).collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let a: i64 = parts[0].parse().ok()?;
+    let b: i64 = parts[1].parse().ok()?;
+    let c: i64 = parts[2].parse().ok()?;
+    if parts[0].len() == 4 {
+        ymd_to_serial(a as i32, b as u32, c as u32)
+    } else if parts[2].len() == 4 {
+        ymd_to_serial(c as i32, a as u32, b as u32)
+    } else {
+        None
+    }
+}
+
+/// 时间串 `h:mm[:ss]` → (时, 分, 秒)。
+fn value_parse_time(p: &str) -> Option<(i64, i64, i64)> {
+    let cs: Vec<&str> = p.split(':').collect();
+    if cs.len() < 2 || cs.len() > 3 {
+        return None;
+    }
+    let h: i64 = cs[0].parse().ok()?;
+    let m: i64 = cs[1].parse().ok()?;
+    let s: i64 = if cs.len() == 3 { cs[2].parse().ok()? } else { 0 };
+    if h < 0 || h > 24 || !(0..=59).contains(&m) || !(0..=59).contains(&s) {
+        return None;
+    }
+    Some((h, m, s))
+}
+
+/// 日期 + 时间（空格分隔，可带 AM/PM）→ 序列号。
+fn value_parse_datetime(s: &str) -> Option<f64> {
+    let mut date_serial: Option<f64> = None;
+    let mut time: Option<(i64, i64, i64)> = None;
+    let mut pm: Option<bool> = None;
+    for p in s.split_whitespace() {
+        let low = p.to_ascii_lowercase();
+        if low == "am" || low == "pm" {
+            pm = Some(low == "pm");
+        } else if p.contains(':') {
+            time = Some(value_parse_time(p)?);
+        } else if p.contains('-') || p.contains('/') {
+            date_serial = Some(value_parse_date(p)?);
+        } else {
+            return None;
+        }
+    }
+    if date_serial.is_none() && time.is_none() {
+        return None;
+    }
+    let frac = match time {
+        None => 0.0,
+        Some((mut h, m, s)) => {
+            if let Some(is_pm) = pm {
+                if is_pm && h < 12 {
+                    h += 12;
+                } else if !is_pm && h == 12 {
+                    h = 0;
+                }
+            }
+            (h * 3600 + m * 60 + s) as f64 / 86400.0
+        }
+    };
+    Some(date_serial.unwrap_or(0.0) + frac)
+}
+
+/// VALUE(text)：数字（含千分位/指数/结尾百分号）或日期时间；认不出返回 None（#VALUE!）。
+fn value_parse(text: &str) -> Option<f64> {
+    let mut body = text.trim();
+    if body.is_empty() {
+        return None;
+    }
+    let mut pcts = 0i32;
+    while let Some(rest) = body.strip_suffix('%') {
+        pcts += 1;
+        body = rest.trim_end();
+    }
+    if body.is_empty() {
+        return None;
+    }
+    let v = value_parse_datetime(body).or_else(|| value_parse_number(body))?;
+    Some(v / 100f64.powi(pcts))
+}
+
+/// 罗马数字写法表：form 0 经典，1..4 逐级放宽减法对（与 Excel 文档示例一致）。
+fn roman_pairs(form: i64) -> Vec<(u32, &'static str)> {
+    let mut v: Vec<(u32, &'static str)> = vec![
+        (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+        (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+    ];
+    if form >= 1 {
+        v.extend([(950, "LM"), (450, "LD"), (95, "VC"), (45, "VL")]);
+    }
+    if form >= 2 {
+        v.extend([(990, "XM"), (490, "XD"), (99, "IC"), (49, "IL")]);
+    }
+    if form >= 3 {
+        v.extend([(995, "VM"), (495, "VD")]);
+    }
+    if form >= 4 {
+        v.extend([(999, "IM"), (499, "ID")]);
+    }
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v
+}
+
+/// 在字符序列里找子串的全部不重叠出现位置（char 下标），`ci` 为大小写不敏感。
+fn text_instances(hay: &[char], needle: &[char], ci: bool) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    if needle.is_empty() || needle.len() > hay.len() {
+        return out;
+    }
+    let mut i = 0;
+    while i + needle.len() <= hay.len() {
+        let hit = (0..needle.len()).all(|k| {
+            let (a, b) = (hay[i + k], needle[k]);
+            if ci {
+                a.to_lowercase().eq(b.to_lowercase())
+            } else {
+                a == b
+            }
+        });
+        if hit {
+            out.push((i, i + needle.len()));
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 
 /// 求根：Newton 迭代，失败退二分；区间默认 [-0.999999, 10]。不收敛返回 None。
 fn solve_root(f: impl Fn(f64) -> f64, initial: f64) -> Option<f64> {
@@ -7016,7 +8190,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "ADDRESS", "TYPE", "ERROR.TYPE", "ISREF", "ISNA", "ISERR", "ISFORMULA", "FORMULATEXT", "SHEET", "SHEETS",
         "CHAR", "CODE", "UNICHAR", "UNICODE", "CLEAN", "FIXED", "NUMBERVALUE", "DOLLAR", "VALUETOTEXT", "ARRAYTOTEXT",
         "SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH", "SUMX2MY2", "SUMX2PY2", "SUMXMY2", "MULTINOMIAL",
-        "BASE", "DECIMAL", "BITLSHIFT", "BITRSHIFT", "DELTA", "GESTEP", "ERF", "ERFC", "SQRTPI", "FACTDOUBLE"
+        "BASE", "DECIMAL", "BITLSHIFT", "BITRSHIFT", "DELTA", "GESTEP", "ERF", "ERFC", "SQRTPI", "FACTDOUBLE",
+        "TEXT", "VALUE", "PROPER", "TEXTBEFORE", "TEXTAFTER", "COUNTA", "COUNTBLANK", "ROMAN", "ARABIC", "SERIESSUM"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -8506,6 +9681,128 @@ mod tests {
         assert_eq!(ev("FACTDOUBLE(-1)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("FACTDOUBLE(300)").as_num(), 8.154_414_069_380_598e307); // 仍有限
         assert_eq!(ev("FACTDOUBLE(400)"), Val::Err("#NUM!".into())); // 溢出
+    }
+
+    /// v0.400 方向43：文本转换（TEXT/VALUE/PROPER/TEXTBEFORE/TEXTAFTER）、计数补齐
+    /// （COUNTA/COUNTBLANK + ISBLANK/ISNUMBER/ISTEXT 认空格）、罗马数字（ROMAN/ARABIC）
+    /// 与 SERIESSUM。夹具里 A5 是真空格、A4 是公式算出的空文本。
+    #[test]
+    fn eval_text_convert_and_count_phase4() {
+        let s = session(vec![
+            (0, 0, json!(10), None),                       // A1 数值
+            (1, 0, json!("abc"), None),                    // A2 文本
+            (2, 0, json!(0), None),                        // A3 数值 0（不是空）
+            (3, 0, json!(null), Some("=\"\"".into())),     // A4 公式 → 空文本
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let st = |x: &str| Val::Str(x.to_string());
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        // 计数补齐 + 信息族认空格
+        assert_eq!(ev("COUNTA(A1:A5)").as_num(), 4.0); // A5 真空不计，A4 有公式计 1
+        assert_eq!(ev("COUNTBLANK(A1:A5)").as_num(), 2.0); // A5 真空 + A4 空文本
+        assert_eq!(ev("COUNTBLANK(A1:A3)").as_num(), 0.0);
+        assert_eq!(ev("COUNT(A1:A5)").as_num(), 2.0); // 只数数值格：A1=10、A3=0
+        assert_eq!(ev("COUNT(1,\"2\",TRUE,\"x\")").as_num(), 3.0); // 标量里的文本数字与逻辑值照计
+        assert_eq!(ev("COUNTA(1,\"\")").as_num(), 2.0);
+        assert_eq!(ev("COUNTBLANK(\"\")").as_num(), 1.0);
+        assert_eq!(ev("ISBLANK(A5)"), Val::Bool(true));
+        assert_eq!(ev("ISBLANK(A3)"), Val::Bool(false)); // 0 不是空
+        assert_eq!(ev("ISNUMBER(A5)"), Val::Bool(false));
+        assert_eq!(ev("ISNUMBER(A1)"), Val::Bool(true));
+        assert_eq!(ev("ISTEXT(A5)"), Val::Bool(false));
+
+        // TEXT 数字段（格式码里含 "#"，原始字符串用 r##"…"## 免得被 `"#` 截断）
+        assert_eq!(ev(r##"TEXT(1234.567,"0.00")"##), st("1234.57"));
+        assert_eq!(ev(r##"TEXT(1234.567,"#,##0.00")"##), st("1,234.57"));
+        assert_eq!(ev(r##"TEXT(1234.567,"0.0")"##), st("1234.6"));
+        assert_eq!(ev(r##"TEXT(0.285,"0%")"##), st("29%"));
+        assert_eq!(ev(r##"TEXT(0.5,"#.00")"##), st(".50"));
+        assert_eq!(ev(r##"TEXT(0,"#")"##), st(""));
+        assert_eq!(ev(r##"TEXT(1234567,"0.0,,")"##), st("1.2"));
+        assert_eq!(ev(r##"TEXT(1234.5,"$#,##0.00")"##), st("$1,234.50"));
+        assert_eq!(ev(r##"TEXT(-1234.5,"0.00")"##), st("-1234.50"));
+        assert_eq!(ev(r##"TEXT(-1234.5,"0.00;(0.00)")"##), st("(1234.50)"));
+        assert_eq!(ev(r##"TEXT(0,"0.00;0.00;零")"##), st("零"));
+        assert_eq!(ev(r##"TEXT(1234.567,"General")"##), st("1234.567"));
+        assert_eq!(ev(r##"TEXT(1,"abc")"##), st("abc"));
+        // TEXT 日期时间段
+        assert_eq!(ev(r##"TEXT(45292,"yyyy-mm-dd")"##), st("2024-01-01"));
+        assert_eq!(ev(r##"TEXT(45292,"dddd")"##), st("Monday"));
+        assert_eq!(ev(r##"TEXT(0.5,"hh:mm")"##), st("12:00"));
+        assert_eq!(ev(r##"TEXT(0.75,"h:mm AM/PM")"##), st("6:00 PM"));
+        // TEXT 文本段与非法格式
+        assert_eq!(ev(r##"TEXT("abc","@")"##), st("abc"));
+        assert_eq!(ev(r##"TEXT("abc","0.00;0.00;0.00;@!")"##), st("abc!"));
+        assert_eq!(ev(r##"TEXT(1,"0;0;0;0;0")"##), Val::Err("#VALUE!".into()));
+        // 未闭合引号在公式分词阶段就被拒（走不到 TEXT），如实断言求值器报错
+        assert!(eval_with(r##"TEXT(1,"abc)"##, sh, &mut HashSet::new()).is_err());
+        assert_eq!(ev("TEXT(1)"), Val::Err("#VALUE!".into()));
+
+        // VALUE
+        assert_eq!(ev(r#"VALUE("1234.5")"#).as_num(), 1234.5);
+        assert_eq!(ev(r#"VALUE("1,234.5")"#).as_num(), 1234.5);
+        assert_eq!(ev(r#"VALUE("1,23.5")"#), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(r#"VALUE("3.5%")"#).as_num(), 0.035);
+        assert_eq!(ev(r#"VALUE("1.5E3")"#).as_num(), 1500.0);
+        assert_eq!(ev(r#"VALUE("2024-01-01")"#).as_num(), 45292.0);
+        assert_eq!(ev(r#"VALUE("2024-01-01 12:00")"#).as_num(), 45292.5);
+        assert!(close(ev(r#"VALUE("12:30")"#).as_num(), 45000.0 / 86400.0));
+        assert!(close(ev(r#"VALUE("1:30 PM")"#).as_num(), 0.5625));
+        assert_eq!(ev(r#"VALUE("abc")"#), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(r#"VALUE("")"#), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("VALUE(5)").as_num(), 5.0);
+
+        // PROPER
+        assert_eq!(ev(r#"PROPER("hello world")"#), st("Hello World"));
+        assert_eq!(ev(r#"PROPER("2-cent's worth")"#), st("2-Cent'S Worth"));
+        assert_eq!(ev(r#"PROPER("ABC")"#), st("Abc"));
+
+        // TEXTBEFORE / TEXTAFTER
+        assert_eq!(ev(r#"TEXTBEFORE("a-b-c","-")"#), st("a"));
+        assert_eq!(ev(r#"TEXTAFTER("a-b-c","-")"#), st("b-c"));
+        assert_eq!(ev(r#"TEXTBEFORE("a-b-c","-",2)"#), st("a-b")); // 第 2 个分隔符之前的全部文本
+        assert_eq!(ev(r#"TEXTAFTER("a-b-c","-",-1)"#), st("c"));
+        assert_eq!(ev(r#"TEXTBEFORE("a-b-c","-",3)"#), Val::Err("#N/A".into()));
+        assert_eq!(ev(r#"TEXTBEFORE("A-b","a",1,1)"#), st(""));
+        assert_eq!(ev(r#"TEXTAFTER("abc","-")"#), Val::Err("#N/A".into()));
+        assert_eq!(ev(r#"TEXTBEFORE("abc","")"#), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(r#"TEXTBEFORE("a-b","-",0)"#), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(r#"TEXTAFTER("abc","-",1,0,1)"#), st(""));
+
+        // ROMAN：Excel 文档示例 499 五档 + 常规
+        assert_eq!(ev("ROMAN(499)"), st("CDXCIX"));
+        assert_eq!(ev("ROMAN(499,1)"), st("LDVLIV"));
+        assert_eq!(ev("ROMAN(499,2)"), st("XDIX"));
+        assert_eq!(ev("ROMAN(499,3)"), st("VDIV"));
+        assert_eq!(ev("ROMAN(499,4)"), st("ID"));
+        assert_eq!(ev("ROMAN(2024)"), st("MMXXIV"));
+        assert_eq!(ev("ROMAN(0)"), st(""));
+        assert_eq!(ev("ROMAN(4000)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("ROMAN(-1)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("ROMAN(5,5)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(r#"ROMAN("x")"#), Val::Err("#VALUE!".into()));
+
+        // ARABIC
+        assert_eq!(ev(r#"ARABIC("MCMXII")"#).as_num(), 1912.0);
+        assert_eq!(ev(r#"ARABIC("CDXCIX")"#).as_num(), 499.0);
+        assert_eq!(ev(r#"ARABIC("ID")"#).as_num(), 499.0);
+        assert_eq!(ev(r#"ARABIC("")"#).as_num(), 0.0);
+        assert_eq!(ev(r#"ARABIC("-X")"#).as_num(), -10.0);
+        assert_eq!(ev(r#"ARABIC("ABC")"#), Val::Err("#VALUE!".into()));
+
+        // SERIESSUM：标量系数 + 区域系数
+        assert_eq!(ev("SERIESSUM(2,0,1,3)").as_num(), 3.0);
+        let s2 = session(vec![
+            (0, 1, json!(1), None),
+            (1, 1, json!(2), None),
+            (2, 1, json!(3), None),
+        ]);
+        let sh2 = &s2.workbook.sheets[0];
+        let ev2 = |f: &str| eval_with(f, sh2, &mut HashSet::new()).unwrap();
+        assert_eq!(ev2("SERIESSUM(2,0,1,B1:B3)").as_num(), 17.0); // 1·1+2·2+3·4
+        assert_eq!(ev2("SERIESSUM(2,0,1)"), Val::Err("#VALUE!".into()));
     }
 
     #[test]
