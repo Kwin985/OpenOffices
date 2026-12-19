@@ -1877,3 +1877,13 @@ TEXT 21、VALUE 12、PROPER 3、TEXTBEFORE/TEXTAFTER 10、ROMAN 11、ARABIC 6、
 另有 1 条断言未闭合引号在分词阶段即被拒），全量 `cargo test --lib` **236 passed + 15 ignored**（上轮 235+15，+1 用例）；
 `test-sheet-cli.mjs` **731/731**（690+41 条断言）（函数计数 230，新增 fixture19 专测真空格 vs 空文本）；
 `check-all --skip-slow` **13/13 全绿**（11m51s：干净树 tsc+vite 126.6s、docx 保真账 332.3s、pptx 保真 47.2s、docx 往返 54.6s、xlsx 往返 40.0s、ODS 往返 38.8s、Rust lib 4.7s、命令层端到端 64.7s，五本账 md5 未动）。版本四枚仍 0.356.0。
+
+## 六十、对标 GridCraft 方向 44：三角补齐——倒数/反三角剩余 8 枚与取整新版 CEILING.MATH/FLOOR.MATH（v0.401）
+
+三角此前有 SIN/COS/TAN/ASIN/ACOS/ATAN/ATAN2/RADIANS/DEGREES 与双曲（v0.391/v0.398），倒数三角与反余切都还空白；取整只有旧 CEILING/FLOOR（不支持负数方向与 mode）。这一轮补 10 枚，函数 230 → 240（命令 51 条不变）。
+
+**落地**：`sheet_cmd.rs` 新增 `COT` / `COTH` / `SEC` / `SECH` / `CSC` / `CSCH`（直接按 1/tan、1/tanh、1/cos、1/cosh、1/sin、1/sinh，分母为 0 报 #DIV/0!）、`ACOT`（π/2 − atan(x)，值域 (0, π)，ACOT(0)=π/2）、`ACOTH`（atanh(1/x)，|x|>1 之外 #NUM!）、`CEILING.MATH` 与 `FLOOR.MATH`（number 必填走 num_strict，非数值/缺参 #VALUE!；significance 缺省 1、符号忽略、0 回 0；正数进/舍，负数 CEILING.MATH 默认朝零、FLOOR.MATH 默认远离零，mode 非零反向；商先经新 helper `math_snap_int` 做「接近整数」修正，容差相对 1e-12）。
+
+**诚实边界**：倒数三角直接按 1/f 计算（SECH/CSCH 对极大 x 走 cosh/sinh 溢出为 inf → 0，不报 #NUM!）；SEC/CSC 的「π/2」按 f64 值而非精确角（SEC(PI()/2) 为有限大数而非 #DIV/0!）；mode 截断取整；significance 符号忽略（与 Excel 文档「符号被忽略」同口径）；ISO.CEILING / CEILING.PRECISE / FLOOR.PRECISE 与复数族仍未做（下轮候选）。
+
+**守卫**：Rust 单测新增 `eval_trig_and_math_phase4`（40 条断言：倒数三角 12 含除零、ACOT/ACOTH 8 含值域与定义域、CEILING.MATH 8 含 MS 文档示例与 significance 0/负号、FLOOR.MATH 8 含文档示例与 0.3/0.1 修正、非数值/缺参 4），全量 `cargo test --lib` **237 passed + 15 ignored**（上轮 236+15，+1 用例）；`test-sheet-cli.mjs` **758/758**（731+27 条断言）（函数计数 240）；`check-all --skip-slow` **13/13 全绿**（6m55s：干净树 tsc+vite 40.9s、docx 保真账 48.7s、pptx 47.0s、docx 往返 49.5s、xlsx 往返 39.7s、ODS 往返 39.5s、Rust lib 4.9s、命令层端到端 144.6s，五本账 md5 未动）。版本四枚仍 0.356.0。

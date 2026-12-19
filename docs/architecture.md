@@ -292,3 +292,6 @@ v0.399（方向 42，工程族二期）：`sheet_cmd.rs` 求值器补 `BASE`/`DE
 
 
 v0.400（方向 43，文本转换与计数补齐）：`sheet_cmd.rs` 新增 `TEXT`（格式码引擎：0/#/? 占位、千分位、尾逗号缩放、百分号、分号分段、y/m/d/h/s 与 AM/PM、[h]/[m]/[s]、文本段 @；`txt_norm15` 先归一 15 位有效数字再半数远离零）、`VALUE`（数字含千分位校验/指数/百分号，日期时间含 AM/PM）、`PROPER`、`TEXTBEFORE`/`TEXTAFTER`（instance 正负、match_mode、match_end）、`COUNTA`/`COUNTBLANK`、`ROMAN`（form 0..4 扩展减法对）/`ARABIC`、`SERIESSUM`；口径修正：`RangeVal` 新增 `blanks` 标记 + `cell_is_blank`，`COUNT` 改为只数数值格，`ISBLANK`/`ISNUMBER`/`ISTEXT`/`ISLOGICAL` 改为认空格标记（此前引用真空格取值 0 被误判）；函数 220→230、命令 51 条不变，单测 +1（eval_text_convert_and_count_phase4）。
+
+
+v0.401（方向 44，三角补齐 + 取整新版）：`sheet_cmd.rs` 新增 `COT`/`COTH`/`SEC`/`SECH`/`CSC`/`CSCH`（直接 1/f，分母为 0 #DIV/0!）、`ACOT`（π/2−atan(x)，值域 (0,π)）/`ACOTH`（atanh(1/x)，|x|>1 之外 #NUM!）、`CEILING.MATH`/`FLOOR.MATH`（num_strict 取数、significance 缺省 1 符号忽略且 0→0、负数 CEILING.MATH 默认朝零而 FLOOR.MATH 默认远离零、mode 非零反向；商经 `math_snap_int` 做「接近整数」修正，FLOOR.MATH(0.3,0.1)=0.3）；函数 230→240、命令 51 条不变，单测 +1（eval_trig_and_math_phase4，40 断言）。

@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 294 | 222,562 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 297 | 223,172 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,26 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.401 —— 对标 GridCraft 方向 44：三角补齐——倒数/反三角剩余 8 枚与取整新版 CEILING.MATH/FLOOR.MATH（本轮不占版本号）
+
+三角此前有 SIN/COS/TAN/ASIN/ACOS/ATAN/ATAN2/RADIANS/DEGREES 与双曲（v0.391/v0.398），倒数三角与
+反余切都还空白；取整只有旧 CEILING/FLOOR（不支持负数方向与 mode）。这一轮补 10 枚，函数 230 → 240，
+命令 51 条不变。
+
+- **倒数三角 6 枚**：`COT` / `COTH` / `SEC` / `SECH` / `CSC` / `CSCH`；分母为 0（COT(0)、COTH(0)、
+  CSC(0)、CSCH(0)）报 #DIV/0!。
+- **反三角 2 枚**：`ACOT(x) = π/2 − atan(x)`（值域 (0, π)，ACOT(0)=π/2、ACOT(-2)=2.677945）、
+  `ACOTH(x) = atanh(1/x)`（仅 |x|>1，越界 #NUM!）。
+- **取整新版 2 枚**：`CEILING.MATH(number, [significance], [mode])` 与 `FLOOR.MATH(...)`——significance
+  缺省 1 且符号忽略、为 0 回 0；正数照常进/舍；负数 CEILING.MATH 默认朝零、FLOOR.MATH 默认远离零，
+  mode 非零反向；商先做「接近整数」修正（`FLOOR.MATH(0.3,0.1)` = 0.3，不因 0.3/0.1=2.9999… 变 0.2）。
+- **诚实边界**：倒数三角直接按 1/f 计算（SECH/CSCH 对极大 x 走 cosh/sinh 溢出为 inf → 0，不报 #NUM!）；
+  SEC/CSC 的「π/2」按 f64 值而非精确角；mode 截断取整；significance 符号忽略（文档口径）；
+  ISO.CEILING / CEILING.PRECISE / FLOOR.PRECISE 与复数族仍未做（下轮候选）。
+- **守卫**：新增 Rust 单测 `eval_trig_and_math_phase4`（40 条断言）；全量 `cargo test --lib`
+  **237 passed + 15 ignored**（上轮 236+15，+1 用例）；`test-sheet-cli.mjs` **758/758**（731+27 条断言）（函数计数 240）；`check-all --skip-slow`
+  **13/13 全绿**（6m55s：干净树 tsc+vite 40.9s、docx 保真账 48.7s、pptx 47.0s、docx 往返 49.5s、xlsx 往返 39.7s、ODS 往返 39.5s、Rust lib 4.9s、命令层端到端 144.6s，五本账 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.400 —— 对标 GridCraft 方向 43：文本转换与计数补齐——TEXT/VALUE、文本切分、COUNTA/COUNTBLANK 与罗马数字（本轮不占版本号）
 
