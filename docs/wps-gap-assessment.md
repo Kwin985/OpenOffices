@@ -1961,3 +1961,19 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 **诚实边界**：贝塞尔只接受整数阶且 n>150 报 #NUM!；K/Y 在 x→0 奇异按 #NUM! 拦截，极点附近舍入误差放大；Y_n 向上递推在 n 接近 x 时误差可能累积；K 的级数在 x>10 切渐近，避免 I0 与大项相消。GAUSS/PHI 为单参版，未做 NORM.S.DIST 别名；没有非整数阶（Excel 亦只接受整数阶）。零新依赖。
 
 **守卫**：Rust 单测新增 `eval_engineering_functions_phase3`（29 条断言：贝塞尔 14、误差/正态 8、威布尔 7），全量 `cargo test --lib` **241 passed + 15 ignored**（上轮 240+15，+1 用例）；`test-sheet-cli.mjs` **826/826**（811+15 条断言）（函数计数 280）；`check-all --skip-slow` 11/13（两红均为环境项：干净树项沙箱拦 wmic.exe，单跑 tsc --noEmit/vite build exit 0；docx 保真账 1800s 超时退出码 null，单跑重试 2m11s 通过、覆盖 99.0%/98.4%；五本账 md5 未动）。版本四枚仍 0.356.0。
+
+## 六十五、对标 GridCraft 方向 49：日期文本/360 日/INTL 工作日 + MIRR/XNPV/XIRR + 对数正态（v0.406）
+
+补齐三个散布族共 10 枚，函数 280 → 290（命令 51 条不变）。全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+**落地**：
+
+- 日期文本：`DATEVALUE(text)` 复用 VALUE 的日期解析（支持 `yyyy-mm-dd`、`yyyy/mm/dd`、`m/d/yyyy` 与带时间的日期串），只取日期整数；`TIMEVALUE(text)` 要求含冒号，取当日小数，支持 AM/PM。
+- 360 日：`DAYS360(start,end,[method])` 美国口径把开始月末视为 30 日、结束月末且开始非月末顺延到次月 1 日，欧洲口径只把 31 日夹到 30 日。
+- INTL 工作日：`WORKDAY.INTL`/`NETWORKDAYS.INTL` 的周末参数支持数字码 1=周六日…7=周五六、11=仅周日…17=仅周六，以及周一..周日 7 位串（'1'=休息）；第 4 参为假日范围；`start>end` 的 NETWORKDAYS.INTL 按 Excel 返回负数，`days=0` 的 WORKDAY.INTL 直接回 start。
+- 财务：`MIRR(values,finance_rate,reinvest_rate)` 正流按再投资利率滚到末期、负流按融资利率折到首期，再取几何平均期收益；`XNPV(rate,values,dates)`/`XIRR(values,dates,[guess])` 按 `(date−date₀)/365` 非等间隔贴现，XIRR 复用 `solve_root`。
+- 对数正态：`LOGINV(p,mean,sd)=exp(mean+sd·z(p))`；`LOGNORMDIST(x,mean,sd,[cumulative])` 默认累计，第 4 参 FALSE 给密度。
+
+**诚实边界**：日期串只认房规既有的 ISO 与 `m/d/yyyy` 形态，不跟 Excel 的区域设置；DAYS360 只实现 360/30 的两种标准口径，未做 `method` 的其它变体；INTL 周末串必须正好 7 位，非整数数字码 #NUM!；XIRR 根受 `solve_root` 的 (-0.999999,10) 区间限制，超出返回 #NUM!；MIRR 要求正负流同时存在；LOGINV/LOGNORMDIST 要求 p∈(0,1)、x>0、sd>0。零新依赖。
+
+**守卫**：Rust 单测新增 `eval_date_finance_lognormal_phase4`（35 条断言：日期文本 6、DAYS360 3、INTL 工作日 10、财务 7、对数正态 9），全量 `cargo test --lib` 242 passed + 15 ignored（上轮 241+15）；`test-sheet-cli.mjs` 845/845（826+19 条断言）（函数计数 290）；`check-all --skip-slow` 10/13（三红均为环境项：干净树项沙箱拦 wmic.exe，单跑 tsc --noEmit/vite build exit 0；docx 保真账与 xlsx 往返账各 1800s 超时，单跑重试 1m51s/1m35s 通过；五本账 md5 未动）。版本四枚仍 0.356.0。

@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 309 | 225,506 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 312 | 226,199 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,16 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.406 —— 对标 GridCraft 方向 49：日期文本/360 日/INTL 工作日 + MIRR/XNPV/XIRR + 对数正态（本轮不占版本号）
+
+本轮补 10 枚日期/财务/统计函数，函数 280 → 290（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **日期**：`DATEVALUE`/`TIMEVALUE` 复用 VALUE 的日期时间解析（日期取整数、时间取小数，支持 AM/PM）；`DAYS360` 美国口径月末顺延、欧洲口径只夹 31 日；`WORKDAY.INTL`/`NETWORKDAYS.INTL` 支持周末数字码 1..7/11..17 与周一..周日 7 位串，第 4 参为假日范围。
+- **财务**：`MIRR` 正流按再投资利率滚到末期、负流按融资利率折到首期后取几何平均；`XNPV`/`XIRR` 按实际天数/365 非等间隔贴现，XIRR 复用 `solve_root`。
+- **统计**：`LOGINV(p,mean,sd)=exp(mean+sd·z(p))`；`LOGNORMDIST` 默认累计，第 4 参 FALSE 取密度。
+- **诚实边界**：日期串只认既有 ISO 与 m/d/yyyy 形态，不跟区域设置；XIRR 根受 (-0.999999,10) 区间限制；MIRR 要求正负流并存；LOGINV/LOGNORMDIST 要求 p∈(0,1)、x>0、sd>0。零新依赖。
+- **守卫**：Rust 单测新增 `eval_date_finance_lognormal_phase4`（35 条断言），全量 `cargo test --lib` 242 passed + 15 ignored（上轮 241+15）；`test-sheet-cli.mjs` 845/845（826+19 条断言）（函数计数 290）；`check-all --skip-slow` 10/13（三红均为环境项：干净树项沙箱拦 wmic.exe，替代实测 tsc --noEmit/vite build exit 0；docx 保真账与 xlsx 往返账各 1800s 超时，单跑重试分别 1m51s/1m35s 通过，覆盖 99.0%/98.4% 与 65/65 保留；五本账 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.405 —— 对标 GridCraft 方向 48：贝塞尔四枚、误差函数精确版、正态与威布尔（本轮不占版本号）
 

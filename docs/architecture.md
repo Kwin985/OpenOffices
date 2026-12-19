@@ -307,3 +307,6 @@ v0.404（方向 47，复数族收尾 + 取整新版 + GAMMA）：`sheet_cmd.rs` 
 
 
 v0.405（方向 48，贝塞尔/误差精确版/正态/威布尔）：`sheet_cmd.rs` 新增 `BESSELI`/`BESSELJ`（|x|≤50 收敛级数 + 大 x P/Q 渐近，负 x 按阶数奇偶保号）、`BESSELK`（小 x 用 K0/K1 对数级数与稳定向上递推，大 x 渐近）、`BESSELY`（Y0 级数逐项求导得 Y1，再向上递推）、`ERF.PRECISE`/`ERFC.PRECISE`、`GAUSS`/`PHI`、`WEIBULL`/`WEIBULL.DIST`（累计用 exp_m1 保尾精度）。整数阶截断、负阶与 K/Y 的 x≤0 报 #NUM!；函数 270→280、命令 51 条不变，单测 +1（eval_engineering_functions_phase3，29 断言）。
+
+
+v0.406（方向 49，日期/财务/对数正态补充）：`sheet_cmd.rs` 新增 `DATEVALUE`/`TIMEVALUE`（复用 VALUE 的日期时间解析，日期取整数、时间取小数）、`DAYS360`（美国月末顺延/欧洲 31 夹 30）、`WORKDAY.INTL`/`NETWORKDAYS.INTL`（周末数字码 1..7/11..17 与周一..周日 7 位串、假日范围）、`MIRR`（正流按再投资利率滚到末期、负流按融资利率折现后几何平均）、`XNPV`/`XIRR`（实际天数/365 非等间隔贴现，复用 solve_root）、`LOGINV`/`LOGNORMDIST`（正态分位映射与累计/密度）。函数 280→290、命令 51 条不变，单测 +1（eval_date_finance_lognormal_phase4，35 断言）。
