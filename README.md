@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 220,909 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 291 | 221,708 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,30 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.399 —— 对标 GridCraft 方向 42：工程族二期——任意进制、位移、比较与误差函数，附数学零散两枚（本轮不占版本号）
+
+工程族一期（v0.395）只有 BIN/OCT/HEX 互转与 BITAND/BITOR/BITXOR，任意进制、位移、比较与误差
+函数都还空白。这一轮补 10 枚，函数 210 → 220，命令 51 条不变。
+
+- **任意进制 2 枚**：`BASE(number, radix, [min_length])`（截断取整、number 须 0..=2^53-1、radix 2..=36、
+  min_length 0..=255，越界 #NUM!，结果大写并左侧补零）与 `DECIMAL(text, radix)`（大小写不敏感，
+  空串/非法字符/溢出 #NUM!）。
+- **位移 2 枚**：`BITLSHIFT` / `BITRSHIFT`（number 走 0..=2^48-1 口径、|shift| ≤ 53、负位移反向、
+  结果超 2^48-1 #NUM!）。
+- **比较 2 枚**：`DELTA(n1, [n2])`（相等 1）与 `GESTEP(n, [step])`（n ≥ step 为 1），缺省第二参按 0，
+  文本/错误实参 #VALUE!。
+- **误差函数 2 枚**：`ERF(lower, [upper])`（单参即 erf(lower)，双参为 erf(upper)−erf(lower)）与 `ERFC(x)`；
+  走新增的正则化不完全伽马 `stat_gamma_p` / `stat_gamma_q`（级数 + Lentz 连分数），负值用
+  erfc(−x)=2−erfc(|x|) 避免相消。
+- **数学零散 2 枚**：`SQRTPI(x)` = √(x·π)（x<0 #NUM!）与 `FACTDOUBLE(x)`（截断取整、x<0 与溢出 #NUM!）。
+- **诚实边界**：DECIMAL 不接受正负号，数字实参按文本读（`DECIMAL(255,16)` = 597）；位移量同样截断取整；
+  DELTA/GESTEP/ERF/ERFC 只认数值与逻辑值（新增 `num_strict`），文本一律 #VALUE!；ERF/ERFC 走双精度
+  不完全伽马（~1e-15）、不做复数扩展；ROMAN/ARABIC、CONVERT、COMPLEX/IM* 复数族仍未做（下轮候选）。
+- **守卫**：新增 Rust 单测 `eval_engineering_functions_phase2`（62 条断言）；全量 `cargo test --lib`
+  **235 passed + 15 ignored**（上轮 234+15，+1 用例）；`test-sheet-cli.mjs` **690/690**
+  （658+32 条断言、函数计数 220）；`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394/v0.396 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 715.9s、五本账 md5 未动）。版本四枚仍 0.356.0
+  （房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.398 —— 对标 GridCraft 方向 41：数学族三期——双曲函数、平方和族与多项式系数（本轮不占版本号）
 

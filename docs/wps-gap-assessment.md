@@ -1821,3 +1821,30 @@ SERIESSUM 仍未做（下轮候选）。
 三值 21/79/3 与长度不等/缺参、MULTINOMIAL 1260/单参/小数截断/负数/无参），全量
 `cargo test --lib` **234 passed + 15 ignored**（上轮 233+15，+1 用例）；`test-sheet-cli.mjs`
 **658/658**（641+17 条断言、函数计数 210）；`check-all --skip-slow` **13/13 全绿**（28m14s：干净树 tsc+vite 312.2s、docx 保真账 543.8s、五本账 md5 未动）。版本四枚仍 0.356.0。
+
+## 五十八、对标 GridCraft 方向 42：工程族二期——任意进制、位移、比较与误差函数，附数学零散两枚（v0.399）
+
+工程族一期（v0.395）只覆盖 BIN/OCT/HEX 互转与 BITAND/BITOR/BITXOR，任意进制、位移、比较与
+误差函数都还空白。这一轮补 10 枚，函数 210 → 220（命令 51 条不变）。
+
+**落地**：`sheet_cmd.rs` 新增 `BASE(number, radix, [min_length])`（number 截断取整、须落在
+0..=2^53-1，radix 2..=36、min_length 0..=255 越界 #NUM!，结果大写并左侧补零到 min_length）、
+`DECIMAL(text, radix)`（任意进制串转十进制、大小写不敏感，空串/非法字符/溢出 #NUM!）、
+`BITLSHIFT` / `BITRSHIFT`（number 走 `eng_bit` 的 0..=2^48-1 口径、|shift| ≤ 53、负位移反向、
+结果超 2^48-1 #NUM!）、`DELTA(n1, [n2])` 与 `GESTEP(n, [step])`（缺省第二参按 0，文本/错误实参
+#VALUE!）、`ERF(lower, [upper])`（单参即 erf(lower)，双参为 erf(upper)−erf(lower)）与 `ERFC(x)`；
+数学零散补 `SQRTPI`（x<0 #NUM!）与 `FACTDOUBLE`（截断取整、x<0 与溢出 #NUM!）。误差函数用本轮
+新增的 `stat_gamma_p` / `stat_gamma_q`（正则化不完全伽马：x<a+1 走级数、否则走 Lentz 连分数），
+`stat_erf` / `stat_erfc` 据此实现，ERFC 负值用 erfc(−x)=2−erfc(|x|) 避免相消。
+
+**诚实边界**：BASE 上限按 2^53-1（Excel 口径），超出即 #NUM!；DECIMAL 不接受正负号，数字实参按
+文本读（`DECIMAL(255,16)` = 597 而非 255）；位移量同样截断取整，|shift|>53 报 #NUM!；
+DELTA/GESTEP/ERF/ERFC 只认数值与逻辑值（新增 `num_strict`），文本一律 #VALUE!，不做「文本转数值」
+的宽容；ERF/ERFC 走双精度不完全伽马（精度 ~1e-15），不做复数扩展；ROMAN/ARABIC、CONVERT、
+COMPLEX/IM* 复数族仍未做（下轮候选）。
+
+**守卫**：Rust 单测新增 `eval_engineering_functions_phase2`（62 条断言：BASE 12 含补零/截断/三档
+越界、DECIMAL 9 含大小写/数字实参/空串、位移 10 含反向与 2^48 边界、DELTA 5、GESTEP 5、
+ERF 6 + ERFC 4 对照 Excel 值、SQRTPI 3、FACTDOUBLE 8 含 300!! 仍有限与 400!! 溢出），全量
+`cargo test --lib` **235 passed + 15 ignored**（上轮 234+15，+1 用例）；`test-sheet-cli.mjs`
+**690/690**（658+32 条断言、函数计数 220）；`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394/v0.396 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 715.9s、五本账 md5 未动）。版本四枚仍 0.356.0。

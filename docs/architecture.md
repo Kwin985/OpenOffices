@@ -286,3 +286,6 @@ Node 毫秒戳的访问日志判，而 `dangerousInsecureTransportProtocol` 只�
 仓库配置永远说 https）。这一层不轮询、不做假取消（JS 侧无 abort），句子与时序全部在 `lib/update.ts` 一处，
 `Home` 只做亮与接线；Rust 侧本轮一个字没动（`.plugin(tauri_plugin_updater::Builder…)` 从 v0.45 起就是插件本体注册，
 扩的是 capabilities 那三枚权限）。
+
+
+v0.399（方向 42，工程族二期）：`sheet_cmd.rs` 求值器补 `BASE`/`DECIMAL`（任意进制 2..36；BASE 上限 2^53-1、min_length 0..255 越界 #NUM!，DECIMAL 空串/非法字符/溢出 #NUM!）、`BITLSHIFT`/`BITRSHIFT`（0..2^48-1、|shift|≤53、负位移反向、结果越界 #NUM!）、`DELTA`/`GESTEP`（缺省第二参按 0、文本实参 #VALUE!）、`ERF`/`ERFC`（新增 `stat_gamma_p`/`stat_gamma_q` 正则化不完全伽马：x<a+1 走级数、否则 Lentz 连分数；ERFC 负值走 2−erfc(|x|) 免相消）与数学零散 `SQRTPI`/`FACTDOUBLE`；新增严格取数 helper `num_strict`（只认数值与逻辑值）让比较/误差族对文本实参报 #VALUE!；函数 210→220、命令 51 条不变，单测 +1（235 passed+15 ignored）、CLI 守卫 690/690。
