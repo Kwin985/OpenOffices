@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 300 | 223,674 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 303 | 224,152 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,27 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.403 —— 对标 GridCraft 方向 46：复数族二期 指数/对数/幂/平方根/三角（本轮不占版本号）
+
+复数族一期（v0.402）只做了构造/分量/极坐标/共轭/四则；这一轮补 10 枚解析函数，函数 250 → 260，
+命令 51 条不变。全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **指数与对数 4 枚**：`IMEXP`（e^a(cos b+i sin b)）、`IMLN`（ln|z|+i·arg(z)，ln(0) #NUM!）、
+  `IMLOG10`/`IMLOG2`（IMLN 系数除以 ln10/ln2）。
+- **幂与平方根 2 枚**：`IMPOWER`（r^n(cos nθ+i sin nθ)，指数可整数/分数/负数，非数值 #VALUE!、
+  0 的负幂 #NUM!）、`IMSQRT`（√((r+a)/2)+i·sign(b)√((r−a)/2)）。
+- **复数三角/双曲 4 枚**：`IMSIN`/`IMCOS`/`IMSINH`/`IMCOSH`（双角公式，如
+  sin(a+bi)=sin a·cosh b+i cos a·sinh b）。
+- **口径对齐**：`fmt_complex_num` 复用 v0.400 的 `txt_norm15` 归一到 15 位有效数字，
+  IMSQRT("1+i")、IMLN("3+4i") 逐字对齐 MS 文档示例；结果非有限（IMEXP 溢出）报 #NUM!；
+  后缀沿用首参 i/j。
+- **守卫**：新增 Rust 单测 `eval_complex_functions_phase5`（35 条断言：IMSQRT 5、IMLN/LOG10/LOG2 9、
+  IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4）；全量
+  `cargo test --lib` **239 passed + 15 ignored**（上轮 238+15，+1 用例）；`test-sheet-cli.mjs` **794/794**（777+17 条断言）（函数计数 260）；
+  `check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394/v0.396/v0.399 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 953.5s、五本账 md5 未动）。版本四枚仍 0.356.0。
+- **诚实边界**：无 IMLOG（任意底数，Excel 本就没有）、无 IMTAN/IMSEC/IMCSC 等倒数与正切族；
+  大虚部时 cosh/sinh 可能溢出（报 #NUM! 而非给出有限近似）；15 位归一在做加减抵消时可能丢末位精度。
 
 ## 发行说明：v0.402 —— 对标 GridCraft 方向 45：复数族基础 10 枚（本轮不占版本号）
 

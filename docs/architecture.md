@@ -298,3 +298,6 @@ v0.401（方向 44，三角补齐 + 取整新版）：`sheet_cmd.rs` 新增 `COT
 
 
 v0.402（方向 45，复数族基础）：`sheet_cmd.rs` 新增 `COMPLEX`/`IMAGINARY`/`IMREAL`/`IMABS`/`IMARGUMENT`/`IMCONJUGATE`/`IMSUM`/`IMSUB`/`IMPRODUCT`/`IMDIV`；新增纯函数 `parse_complex`(`&str→Option<(f64,f64)>`，支持 a+bi/a+bj/纯 i/纯数字/指数系数) 与 `format_complex`（复刻 Excel 0/±1 系数省略规则）；IMARGUMENT 零复数 #DIV/0!、IMDIV 分母 0 #NUM!；函数 240→250、命令 51 条不变，单测 +1（eval_complex_functions_phase4，58 断言）。
+
+
+v0.403（方向 46，复数族二期）：`sheet_cmd.rs` 新增 `IMEXP`/`IMLN`/`IMLOG10`/`IMLOG2`/`IMSQRT`/`IMSIN`/`IMCOS`/`IMSINH`/`IMCOSH`/`IMPOWER`（极坐标与双角公式，全在解析边界用纯 f64）；关键口径 `fmt_complex_num` 复用 `txt_norm15` 归一 15 位有效数字，IMSQRT("1+i")/IMLN("3+4i") 逐字对齐 MS 文档；结果非有限报 #NUM!；函数 250→260、命令 51 条不变，单测 +1（eval_complex_functions_phase5，35 断言）。

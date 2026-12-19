@@ -1910,3 +1910,26 @@ IMSQRT/IMPOWER/IMLN/IMLOG/IMEXP/IM正弦族留待下轮。
 format_complex 11 档、COMPLEX 13 档含大写后缀、分量/极坐标/共轭 15 档、四则 9 档、错误口径 8 档），
 全量 `cargo test --lib` **238 passed + 15 ignored**（上轮 237+15，+1 用例）；`test-sheet-cli.mjs` **777/777**（758+19 条断言）（函数计数 250）；
 `check-all --skip-slow` **13/13 全绿**（27m08s：干净树 tsc+vite 365.5s、docx 保真账 488.9s、pptx 128.3s、docx 往返 130.3s、xlsx 往返 104.5s、ODS 往返 100.1s、Rust lib 27.0s、命令层端到端 281.7s，五本账 md5 未动）。版本四枚仍 0.356.0。
+
+## 六十二、对标 GridCraft 方向 46：复数族二期——指数/对数/幂/平方根/三角（v0.403）
+
+复数族一期（v0.402）只做了构造/分量/极坐标/共轭/四则；这一轮补 10 枚解析函数，
+函数 250 → 260（命令 51 条不变）。全部在解析边界用纯 f64 公式，不引入复数类型或新依赖。
+
+**落地**：`sheet_cmd.rs` 新增 `IMEXP`（e^a(cos b+i sin b)）、`IMLN`（ln|z|+i·arg(z)，ln(0) #NUM!）、
+`IMLOG10`/`IMLOG2`（IMLN 系数除以 ln10/ln2）、`IMPOWER`（r^n(cos nθ+i sin nθ)，指数可整数/分数/
+负数，非数值 #VALUE!、0 的负幂 #NUM!）、`IMSQRT`（√((r+a)/2)+i·sign(b)√((r−a)/2)）、
+`IMSIN`/`IMCOS`/`IMSINH`/`IMCOSH`（双角公式）。
+关键口径修正：`fmt_complex_num` 复用 v0.400 的 `txt_norm15` 归一到 15 位有效数字——
+此前 IMSQRT("1+i") 会输出 0.45508986056222733，Excel 给 0.455089860562227；归一后
+IMSQRT("1+i")=1.09868411346781+0.455089860562227i、IMLN("3+4i")=1.6094379124341+0.927295218001612i
+逐字对齐 MS 文档示例。结果非有限（IMEXP 溢出）报 #NUM!，后缀沿用首参 i/j。
+
+**诚实边界**：无 IMLOG（任意底数，Excel 本就没有）、无 IMTAN/IMSEC/IMCSC 等倒数与正切族；
+大虚部时 cosh/sinh 可能溢出（报 #NUM! 而非有限近似）；15 位归一在做加减抵消时可能丢末位精度；
+IMPOWER 用极坐标公式，MS 文档示例 (2+3i)^3 的虚部有 9.00000000000001 浮点尾巴，本版归一后得 9。
+
+**守卫**：Rust 单测新增 `eval_complex_functions_phase5`（35 条断言：IMSQRT 5、IMLN/LOG10/LOG2 9、
+IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），全量 `cargo test --lib` **239 passed + 15 ignored**（上轮 238+15，+1 用例）；
+`test-sheet-cli.mjs` **794/794**（777+17 条断言）（函数计数 260）；`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394/v0.396/v0.399 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 953.5s、五本账 md5 未动）。
+版本四枚仍 0.356.0。
