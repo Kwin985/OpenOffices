@@ -1772,3 +1772,29 @@ ADDRESS 的 relative R1C1 按 Excel 字面给 `R[n]C[n]`，不结合调用格位
 ISERR；ISFORMULA/FORMULATEXT 本表/无公式/非引用/跨表；SHEET/SHEETS 无参/跨表/表名/未知/带引用），
 全量 `cargo test --lib` **232 passed + 15 ignored**（上轮 231+15，+1 用例）；`test-sheet-cli.mjs`
 **622/622**（595+27 条断言、函数计数 190）；`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 923.2s、五本账 md5 未动）。版本四枚仍 0.356.0。
+
+## 五十六、对标 GridCraft 方向 40：文本函数族三期（v0.397）
+
+文本此前有 LEN/LEFT/RIGHT/MID/UPPER/LOWER/TRIM/CONCAT/FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/
+EXACT/TEXTJOIN/T（v0.364 等），字符码、本地化数字解析、格式化输出与严格文本化都是空白。
+这一轮补 10 枚，函数 190 → 200（命令 51 条不变）。
+
+**落地**：`sheet_cmd.rs` 新增 `CHAR`（1..255 截断取整，越界 #VALUE!）、`CODE`（首字符码点，
+空串 #VALUE!）、`UNICHAR`（码点 1..=0x10FFFF 且排除代理区 D800-DFFF）、`UNICODE`、`CLEAN`
+（去 ASCII 0-31）、`FIXED` 与 `DOLLAR`（共用 helper `fixed_text`：四舍五入半数远离零、decimals
+默认 2 且截断取整、负 decimals 舍到小数点左侧、千分位、舍入为零不挂负号；DOLLAR 加 `$`、负数
+写括号 `($1,234.57)`）、`NUMBERVALUE`（小数/分组分隔符可配、结尾 `%` 逐个除 100、空串回 0、
+两分隔符相同 #VALUE!）、`VALUETOTEXT` 与 `ARRAYTOTEXT`（format 0 简洁 / 1 严格：文本加双引号
+并把内部 `"` 双写、布尔 TRUE/FALSE、数组按 ", " 连接，format 非 0/1 #VALUE!）。
+
+**诚实边界**：CODE/CHAR 对 128..255 用 Unicode 码点而非 Windows ANSI（中文 CODE 返回 Unicode
+码点，Excel 为本地代码页）；CLEAN 只去 0-31，不去 127 与行分隔符；FIXED/DOLLAR 的 decimals >20
+#NUM!、负 decimals 超 -20 回 "0"，超大数（≥1e30）#NUM!；NUMBERVALUE 不认货币符号/科学计数
+小数分隔符；VALUETOTEXT 的严格模式只双写双引号不转义其它字符；无主动的 TEXT(value, fmt) 与
+VALUE（此前未做）——下轮候选。
+
+**守卫**：Rust 单测新增 `eval_text_functions_phase3`（CHAR 边界与换行、CODE 空串、CLEAN 控字符、
+UNICHAR 代理区/UNICODE 中文、FIXED 六档含负 decimals 与舍零去负号、DOLLAR 三档、NUMBERVALUE
+欧式/百分号/非法/分隔符相同、VALUETOTEXT/ARRAYTOTEXT 简洁严格与非法 format），全量
+`cargo test --lib` **233 passed + 15 ignored**（上轮 232+15，+1 用例）；`test-sheet-cli.mjs`
+**641/641**（622+19 条断言、函数计数 200）；`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394/v0.396 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 862.4s、五本账 md5 未动）。版本四枚仍 0.356.0。

@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 219,880 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 288 | 220,520 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,32 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.397 —— 对标 GridCraft 方向 40：文本函数族三期（本轮不占版本号）
+
+文本此前有 LEN/LEFT/RIGHT/MID/UPPER/LOWER/TRIM/CONCAT/FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/
+EXACT/TEXTJOIN/T（v0.364 等），字符码、本地化数字解析、格式化输出与严格文本化都是空白。
+这一轮补 10 枚，函数 190 → 200，命令 51 条不变。
+
+- **字符码**：`CHAR(number)`（1..255，越界 #VALUE!）、`CODE(text)`（首字符码点，空串 #VALUE!）、
+  `UNICHAR(number)`（Unicode 码点，排除 0 与代理区 D800-DFFF）、`UNICODE(text)`、`CLEAN(text)`
+  （去掉 ASCII 0-31 控制字符）。
+- **格式化**：`FIXED(number, [decimals], [no_commas])` 与 `DOLLAR(number, [decimals])` —— 共用
+  固定小数位格式化（四舍五入半数远离零、decimals 默认 2 且截断取整、负 decimals 舍到小数点左侧、
+  千分位、舍入为零不挂负号）；DOLLAR 加 `$`、负数写括号 `($1,234.57)`。
+- **本地化解析**：`NUMBERVALUE(text, [decimal_sep], [group_sep])` —— 自定义小数/分组分隔符、
+  结尾 `%` 逐个除 100、空串回 0、两分隔符相同或非法数字 #VALUE!；`NUMBERVALUE("2.500,27", ",", ".")`
+  = 2500.27、`NUMBERVALUE("3.5%")` = 0.035。
+- **严格文本化**：`VALUETOTEXT(value, [format])` 与 `ARRAYTOTEXT(array, [format])` —— format 0 简洁 /
+  1 严格（文本加双引号且内部 `"` 双写、布尔大写 TRUE/FALSE、数组按 ", " 连接），format 非 0/1 #VALUE!。
+- **诚实边界**：CODE/CHAR 对 128..255 用 Unicode 码点而非 Windows ANSI；CLEAN 只去 0-31（不去 127）；
+  FIXED/DOLLAR 的 decimals >20 或超大数 #NUM!；NUMBERVALUE 不认货币符号；TEXT(value, fmt) 与 VALUE
+  仍未做（下轮候选）。
+- **守卫**：新增 Rust 单测 `eval_text_functions_phase3`（CHAR/CODE/CLEAN/UNICHAR/UNICODE 边界，
+  FIXED 六档、DOLLAR 三档、NUMBERVALUE 四档与非法、VALUETOTEXT/ARRAYTOTEXT 简洁严格）；全量
+  `cargo test --lib` **233 passed + 15 ignored**（上轮 232+15，+1 用例）；`test-sheet-cli.mjs`
+  **641/641**（622+19 条断言、函数计数 200）；`check-all --skip-slow` **12/13**（干净树项因沙箱 Program Blacklist 拦 `wmic.exe` 报 `exit=spawn error`——v0.375/v0.390/v0.394/v0.396 同款环境误杀；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿、五本账 md5 未动）。版本四枚仍 0.356.0
+  （房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.396 —— 对标 GridCraft 方向 39：信息函数与地址族二期（本轮不占版本号）
 
