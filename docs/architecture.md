@@ -301,3 +301,6 @@ v0.402（方向 45，复数族基础）：`sheet_cmd.rs` 新增 `COMPLEX`/`IMAGI
 
 
 v0.403（方向 46，复数族二期）：`sheet_cmd.rs` 新增 `IMEXP`/`IMLN`/`IMLOG10`/`IMLOG2`/`IMSQRT`/`IMSIN`/`IMCOS`/`IMSINH`/`IMCOSH`/`IMPOWER`（极坐标与双角公式，全在解析边界用纯 f64）；关键口径 `fmt_complex_num` 复用 `txt_norm15` 归一 15 位有效数字，IMSQRT("1+i")/IMLN("3+4i") 逐字对齐 MS 文档；结果非有限报 #NUM!；函数 250→260、命令 51 条不变，单测 +1（eval_complex_functions_phase5，35 断言）。
+
+
+v0.404（方向 47，复数族收尾 + 取整新版 + GAMMA）：`sheet_cmd.rs` 新增 `IMTAN`/`IMCOT`（双角公式 tan=(sin2a+i·sinh2b)/(cos2a+cosh2b)、cot=(sin2a−i·sinh2b)/(cosh2b−cos2a)）与 `IMSEC`/`IMCSC`/`IMSECH`/`IMCSCH`（共轭除以模平方，分母 0 #NUM!、逻辑值 #VALUE!）；新增 `ISO.CEILING`/`CEILING.PRECISE`/`FLOOR.PRECISE`（significance 取绝对值、0 回 0、CEILING 数学上限/FLOOR 数学下限，商经 math_snap_int、乘积经 txt_norm15 归一）；新增 `GAMMA`（小整数走阶乘迭代、其余 Lanczos exp、负数非整数走反射公式 Γ(x)Γ(1−x)=π/sin(πx)、0 与负整数 #NUM!）；函数 260→270、命令 51 条不变，单测 +1（eval_complex_wrap_and_rounding_phase6）。

@@ -1933,3 +1933,17 @@ IMPOWER 用极坐标公式，MS 文档示例 (2+3i)^3 的虚部有 9.00000000000
 IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），全量 `cargo test --lib` **239 passed + 15 ignored**（上轮 238+15，+1 用例）；
 `test-sheet-cli.mjs` **794/794**（777+17 条断言）（函数计数 260）；`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394/v0.396/v0.399 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 953.5s、五本账 md5 未动）。
 版本四枚仍 0.356.0。
+
+## 六十三、对标 GridCraft 方向 47：复数族收尾 + 取整新版三兄弟 + GAMMA（v0.404）
+
+复数族一/二期（v0.402/403）已覆盖构造、分量、四则、极坐标、解析与三角双曲；这一轮补齐 Excel 复数族最后 6 枚（倒数与正切），并补取整新版三兄弟与 GAMMA，函数 260 → 270（命令 51 条不变）。全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+**落地**：
+
+- 复数倒数/正切 6 枚：`IMTAN`/`IMCOT`（双角公式 tan=(sin2a+i·sinh2b)/(cos2a+cosh2b)、cot=(sin2a−i·sinh2b)/(cosh2b−cos2a)）、`IMSEC`/`IMCSC`/`IMSECH`/`IMCSCH`（对应 cos/sin/cosh/sinh 的共轭除以模平方，如 sec=conj(cos)/|cos|²）。分母为 0 报 #NUM!，逻辑值实参 #VALUE!，非法文本 #NUM!，后缀沿用首参 i/j。IMTAN("4+3i") 逐字对齐 MS 文档示例 0.00490825806749606+1.00070953606723i。
+- 取整新版三兄弟：`ISO.CEILING`/`CEILING.PRECISE`/`FLOOR.PRECISE`——significance 符号忽略（取绝对值）、number 或 significance 为 0 回 0；CEILING 两枚返回数学上限（负数朝零，如 CEILING.PRECISE(-4.3)=-4）、FLOOR.PRECISE 返回数学下限（负数远离零，如 FLOOR.PRECISE(-3.2,-1)=-4）；商经 `math_snap_int` 修正浮点误差，乘积再经 `txt_norm15` 归一（FLOOR.PRECISE(0.3,0.1)=0.3 而非 0.30000000000000004）。
+- `GAMMA(x)=Γ(x)`：正数走 Lanczos `stat_lgamma(x).exp()`，负数非整数走反射公式 Γ(x)Γ(1−x)=π/sin(πx)（如 GAMMA(-0.5)=-3.5449、GAMMA(-1.5)=2.3633）；x=0 与负整数 #NUM!、非数值 #VALUE!。
+
+**诚实边界**：复数倒数族用双角公式，极点附近（分母趋零）舍入误差放大；大虚部 sinh/cosh 溢出报 #NUM!；GAMMA 用 Lanczos 双精度近似（~1e-15），极大 x 溢出报 #NUM!，反射公式在负整数附近 sin(πx) 趋零会放大误差（负整数已显式拦截）；IMLOG（任意底数）Excel 本就没有，未做。
+
+**守卫**：Rust 单测新增 `eval_complex_wrap_and_rounding_phase6`（32 条断言：复数倒数/正切 20 含 MS 文档逐字与错误口径、取整三兄弟 15、GAMMA 9），全量 `cargo test --lib` **240 passed + 15 ignored**（上轮 239+15，+1 用例）；`test-sheet-cli.mjs` **811/811**（794+17 条断言）（函数计数 270）；`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394/v0.396/v0.399/v0.403 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 689.6s、命令层端到端 582.4s、五本账 md5 未动）。版本四枚仍 0.356.0。

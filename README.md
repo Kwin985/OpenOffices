@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 303 | 224,152 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 306 | 224,902 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,28 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.404 —— 对标 GridCraft 方向 47：复数族收尾 + 取整新版三兄弟 + GAMMA（本轮不占版本号）
+
+复数族一/二期（v0.402/403）做完构造、四则、解析与三角双曲；这一轮补齐 Excel 复数族最后 6 枚
+（倒数与正切），并补取整新版三兄弟与 GAMMA，函数 260 → 270，命令 51 条不变。全部落在
+`src-tauri/src/sheet_cmd.rs`。
+
+- **复数族收尾 6 枚**：`IMTAN`/`IMCOT`（tan=(sin2a+i·sinh2b)/(cos2a+cosh2b)、
+  cot=(sin2a−i·sinh2b)/(cosh2b−cos2a)）、`IMSEC`/`IMCSC`/`IMSECH`/`IMCSCH`（对应 cos/sin/cosh/sinh
+  的共轭除以模平方，分母为 0 报 #NUM!）。逻辑值实参 #VALUE!、非法文本 #NUM!、后缀沿用首参 i/j。
+  IMTAN("4+3i") 逐字对齐 MS 文档示例（0.00490825806749606+1.00070953606723i）。
+- **取整新版三兄弟**：`ISO.CEILING`/`CEILING.PRECISE`/`FLOOR.PRECISE`——significance 符号忽略（取绝对值）、
+  number 或 significance 为 0 回 0；CEILING 两枚返回数学上限（负数朝零）、FLOOR.PRECISE 返回数学下限
+  （负数远离零）；商经 `math_snap_int` 修正浮点误差（FLOOR.PRECISE(0.3,0.1)=0.3）。
+- **GAMMA(x)**：Γ(x)——正数走 Lanczos `stat_lgamma(x).exp()`，负数非整数走反射公式
+  Γ(x)Γ(1−x)=π/sin(πx)；x=0 与负整数 #NUM!、非数值 #VALUE!。
+- **守卫**：新增 Rust 单测 `eval_complex_wrap_and_rounding_phase6`（32 条断言：复数倒数/正切 20、
+  取整三兄弟 15、GAMMA 9）；全量 `cargo test --lib` **240 passed + 15 ignored**（上轮 239+15，+1 用例）；`test-sheet-cli.mjs` **811/811**（794+17 条断言）
+  （函数计数 270）；`check-all --skip-slow` **12/13**（干净树项 `exit=spawn error`=沙箱 Program Blacklist 拦 `wmic.exe`，v0.375/v0.390/v0.394/v0.396/v0.399/v0.403 同款；替代实测工作树 `tsc --noEmit` exit 0、`vite build` exit 0；其余 12 项全绿含 docx 保真 689.6s、命令层端到端 582.4s、五本账 md5 未动）。版本四枚仍 0.356.0。
+- **诚实边界**：复数倒数族用双角公式，极点附近（分母趋零）舍入误差放大；大虚部 sinh/cosh 溢出报 #NUM!；
+  GAMMA 用 Lanczos 双精度近似（~1e-15），极大 x 溢出报 #NUM!；反射公式在负整数附近 sin(πx) 趋零会
+  放大误差（负整数已显式拦截）。
 
 ## 发行说明：v0.403 —— 对标 GridCraft 方向 46：复数族二期 指数/对数/幂/平方根/三角（本轮不占版本号）
 
