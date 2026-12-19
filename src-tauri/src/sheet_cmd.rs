@@ -3910,6 +3910,75 @@ impl<'a> Parser<'a> {
                 Ok(Val::Str(format_complex(a, b, suffix)))
             }
 
+            // --- v0.403 复数族二期：指数/对数/幂/平方根/三角（极坐标与双角公式）---
+            "IMEXP" | "IMLN" | "IMLOG10" | "IMLOG2" | "IMSQRT" | "IMSIN" | "IMCOS" | "IMSINH" | "IMCOSH" => {
+                let (a, b) = match scalars.first().and_then(|v| parse_complex(&v.text())) {
+                    Some(z) => z,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                let suffix = complex_suffix(&scalars[0]);
+                let (re, im) = match u.as_str() {
+                    // e^(a+bi) = e^a (cos b + i sin b)
+                    "IMEXP" => {
+                        let ea = a.exp();
+                        (ea * b.cos(), ea * b.sin())
+                    }
+                    // ln(a+bi) = ln|z| + i·arg(z)；ln(0) 无定义 → #NUM!
+                    "IMLN" | "IMLOG10" | "IMLOG2" => {
+                        let r = a.hypot(b);
+                        if r == 0.0 {
+                            return Ok(Val::Err("#NUM!".into()));
+                        }
+                        let lr = r.ln();
+                        let la = b.atan2(a);
+                        match u.as_str() {
+                            "IMLN" => (lr, la),
+                            "IMLOG10" => (lr / std::f64::consts::LN_10, la / std::f64::consts::LN_10),
+                            _ => (lr / std::f64::consts::LN_2, la / std::f64::consts::LN_2),
+                        }
+                    }
+                    // √(a+bi) = √((r+a)/2) + i·sign(b)·√((r−a)/2)，r=|z|
+                    "IMSQRT" => {
+                        let r = a.hypot(b);
+                        let x = ((r + a) / 2.0).sqrt();
+                        let y = ((r - a) / 2.0).sqrt() * if b < 0.0 { -1.0 } else { 1.0 };
+                        (x, y)
+                    }
+                    // 双角公式：sin(a+bi)=sin a·cosh b + i cos a·sinh b 等
+                    "IMSIN" => (a.sin() * b.cosh(), a.cos() * b.sinh()),
+                    "IMCOS" => (a.cos() * b.cosh(), -a.sin() * b.sinh()),
+                    "IMSINH" => (a.sinh() * b.cos(), a.cosh() * b.sin()),
+                    _ => (a.cosh() * b.cos(), a.sinh() * b.sin()), // IMCOSH
+                };
+                if !re.is_finite() || !im.is_finite() {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Str(format_complex(re, im, suffix)))
+            }
+            // (a+bi)^n = r^n (cos nθ + i sin nθ)，n 可整数/分数/负数；非数值 #VALUE!
+            "IMPOWER" => {
+                let (a, b) = match scalars.first().and_then(|v| parse_complex(&v.text())) {
+                    Some(z) => z,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                let n = match num_strict(scalars.get(1)) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let r = a.hypot(b);
+                if r == 0.0 && n < 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let theta = b.atan2(a);
+                let mag = r.powf(n);
+                let re = mag * (n * theta).cos();
+                let im = mag * (n * theta).sin();
+                if !re.is_finite() || !im.is_finite() {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Str(format_complex(re, im, complex_suffix(&scalars[0]))))
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -4603,7 +4672,10 @@ fn complex_suffix(v: &Val) -> char {
     }
 }
 
+/// v0.403：复数系数按 Excel 的 15 位有效数字口径归一（复用 v0.400 的 txt_norm15），
+/// 否则 IMSQRT("1+i") 会输出 0.45508986056222733 而 Excel 给 0.455089860562227。
 fn fmt_complex_num(n: f64) -> String {
+    let n = txt_norm15(n);
     if n.fract() == 0.0 {
         format!("{}", n as i64)
     } else {
@@ -8440,7 +8512,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "BASE", "DECIMAL", "BITLSHIFT", "BITRSHIFT", "DELTA", "GESTEP", "ERF", "ERFC", "SQRTPI", "FACTDOUBLE",
         "TEXT", "VALUE", "PROPER", "TEXTBEFORE", "TEXTAFTER", "COUNTA", "COUNTBLANK", "ROMAN", "ARABIC", "SERIESSUM",
         "COT", "COTH", "SEC", "SECH", "CSC", "CSCH", "ACOT", "ACOTH", "CEILING.MATH", "FLOOR.MATH",
-        "COMPLEX", "IMAGINARY", "IMREAL", "IMABS", "IMARGUMENT", "IMCONJUGATE", "IMSUM", "IMSUB", "IMPRODUCT", "IMDIV"
+        "COMPLEX", "IMAGINARY", "IMREAL", "IMABS", "IMARGUMENT", "IMCONJUGATE", "IMSUM", "IMSUB", "IMPRODUCT", "IMDIV",
+        "IMEXP", "IMLN", "IMLOG10", "IMLOG2", "IMSQRT", "IMSIN", "IMCOS", "IMSINH", "IMCOSH", "IMPOWER"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -10205,6 +10278,114 @@ mod tests {
         assert_eq!(ev("IMSUM()"), Val::Err("#VALUE!".into()));
         assert_eq!(ev(r##"IMSUB("3+4i")"##), Val::Err("#VALUE!".into()));
         assert_eq!(ev(r##"IMDIV("3+4i")"##), Val::Err("#VALUE!".into()));
+    }
+
+    #[test]
+    fn eval_complex_functions_phase5() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        // 复数结果按 (re,im) 近似比较，避免 15 位归一后的末位差异
+        let cz = |f: &str| -> (f64, f64) {
+            match ev(f) {
+                Val::Str(s) => parse_complex(&s).unwrap_or((f64::NAN, f64::NAN)),
+                _ => (f64::NAN, f64::NAN),
+            }
+        };
+
+        // IMSQRT：MS 文档示例逐字对照 + 纯实数/纯虚数
+        assert_eq!(ev(r##"IMSQRT("1+i")"##), Val::Str("1.09868411346781+0.455089860562227i".into()));
+        assert_eq!(ev(r##"IMSQRT("4")"##), Val::Str("2".into()));
+        assert_eq!(ev(r##"IMSQRT("-4")"##), Val::Str("2i".into()));
+        {
+            let (x, y) = cz(r##"IMSQRT("3+4i")"##);
+            assert!(close(x, 2.0) && close(y, 1.0), "sqrt(3+4i)={x}+{y}i");
+        }
+        {
+            let (x, y) = cz(r##"IMSQRT("1-i")"##);
+            assert!(close(x, 1.09868411346781) && close(y, -0.455089860562227), "sqrt(1-i)={x}+{y}i");
+        }
+
+        // IMLN / IMLOG10 / IMLOG2：ln(3+4i)=ln5 + i·atan2(4,3)
+        assert_eq!(ev(r##"IMLN("3+4i")"##), Val::Str("1.6094379124341+0.927295218001612i".into()));
+        assert_eq!(ev(r##"IMLN("1")"##), Val::Str("0".into()));
+        assert_eq!(ev(r##"IMLN("0")"##), Val::Err("#NUM!".into()));
+        {
+            let (x, y) = cz(r##"IMLOG10("3+4i")"##);
+            let ln5 = 5f64.ln();
+            let th = (4.0f64).atan2(3.0);
+            assert!(close(x, ln5 / std::f64::consts::LN_10) && close(y, th / std::f64::consts::LN_10), "log10={x}+{y}i");
+        }
+        {
+            let (x, y) = cz(r##"IMLOG2("3+4i")"##);
+            let ln5 = 5f64.ln();
+            let th = (4.0f64).atan2(3.0);
+            assert!(close(x, ln5 / std::f64::consts::LN_2) && close(y, th / std::f64::consts::LN_2), "log2={x}+{y}i");
+        }
+        assert_eq!(ev(r##"IMLOG10("0")"##), Val::Err("#NUM!".into()));
+        assert_eq!(ev(r##"IMLOG2("0")"##), Val::Err("#NUM!".into()));
+
+        // IMEXP：exp(a+bi)=e^a(cos b + i sin b)
+        assert_eq!(ev(r##"IMEXP("0")"##), Val::Str("1".into()));
+        {
+            let (x, y) = cz(r##"IMEXP("1")"##);
+            assert!(close(x, std::f64::consts::E) && close(y, 0.0), "exp(1)={x}+{y}i");
+        }
+        {
+            let (x, y) = cz(r##"IMEXP("0+3.141592653589793i")"##);
+            assert!(close(x, -1.0) && close(y.abs(), 0.0), "exp(iπ)={x}+{y}i");
+        }
+        assert_eq!(ev(r##"IMEXP("1000")"##), Val::Err("#NUM!".into())); // 溢出
+
+        // IMPOWER：r^n(cos nθ + i sin nθ)，指数可整数/分数/负数
+        {
+            let (x, y) = cz(r##"IMPOWER("3+4i",2)"##);
+            assert!(close(x, -7.0) && close(y, 24.0), "(3+4i)^2={x}+{y}i");
+        }
+        {
+            let (x, y) = cz(r##"IMPOWER("1+i",0.5)"##);
+            // (1+i)^0.5 = 2^(1/4)(cos π/8 + i sin π/8)
+            let mag = 2f64.powf(0.25);
+            assert!(close(x, mag * (std::f64::consts::PI / 8.0).cos()) && close(y, mag * (std::f64::consts::PI / 8.0).sin()), "(1+i)^0.5={x}+{y}i");
+        }
+        {
+            let (x, y) = cz(r##"IMPOWER("3+4i",-1)"##);
+            assert!(close(x, 0.12) && close(y, -0.16), "(3+4i)^-1={x}+{y}i");
+        }
+        assert_eq!(ev(r##"IMPOWER("3+4i","x")"##), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(r##"IMPOWER("3+4i")"##), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(r##"IMPOWER("0",-1)"##), Val::Err("#NUM!".into()));
+        assert_eq!(ev(r##"IMPOWER("bad",2)"##), Val::Err("#NUM!".into()));
+
+        // 复数三角/双曲（双角公式）
+        assert_eq!(ev(r##"IMSIN("0")"##), Val::Str("0".into()));
+        assert_eq!(ev(r##"IMCOS("0")"##), Val::Str("1".into()));
+        assert_eq!(ev(r##"IMSINH("0")"##), Val::Str("0".into()));
+        assert_eq!(ev(r##"IMCOSH("0")"##), Val::Str("1".into()));
+        {
+            // sin(1+i) = sin1·cosh1 + i cos1·sinh1
+            let (x, y) = cz(r##"IMSIN("1+i")"##);
+            assert!(close(x, 1f64.sin() * 1f64.cosh()) && close(y, 1f64.cos() * 1f64.sinh()), "sin(1+i)={x}+{y}i");
+        }
+        {
+            let (x, y) = cz(r##"IMCOS("1+i")"##);
+            assert!(close(x, 1f64.cos() * 1f64.cosh()) && close(y, -1f64.sin() * 1f64.sinh()), "cos(1+i)={x}+{y}i");
+        }
+        {
+            let (x, y) = cz(r##"IMSINH("1+i")"##);
+            assert!(close(x, 1f64.sinh() * 1f64.cos()) && close(y, 1f64.cosh() * 1f64.sin()), "sinh(1+i)={x}+{y}i");
+        }
+        {
+            let (x, y) = cz(r##"IMCOSH("1+i")"##);
+            assert!(close(x, 1f64.cosh() * 1f64.cos()) && close(y, 1f64.sinh() * 1f64.sin()), "cosh(1+i)={x}+{y}i");
+        }
+        assert_eq!(ev(r##"IMSIN("bad")"##), Val::Err("#NUM!".into()));
+        assert_eq!(ev(r##"IMCOS("bad")"##), Val::Err("#NUM!".into()));
+        assert_eq!(ev(r##"IMSQRT("bad")"##), Val::Err("#NUM!".into()));
+
+        // j 后缀贯穿
+        assert_eq!(ev(r##"IMLN("3+4j")"##), Val::Str("1.6094379124341+0.927295218001612j".into()));
     }
 
     #[test]
