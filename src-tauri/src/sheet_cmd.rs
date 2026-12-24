@@ -4381,7 +4381,7 @@ impl<'a> Parser<'a> {
                 }
             }
             // LOGINV(p,mean,sd)=exp(mean+sd·z(p))；LOGNORMDIST 默认累计，可传第 4 参 FALSE 取密度。
-            "LOGINV" => {
+            "LOGINV" | "LOGNORM.INV" => {
                 let (Some(p), Some(mean), Some(sd)) = (
                     num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
                 ) else {
@@ -4393,7 +4393,7 @@ impl<'a> Parser<'a> {
                 let v = (mean + sd * stat_normsinv(p)).exp();
                 Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
             }
-            "LOGNORMDIST" => {
+            "LOGNORMDIST" | "LOGNORM.DIST" => {
                 let (Some(x), Some(mean), Some(sd)) = (
                     num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
                 ) else {
@@ -4517,7 +4517,7 @@ impl<'a> Parser<'a> {
                 }
                 Ok(Val::Num(stat_beta_inc(df2 / 2.0, df1 / 2.0, df2 / (df2 + df1 * x))))
             }
-            "HYPGEOMDIST" => {
+            "HYPGEOMDIST" | "HYPGEOM.DIST" => {
                 let (Some(k), Some(n), Some(kp), Some(np)) = (
                     num_strict(scalars.first()), num_strict(scalars.get(1)),
                     num_strict(scalars.get(2)), num_strict(scalars.get(3)),
@@ -4533,7 +4533,7 @@ impl<'a> Parser<'a> {
                     - (stat_lgamma(np + 1.0) - stat_lgamma(n + 1.0) - stat_lgamma(np - n + 1.0));
                 Ok(Val::Num(lg.exp()))
             }
-            "NEGBINOMDIST" => {
+            "NEGBINOMDIST" | "NEGBINOM.DIST" => {
                 let (Some(k), Some(r), Some(p)) = (
                     num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
                 ) else { return Ok(Val::Err("#VALUE!".into())); };
@@ -4884,6 +4884,79 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(if cum { stat_normal_cdf(z) } else {
                     (-0.5 * z * z).exp() / (2.0 * std::f64::consts::PI).sqrt()
                 }))
+            }
+
+            "NORM.S.INV" => {
+                let Some(p) = num_strict(scalars.first())
+                else { return Ok(Val::Err("#VALUE!".into())); };
+                if p <= 0.0 || p >= 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(stat_normsinv(p)))
+            }
+            "T.DIST.2T" => {
+                let (Some(x), Some(df)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = df.floor();
+                if df < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(stat_beta_inc(df / 2.0, 0.5, df / (df + x * x))))
+            }
+            "POISSON.DIST.RANGE" => {
+                let (Some(lo), Some(hi), Some(mean)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let (lo, hi) = (lo.floor(), hi.floor());
+                if mean < 0.0 || lo < 0.0 || hi < lo {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                if mean == 0.0 {
+                    return Ok(Val::Num(if lo == 0.0 { 1.0 } else { 0.0 }));
+                }
+                let v = stat_gamma_p(lo, mean) - stat_gamma_p(hi + 1.0, mean);
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "BINOM.DIST.RANGE" => {
+                let (Some(trials), Some(probability_s), Some(lo), Some(hi)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                    num_strict(scalars.get(2)), num_strict(scalars.get(3)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let (n, lo, hi) = (trials.floor(), lo.floor(), hi.floor());
+                if n < 0.0 || probability_s < 0.0 || probability_s > 1.0
+                    || lo < 0.0 || hi < lo || hi > n {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let p = probability_s;
+                let v = if lo == 0.0 {
+                    1.0 - stat_beta_inc(n - hi, hi + 1.0, 1.0 - p)
+                } else {
+                    stat_beta_inc(n - hi, hi + 1.0, 1.0 - p)
+                        - stat_beta_inc(n - lo + 1.0, lo, 1.0 - p)
+                };
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "CONFIDENCE.NORM" => {
+                let (Some(alpha), Some(sd), Some(n)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                if alpha <= 0.0 || alpha >= 1.0 || sd < 0.0 || n <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(stat_normsinv(1.0 - alpha / 2.0) * sd / n.sqrt()))
+            }
+            "CONFIDENCE.T" => {
+                let (Some(alpha), Some(sd), Some(n)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = (n - 1.0).floor();
+                if alpha <= 0.0 || alpha >= 1.0 || sd < 0.0 || df < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let z = stat_beta_inv_p(df / 2.0, 0.5, alpha);
+                let t = (df * (1.0 / z - 1.0)).sqrt();
+                Ok(Val::Num(t * sd / n.sqrt()))
             }
 
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
@@ -9780,7 +9853,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "DATEVALUE", "TIMEVALUE", "DAYS360", "WORKDAY.INTL", "NETWORKDAYS.INTL", "MIRR", "XNPV", "XIRR", "LOGINV", "LOGNORMDIST",
         "GAMMADIST", "GAMMAINV", "BETADIST", "CHIDIST", "CHIINV", "TDIST", "FDIST", "HYPGEOMDIST", "NEGBINOMDIST", "CONFIDENCE",
         "GAMMA.DIST", "GAMMA.INV", "BETA.DIST", "BETA.INV", "CHISQ.DIST", "CHISQ.DIST.RT", "CHISQ.INV", "CHISQ.INV.RT", "T.DIST", "T.DIST.RT",
-        "F.DIST", "F.DIST.RT", "F.INV", "F.INV.RT", "T.INV", "T.INV.2T", "POISSON.DIST", "BINOM.DIST", "EXPON.DIST", "NORM.S.DIST"
+        "F.DIST", "F.DIST.RT", "F.INV", "F.INV.RT", "T.INV", "T.INV.2T", "POISSON.DIST", "BINOM.DIST", "EXPON.DIST", "NORM.S.DIST",
+        "NORM.S.INV", "LOGNORM.INV", "LOGNORM.DIST", "HYPGEOM.DIST", "NEGBINOM.DIST", "POISSON.DIST.RANGE", "BINOM.DIST.RANGE", "CONFIDENCE.NORM", "CONFIDENCE.T", "T.DIST.2T"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -13256,5 +13330,38 @@ mod tests {
         assert!(close(ev("NORM.S.DIST(1.5,TRUE)").as_num(), 0.9331927987311419));
         assert!(close(ev("NORM.S.DIST(1.5,FALSE)").as_num(), 0.12951759566589174));
         assert_eq!(ev("NORM.S.DIST(0,TRUE)"), Val::Num(0.5));
+    }
+
+    #[test]
+    fn eval_stats_dist_ranges_phase8() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-7;
+
+        // 新名别名与旧名同口径；标准正态逆函数回代
+        assert!(close(ev("NORM.S.INV(0.9)").as_num(), 1.2815515655446004));
+        assert!(close(ev("NORM.S.DIST(NORM.S.INV(0.9),TRUE)").as_num(), 0.9));
+        assert_eq!(ev("NORM.S.INV(0)"), Val::Err("#NUM!".into()));
+        assert!(close(ev("LOGNORM.INV(0.5,0,1)").as_num(), 1.0));
+        assert!(close(ev("LOGNORM.DIST(2,0,1,TRUE)").as_num(), 0.7558914042144173));
+        assert!(close(ev("LOGNORM.DIST(2,0,1,FALSE)").as_num(), 0.1568740192789811));
+        assert!(close(ev("HYPGEOM.DIST(3,10,5,20)").as_num(), 0.3482972136222903));
+        assert!(close(ev("NEGBINOM.DIST(3,2,0.5)").as_num(), 0.125));
+        assert_eq!(ev("NEGBINOM.DIST(3,2,1)"), Val::Err("#NUM!".into()));
+
+        // 闭区间概率：用两个 CDF 相减，避免逐项累加
+        assert!(close(ev("POISSON.DIST.RANGE(2,4,3)").as_num(), 0.6161149710523163));
+        assert!(close(ev("BINOM.DIST.RANGE(10,0.4,2,4)").as_num(), 0.586745856));
+        assert_eq!(ev("POISSON.DIST.RANGE(0,0,0)"), Val::Num(1.0));
+        assert_eq!(ev("POISSON.DIST.RANGE(4,2,3)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BINOM.DIST.RANGE(10,0.4,2,11)"), Val::Err("#NUM!".into()));
+
+        // 置信区间半宽：正态与 t 双侧分位
+        assert!(close(ev("CONFIDENCE.NORM(0.05,2,50)").as_num(), 0.5543615297398712));
+        assert!(close(ev("CONFIDENCE.T(0.05,2,10)").as_num(), 1.4307138119051444));
+        assert_eq!(ev("CONFIDENCE.T(0.05,2,1)"), Val::Err("#NUM!".into()));
+        assert!(close(ev("T.DIST.2T(2,10)").as_num(), 0.07338803477074045));
+        assert_eq!(ev("T.DIST.2T(2,0)"), Val::Err("#NUM!".into()));
     }
 }
