@@ -2012,6 +2012,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：区间下界/上界取 floor，要求 0≤lo≤hi；二项额外要求 hi≤n；泊松 λ=0 单独处理；置信度 alpha 必须在 (0,1)，CONFIDENCE.T 要求 n≥2。别名不引入数组广播或区间缩放语义。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8` 与 19 条 CLI 用例，覆盖逆函数回代、新旧别名一致、闭区间概率、零概率特判和错误码；函数计数 320→330。同时修复 v0.409 README 遗留的 LIB/CLI 占位与断言增量计数。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 六十八、v0.413：债券、短期国债与余额递减折旧（方向 56）
+
+- **落地**：补 `DB`/`VDB`、`INTRATE`/`DISC`/`RECEIVED`/`PRICEDISC`、`TBILLYIELD`/`TBILLPRICE`/`TBILLEQ`、`RRI`，函数 350→360，命令 51 条不变。
+- **实现**：DB 使用三位小数的固定余额递减率并在末期收口残值；VDB 逐期比较余额递减与直线法，支持小数期与禁止切换；贴现函数共用 0/1/2/3/4 日计数底座；短期国债按 182 天分界切换 360/365 年化。
+- **诚实边界**：结算日必须早于到期日；短期期限限制在 366 天内；折旧不超过账面减残值；价格、收益率分母与增长率底数须在有效定义域。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_finance_bonds_depreciation_phase11` 与 CLI 用例，覆盖折旧收口、直线法切换、小数期、五种基期、182 天分界与错误码；函数计数 350→360；Rust 249 passed+15ig，CLI 1006/1006，check-all 11/13（干净树 wmic 黑名单、docx 保真超时；docx 单跑 2m 通过，pptx 及其余项通过），工作树 tsc/vite exit 0。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 六十七、v0.412：INC/EXC 分位数与并列平均排名（方向 55）
 
 - **落地**：`STDEV.S`/`STDEV.P`、`VAR.S`/`VAR.P` 进入函数目录；补 `PERCENTILE.INC`/`PERCENTILE.EXC`、`QUARTILE.INC`/`QUARTILE.EXC`、`RANK.EQ`/`RANK.AVG`，函数 340→350，命令 51 条不变。
