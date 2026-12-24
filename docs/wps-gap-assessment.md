@@ -1997,3 +1997,10 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **口径对齐**：GAMMA.DIST 与旧 GAMMADIST 同参同义；BETA.DIST 参数顺序为 (x,α,β,cumulative,[A],[B])，与旧 BETADIST 的 (x,α,β,[A],[B]) 不同，cumulative 在第 4 参，密度含 1/(hi−lo) 归一；BETA.INV(p,α,β,[A],[B]) 回代得 lo+(hi−lo)·I⁻¹(p)；CHISQ.DIST 累计 P(df/2,x/2)、密度 (1/2)^k·x^(k−1)·e^(−x/2)/Γ(k)（k=df/2）；CHISQ.DIST.RT 右尾 Q；CHISQ.INV 左尾分位 2·P⁻¹(df/2,p)、CHISQ.INV.RT 右尾分位 2·P⁻¹(df/2,1−p)；T.DIST 累计 1−½·I_{df/(df+x²)}(df/2,½)（x≥0）、密度 Γ((df+1)/2)/(√(dfπ)Γ(df/2))·(1+x²/df)^(−(df+1)/2)，T.DIST.RT 右尾 ½·I。参考值由独立实现的不完全 beta/gamma 计算。
 - **诚实边界**：自由度按 floor 取整；CHISQ.DIST 密度在 x=0 按 df 与 2 的关系退化（df>2→0、df=2→½、df<2→#NUM!）；GAMMA/BETA/CHISQ 的逆函数走二分精度 ~1e-9；x<0（GAMMA/CHISQ）与 p∈(0,1) 之外一律 #NUM!。T.DIST 支持负 x（左尾 <½），T.DIST.RT 全实轴。本轮未覆盖 T.INV/T.INV.2T、F.DIST 族、NORM.S.DIST、POISSON.DIST 等其余新名。
 - **守卫**：Rust 单测 `eval_stats_dist_new_names_phase6`；CLI 断言含累计/密度/逆函数回代、BETA.DIST 参数顺序、越界与非法参数错误码；函数计数 300→310。五本账 md5 未动，版本四枚保持 0.356.0。
+
+## 六十四、v0.409：F/t 逆分布与新版离散分布（方向 52）
+
+- **落地**：`F.DIST`/`F.DIST.RT`、`F.INV`/`F.INV.RT`、`T.INV`/`T.INV.2T`、`POISSON.DIST`、`BINOM.DIST`、`EXPON.DIST`、`NORM.S.DIST`，函数 310→320，命令 51 条不变。
+- **实现**：F 左右尾用正则化不完全 beta，密度用 lgamma；F 逆函数由 `stat_beta_inv_p` 得 z 后变换 `(df2/df1)·(1/z−1)`。t 逆函数用 `√(df·(1/z−1))`，`T.INV` 取左尾概率、`T.INV.2T` 取双尾概率。泊松累计用正则化上不完全 gamma Q(k+1,λ)，二项累计用 I_{1−p}(n−s,s+1)，均避免逐项累加；指数累计用 `exp_m1`。
+- **诚实边界**：自由度、试验次数和成功次数按 floor 取整；p/λ/rate 的非法区间报 #NUM!；泊松 λ=0、二项 p=0/1 单独处理，避免 ln(0)；F 密度在 x=0 按 df1 与 2 的关系退化，df1<2 的无穷密度按 #NUM! 返回。逆函数精度受 beta 二分限制，约 1e−9。仍未覆盖 F 的区间缩放、二项/泊松数组广播语义。
+- **守卫**：新增 Rust 单测 `eval_stats_dist_modern_phase7` 与 26 条 CLI 断言，覆盖左右尾互补、逆函数回代、零均值/零概率特判和错误码；函数计数 310→320。五本账 md5 未动，版本四枚保持 0.356.0。

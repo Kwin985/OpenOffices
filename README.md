@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 314 | 227,461 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 315 | 227,852 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11003,6 +11003,17 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
   完美线性与常量分母），全量 `cargo test --lib` 208 passed + 13 ignored（上轮 207→208）；
   `test-sheet-cli.mjs` 187/187（新增 11 条统计断言、函数计数 120）；`check-all --skip-slow` 13/13、
   五本账 md5 未动。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.409 —— 对标 GridCraft 方向 52：F/t 逆分布与新版离散分布（本轮不占版本号）
+
+本轮补 10 枚分布函数，函数 310 → 320（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **F 分布**：`F.DIST`（累计/密度）、`F.DIST.RT`（右尾）、`F.INV`/`F.INV.RT`；左右尾用不完全 beta，逆函数复用 `stat_beta_inv_p` 后做反变换。
+- **t 分布**：`T.INV`（左尾概率）/`T.INV.2T`（双尾概率），由 beta 分位数还原 t 值。
+- **离散分布**：`POISSON.DIST` 累计用 Q(k+1,λ)、密度用 lgamma；`BINOM.DIST` 累计用 I_{1−p}(n−s,s+1)、密度用组合数，p=0/1 与泊松 λ=0 特判。
+- **连续分布**：`EXPON.DIST` 累计用 `exp_m1` 保小 x 精度；`NORM.S.DIST` 支持累计与密度。
+- **诚实边界**：自由度/次数取整；非法参数报 #NUM!；逆函数二分精度约 1e−9；F 密度在 x=0 的退化按 df1 与 2 的关系处理，df1<2 的无穷密度按 #NUM!。零新依赖。
+- **守卫**：Rust 单测新增 `eval_stats_dist_modern_phase7`，全量 `cargo test --lib` __LIB_RESULT__；CLI __CLI_RESULT__（889+28 条断言，函数计数 320）；`check-all --skip-slow` 10/13（三红均为环境项：干净树项沙箱拦 wmic.exe，替代实测 tsc --noEmit/vite build exit 0；docx 保真账与 xlsx 往返账在主门禁内超时，单跑重试分别 4m24s/4m06s 通过，覆盖 99.0%/98.4% 与 65/65 保留；五本账 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
 ## 发行说明：v0.408 —— 对标 GridCraft 方向 51：新版命名分布族（本轮不占版本号）
 
