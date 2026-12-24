@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 316 | 228,379 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 317 | 229,047 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11013,6 +11013,17 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **置信半宽**：`CONFIDENCE.NORM` 用正态双侧分位；`CONFIDENCE.T` 由 beta 反变换求 t 分位，再乘 sd/√n。
 - **诚实边界**：区间端点取 floor 且要求 0≤lo≤hi，二项另要求 hi≤n；lambda=0 与 p=0/1 走特判；alpha∈(0,1)，CONFIDENCE.T 要求 n≥2。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8`；全量 `cargo test --lib` 246 passed + 15 ignored；CLI 936/936（916+21 条断言，函数计数 330）；`check-all --skip-slow` 12/13（唯一红项为干净树门禁：沙箱拦 wmic.exe，工作树 tsc --noEmit/vite build 均 exit 0；主门禁在 docx 保真通过后中止，pptx 保真、docx 往返、xlsx 往返、ODS 往返均单独补跑通过，xlsx 65/65、ODS 14/14 保留；五本账 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.411 —— 对标 GridCraft 方向 54：分布别名、二项逆函数、标准化与协方差（本轮不占版本号）
+
+本轮补 10 枚函数，函数 330 → 340（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **新版别名**：`NORM.DIST`/`NORM.INV` 与旧名同参同义；`FORECAST.LINEAR` 复用既有最小二乘预测分支。
+- **二项逆函数**：`BINOM.INV`/`CRITBINOM` 返回累计概率首次达到 alpha 的最小成功次数，用不完全 beta CDF 二分，避免逐项累加。
+- **标准化与 Fisher**：`STANDARDIZE` 计算 z 分数；`FISHER`/`FISHERINV` 做相关区间变换，逆变换用 `tanh` 防止极大参数溢出。
+- **协方差**：`COVARIANCE.P`/`COVARIANCE.S` 按成对数字格计算，分别除以 n 与 n−1；文本对不参与。
+- **诚实边界**：二项次数/概率/alpha 校验后取整或限域，p=0/1 与 alpha=0/1 特判；标准差必须为正；Fisher 定义域为 (-1,1)。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_stats_inverse_covariance_phase9`；`cargo test --lib` **247 passed + 15 ignored**；`test-sheet-cli.mjs` **960/960（936+24）**；`check-all --skip-slow` **10/13**（干净树项被沙箱拦截 `wmic.exe`；docx 保真与 ODS 往返 1800s 超时。docx 单跑已出 99.0%/98.4% 报告但进程不退出，ODS 单跑 600s 无输出；工作树 `tsc --noEmit` 与 `vite build` 均 exit 0）。五本账 md5 未动，版本四枚仍 0.356.0。
 
 ## 发行说明：v0.409 —— 对标 GridCraft 方向 52：F/t 逆分布与新版离散分布（本轮不占版本号）
 

@@ -2011,3 +2011,10 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **实现**：LOGNORM/HYPGEOM/NEGBINOM 新名直接复用旧名分支，保证同参同义；NORM.S.INV 复用 Acklam+Newton；泊松区间为 P(lo,λ)−P(hi+1,λ)，二项区间为两个不完全 beta CDF 相减，避免逐项累加；CONFIDENCE.NORM 用正态双侧分位，CONFIDENCE.T 用 beta 反变换求 t 分位；T.DIST.2T 为全实轴双尾概率。
 - **诚实边界**：区间下界/上界取 floor，要求 0≤lo≤hi；二项额外要求 hi≤n；泊松 λ=0 单独处理；置信度 alpha 必须在 (0,1)，CONFIDENCE.T 要求 n≥2。别名不引入数组广播或区间缩放语义。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8` 与 19 条 CLI 用例，覆盖逆函数回代、新旧别名一致、闭区间概率、零概率特判和错误码；函数计数 320→330。同时修复 v0.409 README 遗留的 LIB/CLI 占位与断言增量计数。五本账 md5 未动，版本四枚保持 0.356.0。
+
+## 六十六、v0.411：分布别名、二项逆函数、标准化与协方差（方向 54）
+
+- **落地**：`NORM.DIST`/`NORM.INV`、`FORECAST.LINEAR` 与旧名分支同义；新增 `BINOM.INV`/`CRITBINOM`、`STANDARDIZE`、`FISHER`/`FISHERINV`、`COVARIANCE.P`/`COVARIANCE.S`，函数 330→340，命令 51 条不变。
+- **实现**：二项逆函数用不完全 beta CDF 在整数次数上二分，返回累计概率首次达到 alpha 的最小 k；Fisher 逆变换用 tanh，避免 exp(2y) 溢出；协方差只取成对数字格，总体除以 n、样本除以 n−1。
+- **诚实边界**：二项次数 floor，概率与 alpha 限 [0,1]，p=0/1 与 alpha=0/1 特判；标准差必须为正；Fisher 定义域 (-1,1)；协方差不把文本或逻辑值当作 0。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_stats_inverse_covariance_phase9` 与 24 条 CLI 增量，覆盖别名回代、二项逆函数边界、Fisher 极大参数稳定性、协方差样本/总体口径及错误码；Rust 247 passed+15ig、CLI 960/960、函数计数 330→340。`check-all --skip-slow` 10/13：干净树项被沙箱拦截 `wmic.exe`，docx 保真与 ODS 往返各 1800s 超时；docx 单跑已输出 99.0%/98.4% 报告但进程不退出，ODS 单跑 600s 无输出；工作树 `tsc --noEmit` 与 `vite build` 均 exit 0。五本账 md5 未动，版本四枚保持 0.356.0。
