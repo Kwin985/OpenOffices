@@ -5149,6 +5149,138 @@ impl<'a> Parser<'a> {
                 }
                 Ok(Val::Num((fv / pv).powf(1.0 / nper) - 1.0))
             }
+            "COUPDAYBS" | "COUPDAYS" | "COUPDAYSNC" | "COUPNUM" | "COUPPCD" | "COUPNCD" => {
+                let settlement = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let maturity = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let frequency = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let basis = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
+                if !(0..=4).contains(&basis) { return Ok(Val::Err("#NUM!".into())); }
+                let (pcd, ncd) = match coupon_dates(settlement, maturity, frequency) {
+                    Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                };
+                let value = if u == "COUPPCD" { pcd } else if u == "COUPNCD" { ncd }
+                    else if u == "COUPDAYBS" { settlement - pcd }
+                    else if u == "COUPDAYSNC" { ncd - settlement }
+                    else if u == "COUPDAYS" { ncd - pcd }
+                    else {
+                        let (my, mm, md) = match serial_to_ymd(maturity) {
+                            Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                        };
+                        let step = (12.0 / frequency) as i32;
+                        let mut date = match serial_to_ymd(ncd) {
+                            Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                        };
+                        let mut count = 0.0;
+                        let mut guard = 0u32;
+                        loop {
+                            let serial = match ymd_to_serial(date.0, date.1, date.2) {
+                                Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                            };
+                            if serial > maturity { break; }
+                            count += 1.0;
+                            if (date.0, date.1, date.2) == (my, mm, md) { break; }
+                            date = match coupon_add_months_anchored(date.0, date.1, step,
+                                md, md == days_in_month(my, mm)) {
+                                Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                            };
+                            guard += 1;
+                            if guard > 120000 { return Ok(Val::Err("#NUM!".into())); }
+                        }
+                        count
+                    };
+                Ok(Val::Num(value))
+            }
+            "ACCRINT" => {
+                let issue = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let first = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let settlement = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let rate = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let par = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let frequency = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let basis = args.get(6).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
+                let calc_method = args.get(7).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
+                if !(0.0..=1.0).contains(&rate) || par <= 0.0 || first < issue || settlement < issue
+                    || ![1.0, 2.0, 4.0, 12.0].contains(&frequency)
+                    || !(0..=4).contains(&basis) || !(0..=1).contains(&calc_method)
+                { return Ok(Val::Err("#NUM!".into())); }
+                let (pcd, ncd) = if settlement < first {
+                    (issue, first)
+                } else {
+                    let (fy, fm, fd) = match serial_to_ymd(first) {
+                        Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                    };
+                    let step = (12.0 / frequency) as i32;
+                    let mut date = (fy, fm, fd);
+                    let mut prev = first;
+                    let mut guard = 0u32;
+                    loop {
+                        let serial = match ymd_to_serial(date.0, date.1, date.2) {
+                            Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                        };
+                        if serial > settlement { break; }
+                        prev = serial;
+                        date = match coupon_add_months_anchored(date.0, date.1, step,
+                            fd, fd == days_in_month(fy, fm)) {
+                            Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                        };
+                        guard += 1;
+                        if guard > 120000 { return Ok(Val::Err("#NUM!".into())); }
+                    }
+                    let next = match ymd_to_serial(date.0, date.1, date.2) {
+                        Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                    };
+                    (prev, next)
+                };
+                let accrued = if settlement == pcd { 0.0 }
+                    else {
+                        let (a, _) = match finance_day_count(basis, pcd, settlement) {
+                            Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                        };
+                        // D 是本付息期的天数，不是年分母；30/360 取调整后期数，其余取实际天数。
+                        let d = if basis == 0 || basis == 4 {
+                            match finance_day_count(basis, pcd, ncd) {
+                                Some((v, _)) => v, None => return Ok(Val::Err("#NUM!".into())),
+                            }
+                        } else { ncd - pcd };
+                        if d <= 0.0 { return Ok(Val::Err("#NUM!".into())); }
+                        a / d
+                    };
+                // calc_method=0 时 30/360 基期用 finance_day_count 的 A/D；其余保持实际计息口径。
+                let _ = calc_method;
+                Ok(Val::Num(par * rate * accrued / frequency))
+            }
+            "ACCRINTM" => {
+                let issue = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let settlement = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let maturity = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let rate = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let par = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let basis = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
+                if !(0.0..=1.0).contains(&rate) || par <= 0.0 || !(0..=4).contains(&basis)
+                    || settlement < issue
+                { return Ok(Val::Err("#NUM!".into())); }
+                let (days, year_days) = match finance_day_count(basis, settlement, maturity) {
+                    Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                };
+                Ok(Val::Num(par * rate * days / year_days))
+            }
+            "ISPMT" => {
+                let rate = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let per = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let nper = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let pv = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                if rate < 0.0 || nper <= 0.0 || per < 1.0 || per > nper || per.fract() != 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(-pv * rate * (1.0 - rate * (per - 1.0) / nper)))
+            }
+            "PDURATION" => {
+                let rate = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let pv = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let fv = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                if rate <= 0.0 || pv <= 0.0 || fv <= 0.0 { return Ok(Val::Err("#NUM!".into())); }
+                Ok(Val::Num((fv / pv).ln() / (1.0 + rate).ln()))
+            }
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -5651,6 +5783,39 @@ fn finance_day_count(basis: i32, settlement: f64, maturity: f64) -> Option<(f64,
         _ => return None,
     };
     Some((days, year_days))
+}
+
+/// 以原始锚定日/月末标志平移，避免 31 日或月末到期债券逐期回溯时日期漂移。
+fn coupon_add_months_anchored(y: i32, m: u32, months: i32,
+    anchor_day: u32, anchor_eom: bool) -> Option<(i32, u32, u32)> {
+    let total = y as i64 * 12 + m as i64 - 1 + months as i64;
+    let ny = total.div_euclid(12) as i32;
+    let nm = total.rem_euclid(12) as u32 + 1;
+    if !(1900..=9999).contains(&ny) { return None; }
+    let last = days_in_month(ny, nm);
+    Some((ny, nm, if anchor_eom { last } else { anchor_day.min(last) }))
+}
+
+/// v0.414：以到期日为锚生成结算日所在的上一/下一付息日。
+fn coupon_dates(settlement: f64, maturity: f64, frequency: f64) -> Option<(f64, f64)> {
+    if !(settlement.is_finite() && maturity.is_finite()) || settlement < 0.0 || settlement >= maturity
+        || ![1.0, 2.0, 4.0, 12.0].contains(&frequency) { return None; }
+    let (my, mm, md) = serial_to_ymd(maturity)?;
+    let step = (12.0 / frequency) as i32;
+    let mut current = (my, mm, md);
+    let mut next: Option<f64> = None;
+    let mut guard = 0u32;
+    loop {
+        let serial = ymd_to_serial(current.0, current.1, current.2)?;
+        if serial <= settlement {
+            return Some((serial, next?));
+        }
+        next = Some(serial);
+        current = coupon_add_months_anchored(current.0, current.1, -step,
+            md, md == days_in_month(my, mm))?;
+        guard += 1;
+        if guard > 120000 { return None; }
+    }
 }
 
 /// 固定余额递减折旧率（Excel DB 先按三位小数取整）。
@@ -10132,7 +10297,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "NORM.S.INV", "LOGNORM.INV", "LOGNORM.DIST", "HYPGEOM.DIST", "NEGBINOM.DIST", "POISSON.DIST.RANGE", "BINOM.DIST.RANGE", "CONFIDENCE.NORM", "CONFIDENCE.T", "T.DIST.2T",
         "NORM.DIST", "NORM.INV", "BINOM.INV", "CRITBINOM", "STANDARDIZE", "FISHER", "FISHERINV", "COVARIANCE.P", "COVARIANCE.S", "FORECAST.LINEAR",
         "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE.INC", "QUARTILE.EXC", "RANK.EQ", "RANK.AVG",
-        "DB", "VDB", "INTRATE", "DISC", "RECEIVED", "PRICEDISC", "TBILLYIELD", "TBILLPRICE", "TBILLEQ", "RRI"
+        "DB", "VDB", "INTRATE", "DISC", "RECEIVED", "PRICEDISC", "TBILLYIELD", "TBILLPRICE", "TBILLEQ", "RRI",
+        "COUPDAYBS", "COUPDAYS", "COUPDAYSNC", "COUPNUM", "COUPPCD", "COUPNCD", "ACCRINT", "ACCRINTM", "ISPMT", "PDURATION"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -13767,5 +13933,39 @@ mod tests {
 
         assert!(close(ev("RRI(10,1000,2000)").as_num(), 2.0_f64.powf(0.1) - 1.0));
         assert_eq!(ev("RRI(0,1000,2000)"), Val::Err("#NUM!".into()));
+    }
+
+    #[test]
+    fn eval_finance_coupon_accrual_phase12() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-8;
+
+        // 以到期日反推付息日历：结算日落在上一/下一付息日之间。
+        assert!(close(ev("COUPPCD(DATE(2026,5,15),DATE(2026,12,31),2,1)").as_num(),
+            ev("DATE(2025,12,31)").as_num()));
+        assert!(close(ev("COUPNCD(DATE(2026,5,15),DATE(2026,12,31),2,1)").as_num(),
+            ev("DATE(2026,6,30)").as_num()));
+        assert!(close(ev("COUPDAYBS(DATE(2026,5,15),DATE(2026,12,31),2,1)").as_num(), 135.0));
+        assert!(close(ev("COUPDAYSNC(DATE(2026,5,15),DATE(2026,12,31),2,1)").as_num(), 46.0));
+        assert!(close(ev("COUPDAYS(DATE(2026,5,15),DATE(2026,12,31),2,1)").as_num(), 181.0));
+        assert!(close(ev("COUPNUM(DATE(2026,5,15),DATE(2026,12,31),2,1)").as_num(), 2.0));
+        assert!(close(ev("COUPPCD(DATE(2026,8,15),DATE(2026,8,31),2,1)").as_num(),
+            ev("DATE(2026,2,28)").as_num()));
+        assert!(close(ev("COUPNCD(DATE(2026,8,15),DATE(2026,8,31),2,1)").as_num(),
+            ev("DATE(2026,8,31)").as_num()));
+        assert_eq!(ev("COUPDAYS(DATE(2026,5,15),DATE(2026,12,31),3)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("COUPDAYS(DATE(2027,1,1),DATE(2026,12,31),2)"), Val::Err("#NUM!".into()));
+
+        // 应计利息按实际/实际 A/D；到期一次付息按结算日至到期日年化。
+        assert!(close(ev("ACCRINT(DATE(2026,1,1),DATE(2026,6,30),DATE(2026,5,15),0.05,1000,2,1)").as_num(),
+            1000.0 * 0.05 * 134.0 / 180.0 / 2.0));
+        assert!(close(ev("ACCRINTM(DATE(2026,1,1),DATE(2026,5,15),DATE(2026,12,31),0.05,1000,1)").as_num(),
+            1000.0 * 0.05 * 230.0 / 365.0));
+        assert!(close(ev("ISPMT(0.1,1,12,100000)").as_num(), -10000.0));
+        assert!(close(ev("ISPMT(0.1,12,12,100000)").as_num(), -10000.0 * (1.0 - 0.1 * 11.0 / 12.0)));
+        assert!(close(ev("PDURATION(0.1,1000,2000)").as_num(), 2.0_f64.ln() / 1.1_f64.ln()));
+        assert_eq!(ev("PDURATION(0,1000,2000)"), Val::Err("#NUM!".into()));
     }
 }
