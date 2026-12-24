@@ -2012,6 +2012,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：区间下界/上界取 floor，要求 0≤lo≤hi；二项额外要求 hi≤n；泊松 λ=0 单独处理；置信度 alpha 必须在 (0,1)，CONFIDENCE.T 要求 n≥2。别名不引入数组广播或区间缩放语义。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8` 与 19 条 CLI 用例，覆盖逆函数回代、新旧别名一致、闭区间概率、零概率特判和错误码；函数计数 320→330。同时修复 v0.409 README 遗留的 LIB/CLI 占位与断言增量计数。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 六十九、v0.414：付息日历与应计利息（方向 57）
+
+- **落地**：补 `COUPDAYBS`/`COUPDAYS`/`COUPDAYSNC`/`COUPNUM`/`COUPPCD`/`COUPNCD`、`ACCRINT`/`ACCRINTM`、`ISPMT`、`PDURATION`，函数 360→370，命令 51 条不变。
+- **实现**：付息日以到期日为锚按 12/频率个月回溯，保留月末标志；应计利息按当前付息期实际/指定基期 A/D 计算，到期一次付息按结算日至到期日年化；ISPMT 使用逐期递减本金，PDURATION 用对数求期数。
+- **诚实边界**：付息频率限 1/2/4/12，结算日须早于到期日；只处理常规固定付息计划，不推断不完整首期；ACCRINT 的 calc_method 已校验但当前常规期不改变 A/D 口径。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_finance_coupon_accrual_phase12` 与 CLI 用例，覆盖到期日反推、月末锚定、实际天数、剩余付息次数、应计利息、直线法利息、目标期数和错误码；函数计数 360→370；Rust 250 passed+15ig，CLI 1021/1021（1006+15），check-all 13/13 全绿（干净树 tsc/vite、docx/pptx 保真、三本往返账、Rust 与命令层端到端均通过；五本账 md5 未动）。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 六十八、v0.413：债券、短期国债与余额递减折旧（方向 56）
 
 - **落地**：补 `DB`/`VDB`、`INTRATE`/`DISC`/`RECEIVED`/`PRICEDISC`、`TBILLYIELD`/`TBILLPRICE`/`TBILLEQ`、`RRI`，函数 350→360，命令 51 条不变。

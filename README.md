@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 319 | 230,524 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 320 | 231,097 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11013,6 +11013,16 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **置信半宽**：`CONFIDENCE.NORM` 用正态双侧分位；`CONFIDENCE.T` 由 beta 反变换求 t 分位，再乘 sd/√n。
 - **诚实边界**：区间端点取 floor 且要求 0≤lo≤hi，二项另要求 hi≤n；lambda=0 与 p=0/1 走特判；alpha∈(0,1)，CONFIDENCE.T 要求 n≥2。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8`；全量 `cargo test --lib` 246 passed + 15 ignored；CLI 936/936（916+21 条断言，函数计数 330）；`check-all --skip-slow` 12/13（唯一红项为干净树门禁：沙箱拦 wmic.exe，工作树 tsc --noEmit/vite build 均 exit 0；主门禁在 docx 保真通过后中止，pptx 保真、docx 往返、xlsx 往返、ODS 往返均单独补跑通过，xlsx 65/65、ODS 14/14 保留；五本账 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.414 —— 对标 GridCraft 方向 57：付息日历与应计利息（本轮不占版本号）
+
+本轮补 10 枚财务函数，函数 360 → 370（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **付息日历**：`COUPPCD`/`COUPNCD` 以到期日反推上一/下一付息日；`COUPDAYBS`/`COUPDAYSNC`/`COUPDAYS` 返回实际天数；`COUPNUM` 数结算日至到期日的剩余付息次数。
+- **应计利息**：`ACCRINT` 按计息期 A/D 计提，`ACCRINTM` 处理到期一次付息。
+- **利率辅助**：`ISPMT` 返回指定期直线法本金利息；`PDURATION` 计算达到目标终值所需期数。
+- **诚实边界**：付息频率只支持年/半年/季/月付（1/2/4/12）；结算日须早于到期日；31 日或月末到期债券按锚定月末回溯，避免日期漂移；`ACCRINT` 的 calc_method 参数已校验但当前不改变常规付息期的 A/D 口径。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_finance_coupon_accrual_phase12`；`cargo test --lib` **250 passed + 15 ignored**；`test-sheet-cli.mjs` **1021/1021（1006+15）**；`check-all --skip-slow` **13/13 全绿**。函数目录 360→370。五本账 md5 未动，版本四枚仍 0.356.0。
 
 ## 发行说明：v0.413 —— 对标 GridCraft 方向 56：债券、短期国债与余额递减折旧（本轮不占版本号）
 
