@@ -5054,6 +5054,101 @@ impl<'a> Parser<'a> {
                 let cross = pairs.iter().map(|(x, y)| (x - mx) * (y - my)).sum::<f64>();
                 Ok(Val::Num(cross / if u == "COVARIANCE.P" { n } else { n - 1.0 }))
             }
+            // v0.413 财务三期：折旧、贴现与短期国债。
+            "DB" => {
+                let cost = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let salvage = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let life = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let period = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0).trunc();
+                let month = scalars.get(4).map(|v| v.as_num()).unwrap_or(12.0).trunc();
+                match db_depreciation(cost, salvage, life, period, month) {
+                    Some(v) => Ok(Val::Num(v)), None => Ok(Val::Err("#NUM!".into())),
+                }
+            }
+            "VDB" => {
+                let cost = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let salvage = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let life = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let start = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
+                let end = scalars.get(4).map(|v| v.as_num()).unwrap_or(0.0);
+                let factor = scalars.get(5).map(|v| v.as_num()).unwrap_or(2.0);
+                let no_switch = scalars.get(6).map(|v| v.as_num()).unwrap_or(0.0) != 0.0;
+                match vdb_depreciation(cost, salvage, life, start, end, factor, no_switch) {
+                    Some(v) => Ok(Val::Num(v)), None => Ok(Val::Err("#NUM!".into())),
+                }
+            }
+            "INTRATE" | "DISC" | "RECEIVED" | "PRICEDISC" => {
+                let settlement = scalars.first().map(|v| v.as_num()).unwrap_or(0.0).floor();
+                let maturity = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0).floor();
+                let amount = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let other = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
+                let basis = scalars.get(4).map(|v| v.as_num()).unwrap_or(0.0) as i32;
+                let (days, year_days) = match finance_day_count(basis, settlement, maturity) {
+                    Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                };
+                if u == "PRICEDISC" {
+                    let redemption = other;
+                    let discount = amount;
+                    if discount < 0.0 || redemption <= 0.0 {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    Ok(Val::Num(redemption * (1.0 - discount * days / year_days / 100.0)))
+                } else if u == "INTRATE" {
+                    if amount <= 0.0 || other <= 0.0 {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    Ok(Val::Num((other - amount) / amount * year_days / days))
+                } else if u == "DISC" {
+                    if amount < 0.0 || other <= 0.0 {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    Ok(Val::Num(amount / other * year_days / days))
+                } else {
+                    if amount <= 0.0 || other < 0.0 {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    let denom = 1.0 - other * days / year_days / 100.0;
+                    if denom <= 0.0 { return Ok(Val::Err("#NUM!".into())); }
+                    Ok(Val::Num(amount / denom))
+                }
+            }
+            "TBILLYIELD" | "TBILLPRICE" | "TBILLEQ" => {
+                let settlement = scalars.first().map(|v| v.as_num()).unwrap_or(0.0).floor();
+                let maturity = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0).floor();
+                let rate = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                let days = match serial_to_civil_days(settlement).zip(serial_to_civil_days(maturity)) {
+                    Some((s, m)) if m > s && m - s <= 366 => m - s,
+                    _ => return Ok(Val::Err("#NUM!".into())),
+                };
+                let d = days as f64;
+                let long = days > 182;
+                let year_days = if long { 365.0 } else { 360.0 };
+                let value = if u == "TBILLYIELD" {
+                    if rate <= 0.0 { return Ok(Val::Err("#NUM!".into())); }
+                    (100.0 / rate - 1.0) * year_days / d
+                } else if u == "TBILLPRICE" {
+                    if rate < 0.0 { return Ok(Val::Err("#NUM!".into())); }
+                    let price = 100.0 * (1.0 - rate * d / year_days);
+                    if price < 0.0 { return Ok(Val::Err("#NUM!".into())); }
+                    price
+                } else {
+                    if rate < 0.0 { return Ok(Val::Err("#NUM!".into())); }
+                    let denom = year_days - rate * d;
+                    if denom <= 0.0 { return Ok(Val::Err("#NUM!".into())); }
+                    100.0 * rate * d / denom
+                };
+                if !value.is_finite() { return Ok(Val::Err("#NUM!".into())); }
+                Ok(Val::Num(value))
+            }
+            "RRI" => {
+                let nper = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
+                let pv = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0);
+                let fv = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
+                if nper <= 0.0 || pv == 0.0 || fv / pv <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num((fv / pv).powf(1.0 / nper) - 1.0))
+            }
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -5528,6 +5623,91 @@ fn annuity_factor(rate: f64, nper: f64, typ: f64) -> f64 {
         ((1.0 + rate).powf(nper) - 1.0) / rate
     };
     base * (1.0 + rate * typ)
+}
+
+/// 财务日期函数的 (计息天数, 年分母)：0=US 30/360、1=实际/实际、2=实际/360、3=实际/365、4=欧洲 30/360。
+fn finance_day_count(basis: i32, settlement: f64, maturity: f64) -> Option<(f64, f64)> {
+    let (sy, sm, mut sd) = serial_to_ymd(settlement)?;
+    let (my, mm, mut ed) = serial_to_ymd(maturity)?;
+    if my < sy || (my == sy && (mm < sm || (mm == sm && ed <= sd))) {
+        return None;
+    }
+    let days = match basis {
+        0 | 4 => {
+            let start_last = sd == 31;
+            if start_last { sd = 30; }
+            if basis == 0 && start_last && ed == 31 { ed = 30; }
+            else if ed == 31 { ed = 30; }
+            ((my - sy) as f64 * 360.0 + (mm - sm) as f64 * 30.0 + (ed - sd) as f64)
+        }
+        1 | 2 | 3 => (maturity.floor() - settlement.floor()),
+        _ => return None,
+    };
+    let year_days = match basis {
+        0 | 2 | 4 => 360.0,
+        1 => (sy..=my).map(|y| if is_leap(y) { 366.0 } else { 365.0 }).sum::<f64>()
+            / (my - sy + 1) as f64,
+        3 => 365.0,
+        _ => return None,
+    };
+    Some((days, year_days))
+}
+
+/// 固定余额递减折旧率（Excel DB 先按三位小数取整）。
+fn db_depreciation(cost: f64, salvage: f64, life: f64, period: f64, month: f64) -> Option<f64> {
+    if cost <= 0.0 || salvage < 0.0 || salvage > cost || life <= 0.0 || period < 1.0
+        || period > life || month < 1.0 || month > 12.0
+    {
+        return None;
+    }
+    let rate = ((1.0 - (salvage / cost).powf(1.0 / life)) * 1000.0).round() / 1000.0;
+    let n = period.trunc();
+    let mut book = cost;
+    let mut dep = 0.0;
+    for p in 1..=n as i64 {
+        if p == life.trunc() as i64 {
+            dep = (book - salvage).max(0.0);
+        } else if p == 1 {
+            dep = cost * rate * month / 12.0;
+        } else {
+            dep = book * rate;
+        }
+        dep = dep.min((book - salvage).max(0.0));
+        book -= dep;
+    }
+    Some(dep)
+}
+
+/// 可变余额递减：逐期比较余额递减与直线法；no_switch=true 时禁止切换。
+fn vdb_depreciation(cost: f64, salvage: f64, life: f64, start: f64, end: f64,
+    factor: f64, no_switch: bool) -> Option<f64> {
+    if cost < 0.0 || salvage < 0.0 || salvage > cost || life <= 0.0 || start < 0.0
+        || end < start || end > life || factor < 0.0
+    {
+        return None;
+    }
+    let mut book = cost;
+    let mut total = 0.0;
+    let periods = end.ceil() as i64;
+    for p in 1..=periods {
+        let declining = book * factor / life;
+        let straight = (book - salvage) / (life - (p as f64 - 1.0)).max(1e-12);
+        let full = if no_switch { declining } else { declining.max(straight) };
+        let full = full.min((book - salvage).max(0.0));
+        if (p as f64) <= start {
+            // start 之前的期间只推进账面，不计入本次返回的折旧区间。
+            book -= full;
+            continue;
+        }
+        let from = start.max(p as f64 - 1.0);
+        let to = end.min(p as f64);
+        let fraction = to - from;
+        if fraction <= 0.0 { continue; }
+        let dep = full * fraction;
+        book -= dep;
+        total += dep;
+    }
+    Some(total)
 }
 
 /// v0.394：IPMT 内核（Excel 口径；调用方先校验 type∈{0,1}、1<=per<=nper、rate>-1）。
@@ -9951,7 +10131,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "F.DIST", "F.DIST.RT", "F.INV", "F.INV.RT", "T.INV", "T.INV.2T", "POISSON.DIST", "BINOM.DIST", "EXPON.DIST", "NORM.S.DIST",
         "NORM.S.INV", "LOGNORM.INV", "LOGNORM.DIST", "HYPGEOM.DIST", "NEGBINOM.DIST", "POISSON.DIST.RANGE", "BINOM.DIST.RANGE", "CONFIDENCE.NORM", "CONFIDENCE.T", "T.DIST.2T",
         "NORM.DIST", "NORM.INV", "BINOM.INV", "CRITBINOM", "STANDARDIZE", "FISHER", "FISHERINV", "COVARIANCE.P", "COVARIANCE.S", "FORECAST.LINEAR",
-        "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE.INC", "QUARTILE.EXC", "RANK.EQ", "RANK.AVG"
+        "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE.INC", "QUARTILE.EXC", "RANK.EQ", "RANK.AVG",
+        "DB", "VDB", "INTRATE", "DISC", "RECEIVED", "PRICEDISC", "TBILLYIELD", "TBILLPRICE", "TBILLEQ", "RRI"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -13546,5 +13727,45 @@ mod tests {
         assert_eq!(ev("RANK.EQ(20,A1:A5,1)"), Val::Num(2.0));
         assert_eq!(ev("RANK.AVG(20,A1:A5,1)"), Val::Num(2.5));
         assert_eq!(ev("RANK.AVG(99,A1:A5)"), Val::Err("#N/A".into()));
+    }
+
+    #[test]
+    fn eval_finance_bonds_depreciation_phase11() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-8;
+
+        // DB：固定率先按三位小数取整；最后一期把账面压到残值。
+        assert!(close(ev("DB(100000,10000,5,1)").as_num(), 36900.0));
+        assert!(close(ev("DB(100000,10000,5,2)").as_num(), 23283.9));
+        assert!(close(ev("DB(100000,10000,5,5)").as_num(), 5853.2181921), "DB5={}", ev("DB(100000,10000,5,5)").as_num());
+        assert!(close(ev("DB(100000,10000,5,1,6)").as_num(), 18450.0));
+        assert_eq!(ev("DB(100000,10000,5,0)"), Val::Err("#NUM!".into()));
+
+        // VDB：允许切换到直线法；no_switch=1 时只走余额递减，可按小数期截取。
+        assert!(close(ev("VDB(100000,10000,5,1,3)").as_num(), 38400.0));
+        assert!(close(ev("VDB(100000,10000,5,1,3,0.5)").as_num(), 36000.0));
+        assert!(close(ev("VDB(100000,10000,5,1,3,0.5,1)").as_num(), 17100.0));
+        assert!(close(ev("VDB(100000,10000,5,0,0.5)").as_num(), 20000.0));
+        assert_eq!(ev("VDB(100000,10000,5,2,1)"), Val::Err("#NUM!".into()));
+
+        // 贴现类函数：金额、票息与日计数基期分别校验。
+        assert!(close(ev("INTRATE(DATE(2026,1,1),DATE(2027,1,1),10000,11000,0)").as_num(), 0.1));
+        assert!(close(ev("DISC(DATE(2026,1,1),DATE(2026,7,1),5,10000,0)").as_num(), 0.0005 * 2.0));
+        assert!(close(ev("RECEIVED(DATE(2026,1,1),DATE(2026,7,1),10000,5,0)").as_num(), 10000.0 / (1.0 - 5.0 * 180.0 / 360.0 / 100.0)));
+        assert!(close(ev("PRICEDISC(DATE(2026,1,1),DATE(2026,7,1),5,10000,0)").as_num(), 9750.0));
+        assert!(close(ev("PRICEDISC(DATE(2026,1,1),DATE(2026,7,1),5,10000,2)").as_num(), 10000.0 * (1.0 - 5.0 * 181.0 / 360.0 / 100.0)));
+        assert_eq!(ev("DISC(DATE(2026,7,1),DATE(2026,1,1),5,10000,0)"), Val::Err("#NUM!".into()));
+
+        // 短期国债：≤182 天用 360 天年化，>182 天用 365 天年化。
+        assert!(close(ev("TBILLPRICE(DATE(2026,1,1),DATE(2026,7,1),0.05)").as_num(), 100.0 * (1.0 - 0.05 * 181.0 / 360.0)));
+        assert!(close(ev("TBILLYIELD(DATE(2026,1,1),DATE(2026,7,1),75)").as_num(), (100.0 / 75.0 - 1.0) * 360.0 / 181.0));
+        assert!(close(ev("TBILLEQ(DATE(2026,1,1),DATE(2026,7,1),0.05)").as_num(), 100.0 * 0.05 * 181.0 / (360.0 - 0.05 * 181.0)));
+        assert!(close(ev("TBILLPRICE(DATE(2026,1,1),DATE(2027,1,1),0.05)").as_num(), 95.0));
+        assert_eq!(ev("TBILLPRICE(DATE(2026,1,1),DATE(2026,1,1),0.05)"), Val::Err("#NUM!".into()));
+
+        assert!(close(ev("RRI(10,1000,2000)").as_num(), 2.0_f64.powf(0.1) - 1.0));
+        assert_eq!(ev("RRI(0,1000,2000)"), Val::Err("#NUM!".into()));
     }
 }
