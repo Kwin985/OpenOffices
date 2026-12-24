@@ -4731,6 +4731,161 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(0.5 * ib))
             }
 
+            "F.DIST" | "F.DIST.RT" => {
+                let (Some(x), Some(df1), Some(df2)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let (df1, df2) = (df1.floor(), df2.floor());
+                if x < 0.0 || df1 < 1.0 || df2 < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                if name == "F.DIST" {
+                    let cum = match scalars.get(3) {
+                        Some(Val::Bool(c)) => *c,
+                        Some(v) => match num_strict(Some(v)) {
+                            Some(c) => c != 0.0,
+                            None => return Ok(Val::Err("#VALUE!".into())),
+                        },
+                        None => true,
+                    };
+                    let v = if cum {
+                        stat_beta_inc(df2 / 2.0, df1 / 2.0, df2 / (df2 + x * df1))
+                    } else if x == 0.0 {
+                        if df1 < 2.0 { f64::INFINITY } else if df1 == 2.0 { 1.0 } else { 0.0 }
+                    } else {
+                        ((df1 / 2.0) * (df1 / df2).ln() + (df1 / 2.0 - 1.0) * x.ln()
+                            + stat_lgamma((df1 + df2) / 2.0) - stat_lgamma(df1 / 2.0)
+                            - stat_lgamma(df2 / 2.0)
+                            - ((df1 + df2) / 2.0) * (1.0 + x * df1 / df2).ln()).exp()
+                    };
+                    Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+                } else {
+                    Ok(Val::Num(stat_beta_inc(df1 / 2.0, df2 / 2.0,
+                        x * df1 / (x * df1 + df2))))
+                }
+            }
+            "F.INV" | "F.INV.RT" => {
+                let (Some(p), Some(df1), Some(df2)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let (df1, df2) = (df1.floor(), df2.floor());
+                if p <= 0.0 || p >= 1.0 || df1 < 1.0 || df2 < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let v = if name == "F.INV.RT" {
+                    let z = stat_beta_inv_p(df1 / 2.0, df2 / 2.0, p);
+                    (df2 / df1) * z / (1.0 - z)
+                } else {
+                    let z = stat_beta_inv_p(df2 / 2.0, df1 / 2.0, p);
+                    (df2 / df1) * (1.0 / z - 1.0)
+                };
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "T.INV" | "T.INV.2T" => {
+                let (Some(p), Some(df)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let df = df.floor();
+                if p <= 0.0 || p >= 1.0 || df < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let tail = if name == "T.INV" && p > 0.5 { 1.0 - p } else { p };
+                let z = stat_beta_inv_p(df / 2.0, 0.5, 2.0 * tail);
+                let v = (df * (1.0 / z - 1.0)).sqrt();
+                Ok(if v.is_finite() {
+                    Val::Num(if name == "T.INV" && p < 0.5 { -v } else { v })
+                } else { Val::Err("#NUM!".into()) })
+            }
+            "POISSON.DIST" => {
+                let (Some(x), Some(mean)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let k = x.floor();
+                let cum = match scalars.get(2) {
+                    Some(Val::Bool(c)) => *c,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => true,
+                };
+                if x < 0.0 || mean < 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let v = if cum {
+                    if mean == 0.0 { 1.0 } else { stat_gamma_q(k + 1.0, mean) }
+                } else if mean == 0.0 {
+                    if k == 0.0 { 1.0 } else { 0.0 }
+                } else {
+                    (-mean + k * mean.ln() - stat_lgamma(k + 1.0)).exp()
+                };
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "BINOM.DIST" => {
+                let (Some(number_s), Some(trials), Some(probability_s)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let cum = match scalars.get(3) {
+                    Some(Val::Bool(c)) => *c,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => true,
+                };
+                let (s, n) = (number_s.floor(), trials.floor());
+                if s < 0.0 || n < 0.0 || s > n || probability_s < 0.0 || probability_s > 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let p = probability_s;
+                let v = if cum {
+                    if s >= n { 1.0 }
+                    else if p == 0.0 { 1.0 }
+                    else if p == 1.0 { 0.0 }
+                    else { stat_beta_inc(n - s, s + 1.0, 1.0 - p) }
+                } else if p == 0.0 {
+                    if s == 0.0 { 1.0 } else { 0.0 }
+                } else if p == 1.0 {
+                    if s == n { 1.0 } else { 0.0 }
+                } else {
+                    (stat_lgamma(n + 1.0) - stat_lgamma(s + 1.0) - stat_lgamma(n - s + 1.0)
+                        + s * p.ln() + (n - s) * (1.0 - p).ln()).exp()
+                };
+                Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
+            }
+            "EXPON.DIST" => {
+                let (Some(x), Some(lambda)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let cum = match scalars.get(2) {
+                    Some(Val::Bool(c)) => *c,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => true,
+                };
+                if x < 0.0 || lambda <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(if cum { -(-lambda * x).exp_m1() } else { lambda * (-lambda * x).exp() }))
+            }
+            "NORM.S.DIST" => {
+                let Some(z) = num_strict(scalars.first())
+                else { return Ok(Val::Err("#VALUE!".into())); };
+                let cum = match scalars.get(1) {
+                    Some(Val::Bool(c)) => *c,
+                    Some(v) => match num_strict(Some(v)) {
+                        Some(c) => c != 0.0,
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                    None => true,
+                };
+                Ok(Val::Num(if cum { stat_normal_cdf(z) } else {
+                    (-0.5 * z * z).exp() / (2.0 * std::f64::consts::PI).sqrt()
+                }))
+            }
+
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -9624,7 +9779,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "BESSELI", "BESSELJ", "BESSELK", "BESSELY", "ERF.PRECISE", "ERFC.PRECISE", "GAUSS", "PHI", "WEIBULL", "WEIBULL.DIST",
         "DATEVALUE", "TIMEVALUE", "DAYS360", "WORKDAY.INTL", "NETWORKDAYS.INTL", "MIRR", "XNPV", "XIRR", "LOGINV", "LOGNORMDIST",
         "GAMMADIST", "GAMMAINV", "BETADIST", "CHIDIST", "CHIINV", "TDIST", "FDIST", "HYPGEOMDIST", "NEGBINOMDIST", "CONFIDENCE",
-        "GAMMA.DIST", "GAMMA.INV", "BETA.DIST", "BETA.INV", "CHISQ.DIST", "CHISQ.DIST.RT", "CHISQ.INV", "CHISQ.INV.RT", "T.DIST", "T.DIST.RT"
+        "GAMMA.DIST", "GAMMA.INV", "BETA.DIST", "BETA.INV", "CHISQ.DIST", "CHISQ.DIST.RT", "CHISQ.INV", "CHISQ.INV.RT", "T.DIST", "T.DIST.RT",
+        "F.DIST", "F.DIST.RT", "F.INV", "F.INV.RT", "T.INV", "T.INV.2T", "POISSON.DIST", "BINOM.DIST", "EXPON.DIST", "NORM.S.DIST"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -13055,5 +13211,50 @@ mod tests {
         assert!(close(ev("T.DIST.RT(2,10)").as_num(), 0.036694017385370224));
         assert!(close(ev("T.DIST(-2,10,TRUE)").as_num(), 0.036694017385370224));
         assert_eq!(ev("T.DIST(2,0,TRUE)"), Val::Err("#NUM!".into()));
+    }
+
+    #[test]
+    fn eval_stats_dist_modern_phase7() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-7;
+
+        // F 分布：累计/密度与右尾互补，逆函数回代
+        assert!(close(ev("F.DIST(2,5,10,TRUE)").as_num(), 0.16419495089973873));
+        assert!(close(ev("F.DIST(2,5,10,FALSE)").as_num(), 0.16200574218011515));
+        assert!(close(ev("F.DIST.RT(2,5,10)").as_num(), 0.8358050491002613));
+        assert!(close(ev("F.DIST(2,5,10,TRUE)+F.DIST.RT(2,5,10)").as_num(), 1.0));
+        assert!(close(ev("F.DIST(F.INV(0.05,5,10),5,10,TRUE)").as_num(), 0.05));
+        assert!(close(ev("F.DIST.RT(F.INV.RT(0.05,5,10),5,10)").as_num(), 0.05));
+        assert_eq!(ev("F.DIST(-1,5,10,TRUE)"), Val::Err("#NUM!".into()));
+
+        // t 逆分布：单尾按左尾概率，双尾按两侧总概率
+        assert!(close(ev("T.DIST(T.INV(0.05,10),10,TRUE)").as_num(), 0.05));
+        assert!(close(ev("2*T.DIST.RT(T.INV.2T(0.05,10),10)").as_num(), 0.1));
+        assert!(close(ev("T.INV(0.5,10)").as_num(), 0.0));
+        assert_eq!(ev("T.INV.2T(1,10)"), Val::Err("#NUM!".into()));
+
+        // 泊松：累计用正则化下不完全 gamma，均值 0 单独处理
+        assert!(close(ev("POISSON.DIST(3,4,TRUE)").as_num(), 0.43347012036670884));
+        assert!(close(ev("POISSON.DIST(3,4,FALSE)").as_num(), 0.19536681481316456));
+        assert_eq!(ev("POISSON.DIST(0,0,TRUE)"), Val::Num(1.0));
+        assert_eq!(ev("POISSON.DIST(0,0,FALSE)"), Val::Num(1.0));
+        assert_eq!(ev("POISSON.DIST(-1,4,TRUE)"), Val::Err("#NUM!".into()));
+
+        // 二项：累计用不完全 beta 恒等式，p=0/1 不取对数
+        assert!(close(ev("BINOM.DIST(3,10,0.4,TRUE)").as_num(), 0.38228060159999994));
+        assert!(close(ev("BINOM.DIST(3,10,0.4,FALSE)").as_num(), 0.21499084799999998));
+        assert_eq!(ev("BINOM.DIST(0,10,0,TRUE)"), Val::Num(1.0));
+        assert_eq!(ev("BINOM.DIST(10,10,1,TRUE)"), Val::Num(1.0));
+        assert_eq!(ev("BINOM.DIST(11,10,0.4,TRUE)"), Val::Err("#NUM!".into()));
+
+        // 指数分布用 exp_m1 保小 x 精度；标准正态密度
+        assert!(close(ev("EXPON.DIST(2,0.5,TRUE)").as_num(), 0.6321205588285577));
+        assert!(close(ev("EXPON.DIST(2,0.5,FALSE)").as_num(), 0.18393972058572117));
+        assert_eq!(ev("EXPON.DIST(1,0,TRUE)"), Val::Err("#NUM!".into()));
+        assert!(close(ev("NORM.S.DIST(1.5,TRUE)").as_num(), 0.9331927987311419));
+        assert!(close(ev("NORM.S.DIST(1.5,FALSE)").as_num(), 0.12951759566589174));
+        assert_eq!(ev("NORM.S.DIST(0,TRUE)"), Val::Num(0.5));
     }
 }
