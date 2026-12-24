@@ -1961,7 +1961,7 @@ impl<'a> Parser<'a> {
 
             // --- v0.375 统计族三期：分布与预测（erf/erfc + Acklam 逆正态 + Lanczos lgamma，零新依赖）---
             // NORMDIST(x, mean, sd, cumulative)：sd<=0 #NUM!；cumulative=0 给密度、否则给 CDF。
-            "NORMDIST" => {
+            "NORMDIST" | "NORM.DIST" => {
                 let x = n0();
                 let mean = nums.get(1).copied().unwrap_or(0.0);
                 let sd = nums.get(2).copied().unwrap_or(1.0);
@@ -1975,7 +1975,7 @@ impl<'a> Parser<'a> {
             // NORMSDIST(z)：标准正态 CDF。
             "NORMSDIST" => Ok(Val::Num(stat_normal_cdf(n0()))),
             // NORMINV(p, mean, sd) / NORMSINV(p)：p 必须落在 (0,1) 开区间，sd<=0 #NUM!。
-            "NORMINV" | "NORMSINV" => {
+            "NORMINV" | "NORMSINV" | "NORM.INV" => {
                 let p = n0();
                 if p <= 0.0 || p >= 1.0 {
                     return Ok(Val::Err("#NUM!".into()));
@@ -2042,7 +2042,7 @@ impl<'a> Parser<'a> {
                 }))
             }
             // FORECAST(x, known_y, known_x)：沿 SLOPE/INTERCEPT 的最小二乘直线外推，x 常数列 #DIV/0!。
-            "FORECAST" => {
+            "FORECAST" | "FORECAST.LINEAR" => {
                 let x = n0();
                 let pairs = paired_vals(
                     args.get(2).ok_or_else(|| CmdError::Eval("FORECAST 缺少 x 区域".into()))?,
@@ -4959,6 +4959,76 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(t * sd / n.sqrt()))
             }
 
+            // --- v0.411 方向54：分布别名、二项逆函数、标准化与协方差/预测 ---
+            // NORM.DIST/NORM.INV/FORECAST.LINEAR 已并入上面的同义分支。
+            // BINOM.INV/CRITBINOM：最小 k 使 P(X<=k)>=alpha；用不完全 beta CDF 二分。
+            "BINOM.INV" | "CRITBINOM" => {
+                let (Some(trials), Some(probability_s), Some(alpha)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                let n = trials.floor();
+                if !n.is_finite() || n < 0.0 || n > u64::MAX as f64
+                    || !probability_s.is_finite() || probability_s < 0.0 || probability_s > 1.0
+                    || !alpha.is_finite() || alpha < 0.0 || alpha > 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                if alpha == 0.0 { return Ok(Val::Num(0.0)); }
+                if alpha == 1.0 { return Ok(Val::Num(n)); }
+                let p = probability_s;
+                let cdf = |k: u64| -> f64 {
+                    let k = k as f64;
+                    if k >= n { 1.0 }
+                    else if p == 0.0 { 1.0 }
+                    else if p == 1.0 { 0.0 }
+                    else { stat_beta_inc(n - k, k + 1.0, 1.0 - p) }
+                };
+                let (mut lo, mut hi) = (0_u64, n as u64);
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if cdf(mid) >= alpha { hi = mid; } else { lo = mid + 1; }
+                }
+                Ok(Val::Num(lo as f64))
+            }
+            // STANDARDIZE(x, mean, sd) = (x-mean)/sd。
+            "STANDARDIZE" => {
+                let (Some(x), Some(mean), Some(sd)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                if !x.is_finite() || !mean.is_finite() || !sd.is_finite() || sd <= 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num((x - mean) / sd))
+            }
+            // FISHER/FISHERINV：Fisher z 变换；定义域 x∈(-1,1)，逆变换用 tanh 防溢出。
+            "FISHER" => {
+                let Some(x) = num_strict(scalars.first())
+                    else { return Ok(Val::Err("#VALUE!".into())); };
+                if !x.is_finite() || x <= -1.0 || x >= 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                Ok(Val::Num(0.5 * ((1.0 + x) / (1.0 - x)).ln()))
+            }
+            "FISHERINV" => {
+                let Some(y) = num_strict(scalars.first())
+                    else { return Ok(Val::Err("#VALUE!".into())); };
+                if !y.is_finite() { return Ok(Val::Err("#NUM!".into())); }
+                Ok(Val::Num(y.tanh()))
+            }
+            // COVARIANCE.P/S：成对只取数字格；总体除以 n，样本除以 n-1。
+            "COVARIANCE.P" | "COVARIANCE.S" => {
+                let pairs = paired_vals(
+                    args.first().ok_or_else(|| CmdError::Eval("COVARIANCE 缺少第 1 区域".into()))?,
+                    args.get(1).ok_or_else(|| CmdError::Eval("COVARIANCE 缺少第 2 区域".into()))?,
+                );
+                let n = pairs.len() as f64;
+                if n < 1.0 || (u == "COVARIANCE.S" && n < 2.0) {
+                    return Ok(Val::Err("#DIV/0!".into()));
+                }
+                let mx = pairs.iter().map(|p| p.0).sum::<f64>() / n;
+                let my = pairs.iter().map(|p| p.1).sum::<f64>() / n;
+                let cross = pairs.iter().map(|(x, y)| (x - mx) * (y - my)).sum::<f64>();
+                Ok(Val::Num(cross / if u == "COVARIANCE.P" { n } else { n - 1.0 }))
+            }
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -9854,7 +9924,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "GAMMADIST", "GAMMAINV", "BETADIST", "CHIDIST", "CHIINV", "TDIST", "FDIST", "HYPGEOMDIST", "NEGBINOMDIST", "CONFIDENCE",
         "GAMMA.DIST", "GAMMA.INV", "BETA.DIST", "BETA.INV", "CHISQ.DIST", "CHISQ.DIST.RT", "CHISQ.INV", "CHISQ.INV.RT", "T.DIST", "T.DIST.RT",
         "F.DIST", "F.DIST.RT", "F.INV", "F.INV.RT", "T.INV", "T.INV.2T", "POISSON.DIST", "BINOM.DIST", "EXPON.DIST", "NORM.S.DIST",
-        "NORM.S.INV", "LOGNORM.INV", "LOGNORM.DIST", "HYPGEOM.DIST", "NEGBINOM.DIST", "POISSON.DIST.RANGE", "BINOM.DIST.RANGE", "CONFIDENCE.NORM", "CONFIDENCE.T", "T.DIST.2T"
+        "NORM.S.INV", "LOGNORM.INV", "LOGNORM.DIST", "HYPGEOM.DIST", "NEGBINOM.DIST", "POISSON.DIST.RANGE", "BINOM.DIST.RANGE", "CONFIDENCE.NORM", "CONFIDENCE.T", "T.DIST.2T",
+        "NORM.DIST", "NORM.INV", "BINOM.INV", "CRITBINOM", "STANDARDIZE", "FISHER", "FISHERINV", "COVARIANCE.P", "COVARIANCE.S", "FORECAST.LINEAR"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -13363,5 +13434,52 @@ mod tests {
         assert_eq!(ev("CONFIDENCE.T(0.05,2,1)"), Val::Err("#NUM!".into()));
         assert!(close(ev("T.DIST.2T(2,10)").as_num(), 0.07338803477074045));
         assert_eq!(ev("T.DIST.2T(2,0)"), Val::Err("#NUM!".into()));
+    }
+
+    #[test]
+    fn eval_stats_inverse_covariance_phase9() {
+        let s = session(vec![
+            (0, 0, json!(1), None), (1, 0, json!(2), None), (2, 0, json!(3), None),
+            (0, 1, json!(10), None), (1, 1, json!(20), None), (2, 1, json!(30), None),
+            (3, 0, json!("x"), None), (3, 1, json!(100), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        // 新名正态分布与旧名同参同义，FORECAST.LINEAR 复用最小二乘预测。
+        assert!(close(ev("NORM.DIST(2,1,2,TRUE)").as_num(), 0.6914624612740131));
+        assert!(close(ev("NORM.DIST(2,1,2,FALSE)").as_num(), 0.17603266338214932));
+        assert!(close(ev("NORM.INV(0.9,1,2)").as_num(), 3.5631031310892008));
+        assert!(close(ev("NORM.DIST(NORM.INV(0.9,1,2),1,2,TRUE)").as_num(), 0.9));
+        assert_eq!(ev("NORM.DIST(2,1,0,TRUE)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("NORM.INV(0,1,2)"), Val::Err("#NUM!".into()));
+        assert!(close(ev("FORECAST.LINEAR(4,B1:B3,A1:A3)").as_num(), 40.0));
+
+        // 二项逆函数返回累计概率首次达到 alpha 的最小成功次数。
+        assert_eq!(ev("BINOM.INV(10,0.4,0.5)"), Val::Num(4.0));
+        assert_eq!(ev("CRITBINOM(10,0.4,0.5)"), Val::Num(4.0));
+        assert_eq!(ev("BINOM.INV(10,0.4,0.2)"), Val::Num(3.0));
+        assert_eq!(ev("BINOM.INV(10,0.4,0)"), Val::Num(0.0));
+        assert_eq!(ev("BINOM.INV(10,0.4,1)"), Val::Num(10.0));
+        assert_eq!(ev("BINOM.INV(10,0,0.5)"), Val::Num(0.0));
+        assert_eq!(ev("BINOM.INV(10,1,0.5)"), Val::Num(10.0));
+        assert_eq!(ev("BINOM.INV(10,1.1,0.5)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("BINOM.INV(-1,0.4,0.5)"), Val::Err("#NUM!".into()));
+
+        // 标准化与 Fisher 变换：定义域外报 #NUM!，逆变换在极大 |y| 下仍有限。
+        assert_eq!(ev("STANDARDIZE(8,5,3)"), Val::Num(1.0));
+        assert_eq!(ev("STANDARDIZE(8,5,0)"), Val::Err("#NUM!".into()));
+        assert!(close(ev("FISHER(0.5)").as_num(), 0.5493061443340548));
+        assert!(close(ev("FISHERINV(FISHER(0.5))").as_num(), 0.5));
+        assert!(close(ev("FISHERINV(1000)").as_num(), 1.0));
+        assert_eq!(ev("FISHER(1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FISHER(-1)"), Val::Err("#NUM!".into()));
+
+        // 协方差按成对数字格计算；文本对不参与，样本除以 n-1。
+        assert!(close(ev("COVARIANCE.P(A1:A4,B1:B4)").as_num(), 20.0 / 3.0));
+        assert_eq!(ev("COVARIANCE.S(A1:A4,B1:B4)"), Val::Num(10.0));
+        assert_eq!(ev("COVARIANCE.S(A1:A1,B1:B1)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("COVARIANCE.P(A1:A1,B1:B1)"), Val::Num(0.0));
     }
 }
