@@ -2004,3 +2004,10 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **实现**：F 左右尾用正则化不完全 beta，密度用 lgamma；F 逆函数由 `stat_beta_inv_p` 得 z 后变换 `(df2/df1)·(1/z−1)`。t 逆函数用 `√(df·(1/z−1))`，`T.INV` 取左尾概率、`T.INV.2T` 取双尾概率。泊松累计用正则化上不完全 gamma Q(k+1,λ)，二项累计用 I_{1−p}(n−s,s+1)，均避免逐项累加；指数累计用 `exp_m1`。
 - **诚实边界**：自由度、试验次数和成功次数按 floor 取整；p/λ/rate 的非法区间报 #NUM!；泊松 λ=0、二项 p=0/1 单独处理，避免 ln(0)；F 密度在 x=0 按 df1 与 2 的关系退化，df1<2 的无穷密度按 #NUM! 返回。逆函数精度受 beta 二分限制，约 1e−9。仍未覆盖 F 的区间缩放、二项/泊松数组广播语义。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_modern_phase7` 与 26 条 CLI 断言，覆盖左右尾互补、逆函数回代、零均值/零概率特判和错误码；函数计数 310→320。五本账 md5 未动，版本四枚保持 0.356.0。
+
+## 六十五、v0.410：新版别名、闭区间概率与置信半宽（方向 53）
+
+- **落地**：`NORM.S.INV`、`LOGNORM.INV`/`LOGNORM.DIST`、`HYPGEOM.DIST`/`NEGBINOM.DIST`、`POISSON.DIST.RANGE`/`BINOM.DIST.RANGE`、`CONFIDENCE.NORM`/`CONFIDENCE.T`、`T.DIST.2T`，函数 320→330，命令 51 条不变。
+- **实现**：LOGNORM/HYPGEOM/NEGBINOM 新名直接复用旧名分支，保证同参同义；NORM.S.INV 复用 Acklam+Newton；泊松区间为 P(lo,λ)−P(hi+1,λ)，二项区间为两个不完全 beta CDF 相减，避免逐项累加；CONFIDENCE.NORM 用正态双侧分位，CONFIDENCE.T 用 beta 反变换求 t 分位；T.DIST.2T 为全实轴双尾概率。
+- **诚实边界**：区间下界/上界取 floor，要求 0≤lo≤hi；二项额外要求 hi≤n；泊松 λ=0 单独处理；置信度 alpha 必须在 (0,1)，CONFIDENCE.T 要求 n≥2。别名不引入数组广播或区间缩放语义。
+- **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8` 与 19 条 CLI 用例，覆盖逆函数回代、新旧别名一致、闭区间概率、零概率特判和错误码；函数计数 320→330。同时修复 v0.409 README 遗留的 LIB/CLI 占位与断言增量计数。五本账 md5 未动，版本四枚保持 0.356.0。
