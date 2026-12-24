@@ -1781,7 +1781,7 @@ impl<'a> Parser<'a> {
             // --- v0.374 统计族二期（新函数只认数字格——filter Val::Num，与老统计的 as_num 展平语义不同）---
             // RANK(x, ref, [order])：x 在数字格列表中的排位。省略 order/0 = 降序（最大 1），
             // 1 = 升序；重复取最优（更靠前的）排位。x 不在列表 #N/A。
-            "RANK" => {
+            "RANK" | "RANK.EQ" | "RANK.AVG" => {
                 let x = scalars.first().map(|v| v.as_num()).unwrap_or(0.0);
                 let list: Vec<f64> = args
                     .get(1)
@@ -1794,7 +1794,8 @@ impl<'a> Parser<'a> {
                     })
                     .collect();
                 let order = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                if !list.iter().any(|&v| (v - x).abs() < 1e-9) {
+                let equal = |v: f64| (v - x).abs() < 1e-9;
+                if !list.iter().copied().any(equal) {
                     return Ok(Val::Err("#N/A".into()));
                 }
                 let rank = if order == 0.0 {
@@ -1802,12 +1803,19 @@ impl<'a> Parser<'a> {
                 } else {
                     list.iter().filter(|&&v| v < x - 1e-9).count() + 1
                 };
-                Ok(Val::Num(rank as f64))
+                // RANK.EQ 取并列最优名次；RANK.AVG 取并列名次的平均值。
+                let rank = if u == "RANK.AVG" {
+                    let tied = list.iter().filter(|&&v| equal(v)).count();
+                    rank as f64 + (tied - 1) as f64 / 2.0
+                } else {
+                    rank as f64
+                };
+                Ok(Val::Num(rank))
             }
             // QUARTILE(range, quart)（INC 口径）：0=min、2=中位、4=max，其余线性插值
             // 位置 (n-1)*quart/4。quart ∉ 0..4 或空集 #NUM!。
-            "QUARTILE" => {
-                let q = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+            "QUARTILE" | "QUARTILE.INC" | "QUARTILE.EXC" => {
+                let q = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc();
                 if !(0.0..=4.0).contains(&q) {
                     return Ok(Val::Err("#NUM!".into()));
                 }
@@ -1826,10 +1834,19 @@ impl<'a> Parser<'a> {
                 if n == 0 {
                     return Ok(Val::Err("#NUM!".into()));
                 }
-                Ok(Val::Num(interp_sorted(&list, (n - 1) as f64 * q / 4.0)))
+                if u == "QUARTILE.EXC" {
+                    // EXC 使用 1 基位置 (n+1)*q/4，不允许落在样本范围之外。
+                    let pos = (n + 1) as f64 * q / 4.0;
+                    if !(1.0..=n as f64).contains(&pos) {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    Ok(Val::Num(interp_sorted(&list, pos - 1.0)))
+                } else {
+                    Ok(Val::Num(interp_sorted(&list, (n - 1) as f64 * q / 4.0)))
+                }
             }
-            // PERCENTILE(range, k)（INC 口径）：位置 (n-1)*k 线性插值，k ∉ [0,1] #NUM!。
-            "PERCENTILE" => {
+            // PERCENTILE(range, k)：INC 位置 (n-1)*k；EXC 位置 (n+1)*k（1 基）。
+            "PERCENTILE" | "PERCENTILE.INC" | "PERCENTILE.EXC" => {
                 let k = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 if !(0.0..=1.0).contains(&k) {
                     return Ok(Val::Err("#NUM!".into()));
@@ -1849,7 +1866,15 @@ impl<'a> Parser<'a> {
                 if n == 0 {
                     return Ok(Val::Err("#NUM!".into()));
                 }
-                Ok(Val::Num(interp_sorted(&list, (n - 1) as f64 * k)))
+                if u == "PERCENTILE.EXC" {
+                    let pos = (n + 1) as f64 * k;
+                    if !(1.0..=n as f64).contains(&pos) {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    Ok(Val::Num(interp_sorted(&list, pos - 1.0)))
+                } else {
+                    Ok(Val::Num(interp_sorted(&list, (n - 1) as f64 * k)))
+                }
             }
             // GEOMEAN：exp(avg(ln x))；任一值 ≤ 0 #NUM!（Excel 口径）。
             "GEOMEAN" => {
@@ -9925,7 +9950,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "GAMMA.DIST", "GAMMA.INV", "BETA.DIST", "BETA.INV", "CHISQ.DIST", "CHISQ.DIST.RT", "CHISQ.INV", "CHISQ.INV.RT", "T.DIST", "T.DIST.RT",
         "F.DIST", "F.DIST.RT", "F.INV", "F.INV.RT", "T.INV", "T.INV.2T", "POISSON.DIST", "BINOM.DIST", "EXPON.DIST", "NORM.S.DIST",
         "NORM.S.INV", "LOGNORM.INV", "LOGNORM.DIST", "HYPGEOM.DIST", "NEGBINOM.DIST", "POISSON.DIST.RANGE", "BINOM.DIST.RANGE", "CONFIDENCE.NORM", "CONFIDENCE.T", "T.DIST.2T",
-        "NORM.DIST", "NORM.INV", "BINOM.INV", "CRITBINOM", "STANDARDIZE", "FISHER", "FISHERINV", "COVARIANCE.P", "COVARIANCE.S", "FORECAST.LINEAR"
+        "NORM.DIST", "NORM.INV", "BINOM.INV", "CRITBINOM", "STANDARDIZE", "FISHER", "FISHERINV", "COVARIANCE.P", "COVARIANCE.S", "FORECAST.LINEAR",
+        "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE.INC", "QUARTILE.EXC", "RANK.EQ", "RANK.AVG"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -13481,5 +13507,44 @@ mod tests {
         assert_eq!(ev("COVARIANCE.S(A1:A4,B1:B4)"), Val::Num(10.0));
         assert_eq!(ev("COVARIANCE.S(A1:A1,B1:B1)"), Val::Err("#DIV/0!".into()));
         assert_eq!(ev("COVARIANCE.P(A1:A1,B1:B1)"), Val::Num(0.0));
+    }
+
+    #[test]
+    fn eval_stats_percentile_rank_phase10() {
+        let s = session(vec![
+            (0, 0, json!(10), None), (1, 0, json!(20), None),
+            (2, 0, json!(20), None), (3, 0, json!(30), None),
+            (4, 0, json!(40), None), (5, 0, json!("x"), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        // 新名标准差/方差与旧名同口径，且已进入函数目录。
+        assert!(close(ev("VAR.S(A1:A5)").as_num(), 130.0));
+        assert!(close(ev("VAR.P(A1:A5)").as_num(), 104.0));
+        assert!(close(ev("STDEV.S(A1:A5)").as_num(), 130.0_f64.sqrt()));
+        assert!(close(ev("STDEV.P(A1:A5)").as_num(), 104.0_f64.sqrt()));
+        assert_eq!(ev("STDEV.S(A1:A1)"), Val::Err("#DIV/0!".into()));
+
+        // INC 使用 (n-1)k；EXC 使用 (n+1)k，1 基位置必须落在 [1,n]。
+        assert_eq!(ev("PERCENTILE.INC(A1:A5,0.25)"), Val::Num(20.0));
+        assert_eq!(ev("PERCENTILE.EXC(A1:A5,0.5)"), Val::Num(20.0));
+        assert_eq!(ev("PERCENTILE.EXC(A1:A5,0.25)"), Val::Num(15.0));
+        assert_eq!(ev("QUARTILE.INC(A1:A5,1)"), Val::Num(20.0));
+        assert_eq!(ev("QUARTILE.INC(A1:A5,1.9)"), Val::Num(20.0));
+        assert_eq!(ev("QUARTILE.EXC(A1:A5,1)"), Val::Num(15.0));
+        assert_eq!(ev("QUARTILE.EXC(A1:A5,3)"), Val::Num(35.0));
+        assert_eq!(ev("PERCENTILE.EXC(A1:A5,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("PERCENTILE.EXC(A1:A5,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("QUARTILE.EXC(A1:A5,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("QUARTILE.EXC(A1:A5,4)"), Val::Err("#NUM!".into()));
+
+        // RANK.EQ 取并列最优；RANK.AVG 取并列名次平均，order=1 为升序。
+        assert_eq!(ev("RANK.EQ(20,A1:A5)"), Val::Num(3.0));
+        assert_eq!(ev("RANK.AVG(20,A1:A5)"), Val::Num(3.5));
+        assert_eq!(ev("RANK.EQ(20,A1:A5,1)"), Val::Num(2.0));
+        assert_eq!(ev("RANK.AVG(20,A1:A5,1)"), Val::Num(2.5));
+        assert_eq!(ev("RANK.AVG(99,A1:A5)"), Val::Err("#N/A".into()));
     }
 }
