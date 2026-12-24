@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 317 | 229,047 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 318 | 229,708 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11013,6 +11013,16 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **置信半宽**：`CONFIDENCE.NORM` 用正态双侧分位；`CONFIDENCE.T` 由 beta 反变换求 t 分位，再乘 sd/√n。
 - **诚实边界**：区间端点取 floor 且要求 0≤lo≤hi，二项另要求 hi≤n；lambda=0 与 p=0/1 走特判；alpha∈(0,1)，CONFIDENCE.T 要求 n≥2。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8`；全量 `cargo test --lib` 246 passed + 15 ignored；CLI 936/936（916+21 条断言，函数计数 330）；`check-all --skip-slow` 12/13（唯一红项为干净树门禁：沙箱拦 wmic.exe，工作树 tsc --noEmit/vite build 均 exit 0；主门禁在 docx 保真通过后中止，pptx 保真、docx 往返、xlsx 往返、ODS 往返均单独补跑通过，xlsx 65/65、ODS 14/14 保留；五本账 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.412 —— 对标 GridCraft 方向 55：INC/EXC 分位数与并列平均排名（本轮不占版本号）
+
+本轮补 10 枚函数，函数 340 → 350（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **统计新名**：`STDEV.S`/`STDEV.P`、`VAR.S`/`VAR.P` 进入函数目录，与既有样本/总体计算分支同口径。
+- **分位数**：`PERCENTILE.INC`/`QUARTILE.INC` 复用 (n−1) 位置；新增 `PERCENTILE.EXC`/`QUARTILE.EXC` 使用 (n+1) 位置，1 基位置越出 [1,n] 报 #NUM!。
+- **排名**：`RANK.EQ` 与 RANK 同口径；新增 `RANK.AVG`，并列值取名次平均值，升/降序均由 order 控制。
+- **诚实边界**：分位数只取数字格；四分位序号截断；空集、概率越界与 EXC 端点越界报 #NUM!；排名值不在列表报 #N/A。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_stats_percentile_rank_phase10`；`cargo test --lib` **248 passed + 15 ignored**；`test-sheet-cli.mjs` **983/983（960+23）**；`check-all --skip-slow` **10/13**（干净树项被环境策略拦截；docx/pptx 保真账各 1800s 超时，单独重跑分别 4m58s/1m11s 通过（docx 覆盖 99.0%/98.4%，pptx 自检双向断言通过）；其余往返账、Rust、命令层端到端与账本复位均通过；工作树 `tsc --noEmit` 与 `vite build` 均 exit 0）。五本账 md5 未动，版本四枚仍 0.356.0。
 
 ## 发行说明：v0.411 —— 对标 GridCraft 方向 54：分布别名、二项逆函数、标准化与协方差（本轮不占版本号）
 

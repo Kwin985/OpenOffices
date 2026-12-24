@@ -2012,6 +2012,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：区间下界/上界取 floor，要求 0≤lo≤hi；二项额外要求 hi≤n；泊松 λ=0 单独处理；置信度 alpha 必须在 (0,1)，CONFIDENCE.T 要求 n≥2。别名不引入数组广播或区间缩放语义。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8` 与 19 条 CLI 用例，覆盖逆函数回代、新旧别名一致、闭区间概率、零概率特判和错误码；函数计数 320→330。同时修复 v0.409 README 遗留的 LIB/CLI 占位与断言增量计数。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 六十七、v0.412：INC/EXC 分位数与并列平均排名（方向 55）
+
+- **落地**：`STDEV.S`/`STDEV.P`、`VAR.S`/`VAR.P` 进入函数目录；补 `PERCENTILE.INC`/`PERCENTILE.EXC`、`QUARTILE.INC`/`QUARTILE.EXC`、`RANK.EQ`/`RANK.AVG`，函数 340→350，命令 51 条不变。
+- **实现**：INC 沿用 (n−1)k 的 0 基插值位置；EXC 使用 (n+1)k 的 1 基位置并检查 [1,n]；RANK.AVG 在并列最优名次上加 (并列数−1)/2。
+- **诚实边界**：只取数字格；四分位序号截断；空集、概率/序号越界及 EXC 端点越界报 #NUM!；排名值不在列表报 #N/A。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_stats_percentile_rank_phase10` 与 23 条 CLI 用例，覆盖新旧名一致、INC/EXC 位置差、端点错误码、四分位截断和并列平均排名；函数计数 340→350。`check-all --skip-slow` 10/13（干净树项被环境策略拦截，docx/pptx 保真账 1800s 超时，单跑 4m58s/1m11s 通过（docx 覆盖 99.0%/98.4%，pptx 自检双向断言通过）；工作树 tsc/vite exit 0），其余门禁与五本账复位通过。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 六十六、v0.411：分布别名、二项逆函数、标准化与协方差（方向 54）
 
 - **落地**：`NORM.DIST`/`NORM.INV`、`FORECAST.LINEAR` 与旧名分支同义；新增 `BINOM.INV`/`CRITBINOM`、`STANDARDIZE`、`FISHER`/`FISHERINV`、`COVARIANCE.P`/`COVARIANCE.S`，函数 330→340，命令 51 条不变。
