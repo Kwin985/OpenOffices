@@ -5281,6 +5281,95 @@ impl<'a> Parser<'a> {
                 if rate <= 0.0 || pv <= 0.0 || fv <= 0.0 { return Ok(Val::Err("#NUM!".into())); }
                 Ok(Val::Num((fv / pv).ln() / (1.0 + rate).ln()))
             }
+            "PRICE" | "YIELD" | "DURATION" | "MDURATION" => {
+                let settlement = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let maturity = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let rate = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let fourth = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let redemption = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let frequency = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let basis = args.get(6).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
+                let flows = match regular_bond_flows(settlement, maturity, rate, redemption, frequency, basis) {
+                    Some(v) => v,
+                    None => return Ok(Val::Err("#NUM!".into())),
+                };
+                if u == "PRICE" {
+                    let price = bond_pv(&flows, fourth, frequency);
+                    if !price.is_finite() || fourth <= -frequency { return Ok(Val::Err("#NUM!".into())); }
+                    Ok(Val::Num(price))
+                } else if u == "YIELD" {
+                    match bond_yield(fourth, &flows, frequency) {
+                        Some(y) => Ok(Val::Num(y)), None => Ok(Val::Err("#NUM!".into())),
+                    }
+                } else {
+                    let yld = fourth;
+                    let duration = match bond_duration(&flows, yld, frequency) {
+                        Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                    };
+                    Ok(Val::Num(if u == "MDURATION" { duration / (1.0 + yld / frequency) } else { duration }))
+                }
+            }
+            "YIELDMAT" | "YIELDDISC" => {
+                let settlement = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let maturity = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let issue = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let rate = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let price = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let redemption = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let basis = args.get(6).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
+                if issue < 0.0 || issue > settlement || price <= 0.0 || redemption <= 0.0 || rate < 0.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let (days, year_days) = match finance_day_count(basis, settlement, maturity) {
+                    Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                };
+                let ratio = redemption / price - 1.0;
+                let result = if u == "YIELDMAT" { ratio }
+                    else { (redemption - price) / redemption };
+                Ok(Val::Num(result * year_days / days))
+            }
+            "ODDFPRICE" | "ODDFYIELD" => {
+                let settlement = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let maturity = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let issue = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let first_coupon = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let rate = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let fifth = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let redemption = args.get(6).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let frequency = args.get(7).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let basis = args.get(8).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
+                let flows = match odd_bond_flows(settlement, maturity, issue, first_coupon,
+                    rate, redemption, frequency, basis) {
+                    Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
+                };
+                if u == "ODDFPRICE" {
+                    let price = bond_pv(&flows, fifth, frequency);
+                    if !price.is_finite() || fifth <= -frequency { return Ok(Val::Err("#NUM!".into())); }
+                    Ok(Val::Num(price))
+                } else {
+                    match bond_yield(fifth, &flows, frequency) {
+                        Some(y) => Ok(Val::Num(y)), None => Ok(Val::Err("#NUM!".into())),
+                    }
+                }
+            }
+            "DOLLARDE" | "DOLLARFR" => {
+                let dollar = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let fraction = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let denominator = fraction.trunc();
+                if !dollar.is_finite() || !fraction.is_finite() || denominator < 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                let value = if u == "DOLLARDE" {
+                    let integer = dollar.trunc();
+                    let fractional = dollar - integer;
+                    integer + fractional / denominator
+                } else {
+                    let integer = dollar.trunc();
+                    let fractional = dollar - integer;
+                    integer + fractional * denominator
+                };
+                Ok(Val::Num(value))
+            }
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -5816,6 +5905,137 @@ fn coupon_dates(settlement: f64, maturity: f64, frequency: f64) -> Option<(f64, 
         guard += 1;
         if guard > 120000 { return None; }
     }
+}
+
+/// v0.415：债券未来现金流。flows 中 exponent 以付息期为单位，amount 按 redemption 面值计。
+struct BondFlows {
+    dsc_over_e: f64,
+    accrued: f64,
+    flows: Vec<(f64, f64)>,
+}
+
+fn bond_pv(flows: &BondFlows, yld: f64, frequency: f64) -> f64 {
+    let base = 1.0 + yld / frequency;
+    if base <= 0.0 { return f64::NAN; }
+    flows.flows.iter().map(|(exponent, amount)| {
+        amount / base.powf(flows.dsc_over_e + exponent)
+    }).sum::<f64>() - flows.accrued
+}
+
+fn bond_duration(flows: &BondFlows, yld: f64, frequency: f64) -> Option<f64> {
+    let price = bond_pv(flows, yld, frequency);
+    if !price.is_finite() || price <= 0.0 { return None; }
+    let base = 1.0 + yld / frequency;
+    let weighted = flows.flows.iter().map(|(exponent, amount)| {
+        let years = (flows.dsc_over_e + exponent) / frequency;
+        years * amount / base.powf(flows.dsc_over_e + exponent)
+    }).sum::<f64>();
+    Some(weighted / price)
+}
+
+/// 常规债券：以到期日锚定付息日，票息按固定频率且不修剪首末期。
+fn regular_bond_flows(settlement: f64, maturity: f64, rate: f64,
+    redemption: f64, frequency: f64, basis: i32) -> Option<BondFlows> {
+    let (pcd, ncd) = coupon_dates(settlement, maturity, frequency)?;
+    let (e, _) = finance_day_count(basis, pcd, ncd)?;
+    let a = if pcd == settlement { 0.0 } else {
+        finance_day_count(basis, pcd, settlement)?.0
+    };
+    let (dsc, _) = finance_day_count(basis, settlement, ncd)?;
+    let (my, mm, md) = serial_to_ymd(maturity)?;
+    let step = (12.0 / frequency) as i32;
+    let coupon = redemption * rate / frequency;
+    let mut flows = Vec::new();
+    let mut date = (my, mm, md);
+    let mut count = 0u32;
+    loop {
+        let serial = ymd_to_serial(date.0, date.1, date.2)?;
+        if serial >= ncd {
+            flows.push((count as f64, coupon + if serial == maturity { redemption } else { 0.0 }));
+            count += 1;
+        }
+        if serial == ncd { break; }
+        date = coupon_add_months_anchored(date.0, date.1, -step, md,
+            md == days_in_month(my, mm))?;
+        if count > 120000 { return None; }
+    }
+    if flows.is_empty() { return None; }
+    flows.reverse();
+    flows = flows.into_iter().enumerate().map(|(i, (_, amount))| (i as f64, amount)).collect();
+    Some(BondFlows { dsc_over_e: dsc / e, accrued: coupon * a / e, flows })
+}
+
+/// 不规则息票：issue 与 first_coupon 界定首期，随后按 issue 的日/月末锚定生成计划。
+/// 实际期数不是标准 frequency 的期按比例折算该期票息，因此可覆盖长短首末期。
+fn odd_bond_flows(settlement: f64, maturity: f64, issue: f64, first_coupon: f64,
+    rate: f64, redemption: f64, frequency: f64, basis: i32) -> Option<BondFlows> {
+    if !(issue < first_coupon && first_coupon <= maturity && issue <= settlement && settlement < maturity)
+        || !frequency.is_finite() || ![1.0, 2.0, 4.0, 12.0].contains(&frequency)
+        || !(settlement.is_finite() && maturity.is_finite() && issue.is_finite() && first_coupon.is_finite())
+        || !rate.is_finite() || !redemption.is_finite() || redemption <= 0.0 { return None; }
+    let (iy, im, id) = serial_to_ymd(issue)?;
+    let step = (12.0 / frequency) as i32;
+    let eom = id == days_in_month(iy, im);
+    let mut schedule = vec![issue, first_coupon];
+    let mut date = serial_to_ymd(first_coupon)?;
+    let mut guard = 0u32;
+    loop {
+        if schedule.last().copied()? == maturity { break; }
+        date = coupon_add_months_anchored(date.0, date.1, step, id, eom)?;
+        let serial = ymd_to_serial(date.0, date.1, date.2)?;
+        if serial >= maturity { schedule.push(maturity); break; }
+        schedule.push(serial);
+        guard += 1;
+        if guard > 120000 { return None; }
+    }
+    let pos = schedule.iter().position(|&d| d > settlement)?;
+    if pos == 0 { return None; }
+    let pcd = schedule[pos - 1];
+    let ncd = schedule[pos];
+    let mut start = if pos == 1 { issue } else { schedule[pos - 2] };
+    let mut start_ymd = if pos == 1 { (iy, im, id) } else { serial_to_ymd(start)? };
+    let ncd_ymd = serial_to_ymd(ncd)?;
+    let months = (ncd_ymd.0 as i64 - start_ymd.0 as i64) * 12
+        + ncd_ymd.1 as i64 - start_ymd.1 as i64;
+    let periods = months as f64 / step as f64;
+    if periods <= 0.0 { return None; }
+    let current_coupon = redemption * rate / frequency * periods;
+    let (e, _) = finance_day_count(basis, pcd, ncd)?;
+    let a = if pcd == settlement { 0.0 } else {
+        finance_day_count(basis, pcd, settlement)?.0
+    };
+    let (dsc, _) = finance_day_count(basis, settlement, ncd)?;
+    let mut flows = Vec::new();
+    for (i, &end) in schedule[pos..].iter().enumerate() {
+        let end_ymd = serial_to_ymd(end)?;
+        let months = (end_ymd.0 as i64 - start_ymd.0 as i64) * 12
+            + end_ymd.1 as i64 - start_ymd.1 as i64;
+        let periods = months as f64 / step as f64;
+        if periods <= 0.0 { return None; }
+        let coupon = redemption * rate / frequency * periods;
+        flows.push((i as f64, coupon + if end == maturity { redemption } else { 0.0 }));
+        start = end;
+        start_ymd = end_ymd;
+    }
+    let _ = start;
+    Some(BondFlows { dsc_over_e: dsc / e, accrued: current_coupon * a / e, flows })
+}
+
+fn bond_yield(target: f64, flows: &BondFlows, frequency: f64) -> Option<f64> {
+    if !target.is_finite() || target < 0.0 { return None; }
+    let mut lo = -frequency + 1e-10;
+    let mut hi = 1.0;
+    if !bond_pv(flows, lo, frequency).is_finite() || bond_pv(flows, lo, frequency) < target { return None; }
+    for _ in 0..64 {
+        if bond_pv(flows, hi, frequency) <= target { break; }
+        hi *= 2.0;
+        if hi > 1e12 { return None; }
+    }
+    for _ in 0..160 {
+        let mid = (lo + hi) / 2.0;
+        if bond_pv(flows, mid, frequency) > target { lo = mid; } else { hi = mid; }
+    }
+    Some((lo + hi) / 2.0)
 }
 
 /// 固定余额递减折旧率（Excel DB 先按三位小数取整）。
@@ -10298,7 +10518,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "NORM.DIST", "NORM.INV", "BINOM.INV", "CRITBINOM", "STANDARDIZE", "FISHER", "FISHERINV", "COVARIANCE.P", "COVARIANCE.S", "FORECAST.LINEAR",
         "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE.INC", "QUARTILE.EXC", "RANK.EQ", "RANK.AVG",
         "DB", "VDB", "INTRATE", "DISC", "RECEIVED", "PRICEDISC", "TBILLYIELD", "TBILLPRICE", "TBILLEQ", "RRI",
-        "COUPDAYBS", "COUPDAYS", "COUPDAYSNC", "COUPNUM", "COUPPCD", "COUPNCD", "ACCRINT", "ACCRINTM", "ISPMT", "PDURATION"
+        "COUPDAYBS", "COUPDAYS", "COUPDAYSNC", "COUPNUM", "COUPPCD", "COUPNCD", "ACCRINT", "ACCRINTM", "ISPMT", "PDURATION",
+        "PRICE", "YIELD", "DURATION", "MDURATION", "YIELDMAT", "YIELDDISC", "ODDFPRICE", "ODDFYIELD", "DOLLARDE", "DOLLARFR"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -13967,5 +14188,41 @@ mod tests {
         assert!(close(ev("ISPMT(0.1,12,12,100000)").as_num(), -10000.0 * (1.0 - 0.1 * 11.0 / 12.0)));
         assert!(close(ev("PDURATION(0.1,1000,2000)").as_num(), 2.0_f64.ln() / 1.1_f64.ln()));
         assert_eq!(ev("PDURATION(0,1000,2000)"), Val::Err("#NUM!".into()));
+    }
+
+    #[test]
+    fn eval_finance_bond_price_yield_phase13() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-8;
+
+        // 付息日结算、票息等于收益率时，常规债券价格等于面值。
+        let pricev = ev("PRICE(DATE(2026,6,30),DATE(2027,6,30),0.05,0.05,100,2,0)");
+        assert!(close(pricev.as_num(), 100.0), "PRICE={pricev:?}");
+        assert!(close(ev("YIELD(DATE(2026,6,30),DATE(2027,6,30),0.05,100,100,2,0)").as_num(), 0.05));
+        // 两期现金流：0.5 年付 2.5，1 年付 102.5；Macaulay duration 按年计。
+        let expected_duration = (0.5 * 2.5 / 1.025 + 102.5 / 1.025_f64.powi(2)) / 100.0;
+        let actual_duration = ev("DURATION(DATE(2026,6,30),DATE(2027,6,30),0.05,0.05,100,2,0)").as_num();
+        assert!(close(actual_duration, expected_duration), "DURATION={actual_duration} expected={expected_duration}");
+        assert!(close(ev("MDURATION(DATE(2026,6,30),DATE(2027,6,30),0.05,0.05,100,2,0)").as_num(), expected_duration / 1.025));
+        // 到期一次付息：YIELDMAT 以投资额为分母，YIELDDISC 以赎回额为分母。
+        assert!(close(ev("YIELDMAT(DATE(2026,1,1),DATE(2027,1,1),DATE(2026,1,1),0.1,1000,1100,0)").as_num(), 0.1));
+        assert!(close(ev("YIELDDISC(DATE(2026,1,1),DATE(2027,1,1),DATE(2026,1,1),0.1,1000,1100,0)").as_num(), 1.0 / 11.0));
+
+        // 不规则首期：issue=1/15、首付息=7/15，末期按实际月数折算票息。
+        let odd = ev("ODDFPRICE(DATE(2026,5,15),DATE(2027,3,31),DATE(2026,1,15),DATE(2026,7,15),0.05,0.05,100,2,1)").as_num();
+        assert!(odd.is_finite() && odd > 90.0 && odd < 110.0, "ODDFPRICE={odd}");
+        let back = ev("ODDFYIELD(DATE(2026,5,15),DATE(2027,3,31),DATE(2026,1,15),DATE(2026,7,15),0.05,98,100,2,1)").as_num();
+        assert!(back.is_finite() && back > -2.0 && back < 2.0, "ODDFYIELD={back}");
+
+        assert!(close(ev("DOLLARDE(1.125,8)").as_num(), 1.015625));
+        assert!(close(ev("DOLLARDE(1.5,2)").as_num(), 1.25));
+        assert!(close(ev("DOLLARFR(1.125,8)").as_num(), 2.0));
+        assert!(close(ev("DOLLARFR(1.5,8)").as_num(), 5.0));
+        assert_eq!(ev("DOLLARDE(1.5,0.5)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("PRICE(DATE(2026,1,1),DATE(2026,1,1),0.05,0.05,100,2,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("YIELD(DATE(2026,1,1),DATE(2027,1,1),0.05,-1,100,2,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("YIELDMAT(DATE(2026,1,1),DATE(2027,1,1),DATE(2026,1,1),0.1,0,1100,0)"), Val::Err("#NUM!".into()));
     }
 }
