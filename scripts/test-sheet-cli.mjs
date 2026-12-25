@@ -76,11 +76,14 @@ async function makeLookupXlsx() {
   z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
   const sc = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`
   const nc = (ref, n) => `<c r="${ref}"><v>${n}</v></c>`
+  const bc = (ref, b) => `<c r="${ref}" t="b"><v>${b ? 1 : 0}</v></c>`
   const row = (r, inner) => `<row r="${r}">${inner}</row>`
   const cells = [
-    row(1, sc('A1', 'Apple') + nc('B1', 10) + sc('C1', 'red') + sc('D1', 'Apple') + sc('E1', 'Banana') + sc('F1', 'Cherry')),
-    row(2, sc('A2', 'Banana') + nc('B2', 20) + sc('C2', 'yellow') + nc('D2', 10) + nc('E2', 20) + nc('F2', 30)),
-    row(3, sc('A3', 'Cherry') + nc('B3', 30) + sc('C3', 'red') + sc('D3', 'red') + sc('E3', 'yellow') + sc('F3', 'red')),
+    row(1, sc('A1', 'Apple') + nc('B1', 10) + sc('C1', 'red') + sc('D1', 'Apple') + sc('E1', 'Banana') + sc('F1', 'Cherry') + nc('G1', 1) + nc('H1', 2) + nc('I1', 10) + nc('J1', 0.25)),
+    row(2, sc('A2', 'Banana') + nc('B2', 20) + sc('C2', 'yellow') + nc('D2', 10) + nc('E2', 20) + nc('F2', 30) + nc('G2', 2) + nc('H2', 4) + bc('I2', true) + nc('J2', 0.75)),
+    row(3, sc('A3', 'Cherry') + nc('B3', 30) + sc('C3', 'red') + sc('D3', 'red') + sc('E3', 'yellow') + sc('F3', 'red') + nc('G3', 2) + nc('H3', 4) + sc('I3', '5')),
+    row(4, nc('G4', 4) + nc('H4', 8) + sc('I4', 'abc')),
+    row(5, nc('G5', 8) + nc('H5', 10) + bc('I5', false)),
   ].join('')
   z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>${cells}</sheetData></worksheet>`)
   const dir = mkdtempSync(join(tmpdir(), 'sheetcli-lookup-'))
@@ -145,7 +148,7 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 380 枚', fnList.length >= 380, `实得 ${fnList.length}`)
+  check('functions 扩到 390 枚', fnList.length >= 390, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
   check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH/XLOOKUP', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH', 'XLOOKUP'].every((x) => fnList.includes(x)))
   check('functions 含日期时间补全 TIME/HOUR/MINUTE/SECOND/TODAY/NOW/WEEKNUM/NETWORKDAYS/WORKDAY/YEARFRAC', ['TIME', 'HOUR', 'MINUTE', 'SECOND', 'TODAY', 'NOW', 'WEEKNUM', 'NETWORKDAYS', 'WORKDAY', 'YEARFRAC'].every((x) => fnList.includes(x)))
@@ -172,6 +175,7 @@ if (binExists) {
   check('functions 含方向56 折旧与债券族', ['DB', 'VDB', 'INTRATE', 'DISC', 'RECEIVED', 'PRICEDISC', 'TBILLYIELD', 'TBILLPRICE', 'TBILLEQ', 'RRI'].every((x) => fnList.includes(x)))
   check('functions 含方向57 付息日历/应计利息', ['COUPDAYBS', 'COUPDAYS', 'COUPDAYSNC', 'COUPNUM', 'COUPPCD', 'COUPNCD', 'ACCRINT', 'ACCRINTM', 'ISPMT', 'PDURATION'].every((x) => fnList.includes(x)))
   check('functions 含方向58 固定收益证券', ['PRICE', 'YIELD', 'DURATION', 'MDURATION', 'YIELDMAT', 'YIELDDISC', 'ODDFPRICE', 'ODDFYIELD', 'DOLLARDE', 'DOLLARFR'].every((x) => fnList.includes(x)))
+  check('functions 含方向59 统计兼容族', ['MODE.SNGL', 'PERCENTRANK.INC', 'PERCENTRANK.EXC', 'AVERAGEA', 'MAXA', 'MINA', 'PROB', 'COVAR', 'PEARSON', 'ISNONTEXT'].every((x) => fnList.includes(x)))
   check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
   check('functions 含多条件聚合 COUNTIFS/SUMIFS/AVERAGEIF', ['COUNTIFS', 'SUMIFS', 'AVERAGEIF'].every((x) => fnList.includes(x)))
   check('functions 含文本族 FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T', ['FIND', 'SEARCH', 'SUBSTITUTE', 'REPLACE', 'REPT', 'EXACT', 'TEXTJOIN', 'T'].every((x) => fnList.includes(x)))
@@ -1185,6 +1189,28 @@ if (binExists) {
   check('YIELD 负价格 #NUM!', evalLf('=YIELD(DATE(2026,1,1),DATE(2027,1,1),0.05,-1,100,2,1)')?.error === '#NUM!')
   check('PRICE 非法频率 #NUM!', evalLf('=PRICE(DATE(2026,1,1),DATE(2027,1,1),0.05,0.05,100,3,1)')?.error === '#NUM!')
   check('ODDFPRICE 首付息早于发行 #NUM!', evalLf('=ODDFPRICE(DATE(2026,5,15),DATE(2027,3,31),DATE(2026,7,15),DATE(2026,7,15),0.05,0.05,100,2,1)')?.error === '#NUM!')
+
+  // --- v0.416 方向59：统计兼容族 ---
+  check('MODE.SNGL 重复众数', closeM(evalLf('=MODE.SNGL(G1:G5)'), 2))
+  check('PERCENTRANK.INC 插值', closeM(evalLf('=PERCENTRANK.INC(G1:G5,3)'), 0.625))
+  check('PERCENTRANK.EXC 排除端点', closeM(evalLf('=PERCENTRANK.EXC(G1:G5,3)'), 0.416))
+  check('PERCENTRANK.EXC 截断有效位', closeM(evalLf('=PERCENTRANK.EXC(G1:G5,3,5)'), 0.41666))
+  check('PERCENTRANK.INC 最小端点', closeM(evalLf('=PERCENTRANK.INC(G1:G5,1)'), 0))
+  check('PERCENTRANK.EXC 端点 #NUM!', evalLf('=PERCENTRANK.EXC(G1:G5,1)')?.error === '#NUM!')
+  check('AVERAGEA 直接参数计逻辑与数字文本', closeM(evalLf('=AVERAGEA(1,TRUE,"5","abc")'), 7 / 3))
+  check('AVERAGEA 区域忽略文本', closeM(evalLf('=AVERAGEA(I1:I5)'), 11 / 3))
+  check('MAXA 区域计逻辑', closeM(evalLf('=MAXA(I1:I5)'), 10))
+  check('MINA 区域计逻辑', closeM(evalLf('=MINA(I1:I5)'), 0))
+  check('PROB 区间加权', closeM(evalLf('=PROB(G1:G2,J1:J2,1,2)'), 1.75))
+  check('PROB 无命中为零', closeM(evalLf('=PROB(G1:G2,J1:J2,3,4)'), 0))
+  check('PROB 概率越界 #NUM!', evalLf('=PROB(1,1.1,0,2)')?.error === '#NUM!')
+  check('COVAR 总体协方差', closeM(evalLf('=COVAR(G1:G5,H1:H5)'), 6.96))
+  check('PEARSON 等价 CORREL', closeM(evalLf('=PEARSON(G1:G5,H1:H5)'), evalLf('=CORREL(G1:G5,H1:H5)')))
+  check('ISNONTEXT 数字为真', evalLf('=ISNONTEXT(1)') === true)
+  check('ISNONTEXT 文本为假', evalLf('=ISNONTEXT("1")') === false)
+  check('ISNONTEXT 错误为假', evalLf('=ISNONTEXT(1/0)') === false)
+  check('ISNONTEXT 空白为真', evalLf('=ISNONTEXT(I10)') === true)
+  check('AVERAGEA 空集 #DIV/0!', evalLf('=AVERAGEA("abc")')?.error === '#DIV/0!')
 
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()

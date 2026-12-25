@@ -1059,6 +1059,23 @@ impl<'a> Parser<'a> {
             // --- 聚合（v0.357 原有，行为不变）---
             "SUM" => Ok(Val::Num(nums.iter().sum())),
             "AVG" | "AVERAGE" => Ok(Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().sum::<f64>() / nums.len() as f64 })),
+            // v0.416：A 系列在直接参数中计入逻辑/数字文本，在区域中只额外计入逻辑值。
+            "AVERAGEA" | "MAXA" | "MINA" => {
+                let values = match collect_a_values(&args) {
+                    Ok(v) => v,
+                    Err(e) => return Ok(Val::Err(e)),
+                };
+                if u == "AVERAGEA" {
+                    if values.is_empty() { return Ok(Val::Err("#DIV/0!".into())); }
+                    Ok(Val::Num(values.iter().sum::<f64>() / values.len() as f64))
+                } else if values.is_empty() {
+                    Ok(Val::Num(0.0))
+                } else if u == "MAXA" {
+                    Ok(Val::Num(values.iter().copied().fold(f64::NEG_INFINITY, f64::max)))
+                } else {
+                    Ok(Val::Num(values.iter().copied().fold(f64::INFINITY, f64::min)))
+                }
+            }
             "MIN" => Ok(Val::Num(nums.iter().copied().fold(f64::INFINITY, f64::min))),
             "MAX" => Ok(Val::Num(nums.iter().copied().fold(f64::NEG_INFINITY, f64::max))),
             // v0.400：COUNT 改 Excel 口径——区域里只数数值格（真空格、文本、逻辑、错误都不计）；
@@ -1936,7 +1953,7 @@ impl<'a> Parser<'a> {
             }
             // CORREL(array1, array2)：皮尔逊相关。按位配对，双方同为数字格才计；
             // 有效对 <2 或分母 0 #DIV/0!。
-            "CORREL" => {
+            "CORREL" | "PEARSON" => {
                 let pairs = paired_vals(
                     args.first().ok_or_else(|| CmdError::Eval("CORREL 缺少第 1 区域".into()))?,
                     args.get(1).ok_or_else(|| CmdError::Eval("CORREL 缺少第 2 区域".into()))?,
@@ -2364,7 +2381,8 @@ impl<'a> Parser<'a> {
             }
             // PERCENTRANK(array, x, [significance])：x 在升序数组的百分位（INC 插值口径）；
             // 有效位默认 3 位（截断非四舍五入）；x 越界 #N/A；空集/非法位 #NUM!
-            "PERCENTRANK" => {
+            "PERCENTRANK" | "PERCENTRANK.INC" | "PERCENTRANK.EXC" => {
+                let exclusive = u == "PERCENTRANK.EXC";
                 let mut xs = stat_nums(args.first().map(|a| a.vals()).unwrap_or_default());
                 let x = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let sig = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(3.0);
@@ -2372,7 +2390,8 @@ impl<'a> Parser<'a> {
                     return Ok(Val::Err("#NUM!".into()));
                 }
                 let n = xs.len();
-                if n == 0 {
+                let min_n = if exclusive { 2 } else { 1 };
+                if n < min_n {
                     return Ok(Val::Err("#NUM!".into()));
                 }
                 if n == 1 {
@@ -2386,6 +2405,9 @@ impl<'a> Parser<'a> {
                 if x < xs[0] - 1e-12 || x > xs[n - 1] + 1e-12 {
                     return Ok(Val::Err("#N/A".into()));
                 }
+                if exclusive && ((xs[0] - x).abs() <= 1e-12 || (xs[n - 1] - x).abs() <= 1e-12) {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
                 let mut below = 0usize;
                 while below < n && xs[below] < x - 1e-12 {
                     below += 1;
@@ -2397,9 +2419,45 @@ impl<'a> Parser<'a> {
                     let hi = xs[below];
                     (below - 1) as f64 + (x - lo) / (hi - lo)
                 };
-                let r = rank / (n - 1) as f64;
+                let r = rank / if exclusive { (n + 1) as f64 } else { (n - 1) as f64 };
                 let scale = 10f64.powi(sig as i32);
                 Ok(Val::Num((r * scale).trunc() / scale))
+            }
+            // v0.416：PROB(x_range, prob_range, [lower], [upper]) 按区间返回 Σx·p。
+            "PROB" => {
+                let x_arg = match args.first() {
+                    Some(a) => a,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let p_arg = match args.get(1) {
+                    Some(a) => a,
+                    None => return Ok(Val::Err("#VALUE!".into())),
+                };
+                let xs = x_arg.vals();
+                let ps = p_arg.vals();
+                if xs.len() != ps.len() { return Ok(Val::Err("#N/A".into())); }
+                let lower = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let upper = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(1.0);
+                if lower > upper { return Ok(Val::Err("#NUM!".into())); }
+                let mut sum_p = 0.0;
+                let mut result = 0.0;
+                for (x, p) in xs.iter().zip(ps.iter()) {
+                    if let Val::Err(e) = p { return Ok(Val::Err(e.clone())); }
+                    let Some(pv) = num_strict(Some(p)) else { continue; };
+                    if !pv.is_finite() || !(0.0..=1.0).contains(&pv) {
+                        return Ok(Val::Err("#NUM!".into()));
+                    }
+                    // 概率和校验覆盖整张概率表；非数字 x 不参与加权，但仍占一个数据点。
+                    sum_p += pv;
+                    let xv = match x {
+                        Val::Err(e) => return Ok(Val::Err(e.clone())),
+                        Val::Num(v) => *v,
+                        _ => continue,
+                    };
+                    if xv >= lower && xv <= upper { result += xv * pv; }
+                }
+                if sum_p <= 0.0 || sum_p > 1.0 + 1e-12 { return Ok(Val::Err("#NUM!".into())); }
+                Ok(Val::Num(result))
             }
             // SKEW(...)：样本偏度（n<3 或标准差 0 #DIV/0!）
             "SKEW" => {
@@ -2910,6 +2968,15 @@ impl<'a> Parser<'a> {
                 Some(Arg::Scalar(v)) => matches!(v, Val::Str(_)),
                 None => false,
             })),
+            // v0.416：空白算非文本；错误不是文本但 Excel 口径返回 FALSE。
+            "ISNONTEXT" => Ok(Val::Bool(match args.first() {
+                Some(Arg::Range(r)) => {
+                    r.blanks.first().copied().unwrap_or(false)
+                        || matches!(r.vals.first(), Some(Val::Num(_) | Val::Bool(_)))
+                }
+                Some(Arg::Scalar(v)) => matches!(v, Val::Num(_) | Val::Bool(_)),
+                None => false,
+            })),
             "ISLOGICAL" => Ok(Val::Bool(match args.first() {
                 Some(Arg::Range(r)) => {
                     !r.blanks.first().copied().unwrap_or(false)
@@ -3103,7 +3170,7 @@ impl<'a> Parser<'a> {
 
             // --- v0.363 统计聚合 ---
             "MEDIAN" => Ok(median(&nums).map(Val::Num).unwrap_or(Val::Num(0.0))),
-            "MODE" => Ok(mode(&nums).map(Val::Num).unwrap_or(Val::Err("#N/A".into()))),
+            "MODE" | "MODE.SNGL" => Ok(mode(&nums).map(Val::Num).unwrap_or(Val::Err("#N/A".into()))),
             "STDEV" | "STDEV.S" => Ok(var_sample(&nums)
                 .map(|v| Val::Num(v.sqrt()))
                 .unwrap_or(Val::Err("#DIV/0!".into()))),
@@ -5040,7 +5107,7 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(y.tanh()))
             }
             // COVARIANCE.P/S：成对只取数字格；总体除以 n，样本除以 n-1。
-            "COVARIANCE.P" | "COVARIANCE.S" => {
+            "COVARIANCE.P" | "COVARIANCE.S" | "COVAR" => {
                 let pairs = paired_vals(
                     args.first().ok_or_else(|| CmdError::Eval("COVARIANCE 缺少第 1 区域".into()))?,
                     args.get(1).ok_or_else(|| CmdError::Eval("COVARIANCE 缺少第 2 区域".into()))?,
@@ -5052,7 +5119,7 @@ impl<'a> Parser<'a> {
                 let mx = pairs.iter().map(|p| p.0).sum::<f64>() / n;
                 let my = pairs.iter().map(|p| p.1).sum::<f64>() / n;
                 let cross = pairs.iter().map(|(x, y)| (x - mx) * (y - my)).sum::<f64>();
-                Ok(Val::Num(cross / if u == "COVARIANCE.P" { n } else { n - 1.0 }))
+                Ok(Val::Num(cross / if u == "COVARIANCE.P" || u == "COVAR" { n } else { n - 1.0 }))
             }
             // v0.413 财务三期：折旧、贴现与短期国债。
             "DB" => {
@@ -5614,6 +5681,33 @@ fn stat_nums(vals: Vec<Val>) -> Vec<f64> {
 
 fn stat_nums_args(args: &[Arg]) -> Vec<f64> {
     stat_nums(args.iter().flat_map(|a| a.vals()).collect())
+}
+
+/// v0.416：AVERAGEA/MAXA/MINA 的 Excel 参数口径。
+/// 直接标量：数字、数字文本与逻辑值都计入；区域：数字与逻辑值计入，文本/空白忽略。
+/// 错误沿原错误码传播，不能像普通统计函数那样静默过滤。
+fn collect_a_values(args: &[Arg]) -> Result<Vec<f64>, String> {
+    let mut out = Vec::new();
+    for arg in args {
+        match arg {
+            Arg::Scalar(Val::Err(e)) => return Err(e.clone()),
+            Arg::Scalar(Val::Str(s)) => {
+                if let Ok(v) = s.parse::<f64>() { out.push(v); }
+            }
+            Arg::Scalar(v) => out.push(v.as_num()),
+            Arg::Range(r) => {
+                for (i, v) in r.vals.iter().enumerate() {
+                    if r.blanks.get(i).copied().unwrap_or(false) { continue; }
+                    match v {
+                        Val::Err(e) => return Err(e.clone()),
+                        Val::Num(_) | Val::Bool(_) => out.push(v.as_num()),
+                        Val::Str(_) => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// 四次方差的期望值基础量：Σ(x-μ)²。
@@ -10519,7 +10613,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE.INC", "QUARTILE.EXC", "RANK.EQ", "RANK.AVG",
         "DB", "VDB", "INTRATE", "DISC", "RECEIVED", "PRICEDISC", "TBILLYIELD", "TBILLPRICE", "TBILLEQ", "RRI",
         "COUPDAYBS", "COUPDAYS", "COUPDAYSNC", "COUPNUM", "COUPPCD", "COUPNCD", "ACCRINT", "ACCRINTM", "ISPMT", "PDURATION",
-        "PRICE", "YIELD", "DURATION", "MDURATION", "YIELDMAT", "YIELDDISC", "ODDFPRICE", "ODDFYIELD", "DOLLARDE", "DOLLARFR"
+        "PRICE", "YIELD", "DURATION", "MDURATION", "YIELDMAT", "YIELDDISC", "ODDFPRICE", "ODDFYIELD", "DOLLARDE", "DOLLARFR",
+        "MODE.SNGL", "PERCENTRANK.INC", "PERCENTRANK.EXC", "AVERAGEA", "MAXA", "MINA", "PROB", "COVAR", "PEARSON", "ISNONTEXT"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -14224,5 +14319,57 @@ mod tests {
         assert_eq!(ev("PRICE(DATE(2026,1,1),DATE(2026,1,1),0.05,0.05,100,2,1)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("YIELD(DATE(2026,1,1),DATE(2027,1,1),0.05,-1,100,2,1)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("YIELDMAT(DATE(2026,1,1),DATE(2027,1,1),DATE(2026,1,1),0.1,0,1100,0)"), Val::Err("#NUM!".into()));
+    }
+
+    #[test]
+    fn eval_stats_compatibility_phase14() {
+        let s = session(vec![
+            (0, 0, json!(1), None), (0, 1, json!(2), None),
+            (1, 0, json!(2), None), (1, 1, json!(4), None),
+            (2, 0, json!(2), None), (2, 1, json!(4), None),
+            (3, 0, json!(4), None), (3, 1, json!(8), None),
+            (4, 0, json!(8), None), (4, 1, json!(10), None),
+            (0, 2, json!(10), None), (1, 2, json!(true), None),
+            (2, 2, json!("5"), None), (3, 2, json!("abc"), None),
+            (4, 2, json!(false), None),
+            (0, 3, json!(0.25), None), (1, 3, json!(0.75), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-10;
+
+        assert!(close(ev("MODE.SNGL(A1:A5)").as_num(), 2.0));
+        assert!(close(ev("PERCENTRANK.INC(A1:A5,3)").as_num(), 0.625));
+        assert!(close(ev("PERCENTRANK.INC(A1:A5,3)").as_num(), ev("PERCENTRANK(A1:A5,3)").as_num()));
+        assert!(close(ev("PERCENTRANK.EXC(A1:A5,3)").as_num(), 0.416));
+        assert!(close(ev("PERCENTRANK.EXC(A1:A5,3,5)").as_num(), 0.41666));
+        assert_eq!(ev("PERCENTRANK.INC(A1:A5,1)"), Val::Num(0.0));
+        assert_eq!(ev("PERCENTRANK.EXC(A1:A5,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("PERCENTRANK.EXC(A1:A5,8)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("PERCENTRANK.EXC(A1:A1,1)"), Val::Err("#NUM!".into()));
+
+        // 直接参数计入数字文本/逻辑；区域只额外计入逻辑，文本与空白忽略。
+        assert!(close(ev("AVERAGEA(1,TRUE,\"5\",\"abc\")").as_num(), 7.0 / 3.0));
+        assert!(close(ev("AVERAGEA(C1:C5)").as_num(), 11.0 / 3.0));
+        assert!(close(ev("MAXA(C1:C5)").as_num(), 10.0));
+        assert!(close(ev("MINA(C1:C5)").as_num(), 0.0));
+        assert_eq!(ev("AVERAGEA(\"abc\")"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("MAXA(\"abc\")"), Val::Num(0.0));
+        assert_eq!(ev("MINA(\"abc\")"), Val::Num(0.0));
+        assert_eq!(ev("AVERAGEA(1,1/0)"), Val::Err("#DIV/0!".into()));
+
+        assert!(close(ev("PROB(A1:A2,D1:D2,1,2)").as_num(), 1.75));
+        assert_eq!(ev("PROB(A1:A2,D1:D2,3,4)"), Val::Num(0.0));
+        assert_eq!(ev("PROB(A1:A2,D1:D2,2,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("PROB(A1:A2,D1:D2,0,1)"), Val::Num(0.25));
+        assert_eq!(ev("PROB(A1:A2,D1:D2)"), Val::Num(0.25)); // 默认 [0,1]，只含 x=1
+        assert_eq!(ev("PROB(1,1.1,0,2)"), Val::Err("#NUM!".into())); // 概率不得超过 1
+        assert!(close(ev("COVAR(A1:A5,B1:B5)").as_num(), 6.96));
+        assert!(close(ev("PEARSON(A1:A5,B1:B5)").as_num(), ev("CORREL(A1:A5,B1:B5)").as_num()));
+        assert_eq!(ev("PEARSON(A1:A5,A1:A5)"), Val::Num(1.0));
+        assert_eq!(ev("ISNONTEXT(1)"), Val::Bool(true));
+        assert_eq!(ev("ISNONTEXT(\"1\")"), Val::Bool(false));
+        assert_eq!(ev("ISNONTEXT(1/0)"), Val::Bool(false));
+        assert_eq!(ev("ISNONTEXT(C10)"), Val::Bool(true));
     }
 }
