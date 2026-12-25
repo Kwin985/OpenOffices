@@ -5437,6 +5437,72 @@ impl<'a> Parser<'a> {
                 };
                 Ok(Val::Num(value))
             }
+            // --- v0.417 数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数 ---
+            "DGET" | "DSUM" | "DAVERAGE" | "DCOUNT" | "DCOUNTA" | "DMAX" | "DMIN" => {
+                Ok(eval_database_function(&u, &args))
+            }
+            "SUBTOTAL" => {
+                if args.len() < 2 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let raw_code = args[0].scalar().as_num();
+                let code = raw_code.trunc();
+                if !raw_code.is_finite() || raw_code.fract() != 0.0
+                    || (!(1.0..=11.0).contains(&code) && !(101.0..=111.0).contains(&code)) {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                // 101..111 的“忽略手动隐藏行”依赖工作簿隐藏元数据；当前求值器没有该信息，按基础代码处理。
+                let code = (code as i32) % 100;
+                let values = collect_aggregate_values(&args[1..]);
+                Ok(aggregate_basic(code, &values))
+            }
+            "AGGREGATE" => {
+                if args.len() < 3 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let raw_code = args[0].scalar().as_num();
+                let code = raw_code.trunc();
+                let raw_options = args[1].scalar().as_num();
+                let options = raw_options.trunc();
+                if !raw_code.is_finite() || raw_code.fract() != 0.0 || !(1.0..=19.0).contains(&code)
+                    || !raw_options.is_finite() || raw_options.fract() != 0.0 || !(0.0..=7.0).contains(&options) {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let code = code as i32;
+                let ignore_errors = matches!(options as i32, 2 | 3 | 6 | 7);
+                let extra = if code >= 14 {
+                    if args.len() < 4 {
+                        return Ok(Val::Err("#VALUE!".into()));
+                    }
+                    let k = args[3].scalar().as_num();
+                    if !k.is_finite() || (k.fract() != 0.0 && !matches!(code, 16 | 17 | 18 | 19)) {
+                        return Ok(Val::Err("#VALUE!".into()));
+                    }
+                    Some(k)
+                } else {
+                    None
+                };
+                let refs = if code >= 14 { &args[2..3] } else { &args[2..] };
+                let values = collect_aggregate_values(refs);
+                // 隐藏行与嵌套 SUBTOTAL/AGGREGATE 的识别依赖公式来源和行隐藏元数据；当前按普通引用处理。
+                Ok(aggregate_extended(code, &values, ignore_errors, extra))
+            }
+            "ISOWEEKNUM" => {
+                let serial = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                match serial_to_ymd(serial) {
+                    Some((y, m, d)) => {
+                        let day = days_from_civil(y, m, d);
+                        let iso_dow = ((day + 3).rem_euclid(7)) as i64 + 1; // 周一=1
+                        let thursday = day + 4 - iso_dow;
+                        let (ty, _, _) = civil_from_days(thursday);
+                        let jan4 = days_from_civil(ty, 1, 4);
+                        let thursday_iso_dow = ((jan4 + 3).rem_euclid(7)) as i64 + 1;
+                        let week1_thursday = jan4 + 4 - thursday_iso_dow;
+                        Ok(Val::Num(((thursday - week1_thursday) / 7 + 1) as f64))
+                    }
+                    None => Ok(Val::Err("#NUM!".into())),
+                }
+            }
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -5465,6 +5531,341 @@ fn criteria_matches(v: &Val, crit: &str) -> bool {
         }
     }
     v.text() == c
+}
+
+/// v0.417：数据库条件比较。支持 =、<>、>、>=、<、<=、*、? 与 ~ 转义；
+/// 文本比较不区分大小写，空白条件格表示不限制。
+fn database_criterion_matches(value: &Val, criterion: &Val) -> Result<bool, String> {
+    if matches!(criterion, Val::Err(_)) {
+        return Err(criterion.text());
+    }
+    let crit = criterion.text();
+    let crit = crit.trim();
+    if crit.is_empty() {
+        return Ok(true);
+    }
+    let (op, rhs) = if let Some(rest) = crit.strip_prefix(">=") {
+        (">=", rest.trim())
+    } else if let Some(rest) = crit.strip_prefix("<=") {
+        ("<=", rest.trim())
+    } else if let Some(rest) = crit.strip_prefix("<>") {
+        ("<>", rest.trim())
+    } else if let Some(rest) = crit.strip_prefix('>') {
+        (">", rest.trim())
+    } else if let Some(rest) = crit.strip_prefix('<') {
+        ("<", rest.trim())
+    } else if let Some(rest) = crit.strip_prefix('=') {
+        ("=", rest.trim())
+    } else {
+        ("=", crit)
+    };
+    if matches!(value, Val::Err(_)) {
+        return Ok(false);
+    }
+    if rhs.contains('*') || rhs.contains('?') {
+        let matched = database_wildcard_match(&value.text(), rhs);
+        return Ok(match op {
+            "<>" => !matched,
+            "=" => matched,
+            _ => false,
+        });
+    }
+    if let (Ok(a), Ok(b)) = (database_numeric(value), rhs.parse::<f64>()) {
+        return Ok(match op {
+            "=" => a == b,
+            "<>" => a != b,
+            ">" => a > b,
+            ">=" => a >= b,
+            "<" => a < b,
+            "<=" => a <= b,
+            _ => false,
+        });
+    }
+    let a = value.text().to_lowercase();
+    let b = rhs.to_lowercase();
+    Ok(match op {
+        "=" => a == b,
+        "<>" => a != b,
+        ">" => a > b,
+        ">=" => a >= b,
+        "<" => a < b,
+        "<=" => a <= b,
+        _ => false,
+    })
+}
+
+fn database_numeric(value: &Val) -> Result<f64, ()> {
+    match value {
+        Val::Num(n) if n.is_finite() => Ok(*n),
+        Val::Str(s) => s.trim().parse::<f64>().map_err(|_| ()),
+        _ => Err(()),
+    }
+}
+
+/// Excel 通配符：* 匹配任意长度，? 匹配单字符，~*、~?、~~ 表示字面量。
+fn database_wildcard_match(value: &str, pattern: &str) -> bool {
+    let text: Vec<char> = value.to_lowercase().chars().collect();
+    let pat: Vec<char> = pattern.to_lowercase().chars().collect();
+    let mut memo = vec![vec![None; pat.len() + 1]; text.len() + 1];
+    fn go(i: usize, j: usize, text: &[char], pat: &[char], memo: &mut [Vec<Option<bool>>]) -> bool {
+        if let Some(v) = memo[i][j] {
+            return v;
+        }
+        let result = if j == pat.len() {
+            i == text.len()
+        } else if pat[j] == '*' {
+            go(i, j + 1, text, pat, memo) || (i < text.len() && go(i + 1, j, text, pat, memo))
+        } else if j + 1 < pat.len() && pat[j] == '~' {
+            i < text.len() && text[i] == pat[j + 1] && go(i + 1, j + 2, text, pat, memo)
+        } else if pat[j] == '?' {
+            i < text.len() && go(i + 1, j + 1, text, pat, memo)
+        } else {
+            i < text.len() && text[i] == pat[j] && go(i + 1, j + 1, text, pat, memo)
+        };
+        memo[i][j] = Some(result);
+        result
+    }
+    go(0, 0, &text, &pat, &mut memo)
+}
+
+fn database_field_index(database: &RangeVal, field: &Val) -> Result<usize, String> {
+    if database.cols == 0 {
+        return Err("#VALUE!".into());
+    }
+    if let Val::Num(n) = field {
+        let idx = n.trunc();
+        if n.fract() == 0.0 && (1.0..=database.cols as f64).contains(&idx) {
+            return Ok(idx as usize - 1);
+        }
+    }
+    if let Val::Str(name) = field {
+        let wanted = name.trim().to_lowercase();
+        for col in 0..database.cols {
+            if database.at(0, col).map(|v| v.text().trim().to_lowercase()) == Some(wanted.clone()) {
+                return Ok(col);
+            }
+        }
+    }
+    Err("#VALUE!".into())
+}
+
+/// 返回命中记录的 0 基行号。条件区首行是字段名；多行之间 OR，同一行多列 AND。
+fn database_matching_rows(database: &RangeVal, criteria: &RangeVal) -> Result<Vec<usize>, String> {
+    if database.rows == 0 || criteria.rows == 0 || criteria.cols == 0 {
+        return Err("#VALUE!".into());
+    }
+    let mut rules: Vec<(usize, usize)> = Vec::new(); // (条件区列, 数据库列)
+    for c in 0..criteria.cols {
+        let header = criteria.at(0, c).cloned().unwrap_or(Val::Num(0.0));
+        if criteria.blanks.get(c).copied().unwrap_or(false) || matches!(header, Val::Str(ref s) if s.trim().is_empty()) {
+            continue;
+        }
+        let field_idx = database_field_index(database, &header)?;
+        rules.push((c, field_idx));
+    }
+    let mut out = Vec::new();
+    for database_row in 1..database.rows {
+        let mut record_matched = false;
+        for criteria_row in 1..criteria.rows {
+            let start = criteria_row * criteria.cols;
+            let blank_row = criteria.blanks.get(start..start + criteria.cols).unwrap_or(&[]).iter().all(|b| *b);
+            if blank_row {
+                continue;
+            }
+            let mut matched = true;
+            for (criteria_col, field_idx) in &rules {
+                if criteria.blanks.get(criteria_row * criteria.cols + criteria_col).copied().unwrap_or(false) {
+                    continue;
+                }
+                let criterion = criteria.at(criteria_row, *criteria_col).cloned().unwrap_or(Val::Num(0.0));
+                if !database_criterion_matches(database.at(database_row, *field_idx).unwrap_or(&Val::Num(0.0)), &criterion)? {
+                    matched = false;
+                    break;
+                }
+            }
+            if matched {
+                record_matched = true;
+                break;
+            }
+        }
+        if record_matched {
+            out.push(database_row);
+        }
+    }
+    Ok(out)
+}
+
+fn eval_database_function(name: &str, args: &[Arg]) -> Val {
+    if args.len() != 3 {
+        return Val::Err("#VALUE!".into());
+    }
+    let (database, criteria) = match (&args[0], &args[2]) {
+        (Arg::Range(db), Arg::Range(cr)) => (db, cr),
+        _ => return Val::Err("#VALUE!".into()),
+    };
+    let field_idx = match database_field_index(database, &args[1].scalar()) {
+        Ok(v) => v,
+        Err(e) => return Val::Err(e),
+    };
+    let rows = match database_matching_rows(database, criteria) {
+        Ok(v) => v,
+        Err(e) => return Val::Err(e),
+    };
+    let values: Vec<Val> = rows.iter().map(|r| database.at(*r, field_idx).cloned().unwrap_or(Val::Num(0.0))).collect();
+    match name {
+        "DCOUNT" => Val::Num(rows.iter().filter(|row| {
+            !database.blanks.get(**row * database.cols + field_idx).copied().unwrap_or(false)
+                && matches!(database.at(**row, field_idx), Some(Val::Num(_)))
+        }).count() as f64),
+        "DCOUNTA" => Val::Num(rows.iter().filter(|row| {
+            !database.blanks.get(**row * database.cols + field_idx).copied().unwrap_or(false)
+        }).count() as f64),
+        "DGET" => {
+            if values.is_empty() {
+                Val::Err("#VALUE!".into())
+            } else if values.len() > 1 {
+                Val::Err("#NUM!".into())
+            } else {
+                values[0].clone()
+            }
+        }
+        "DSUM" | "DAVERAGE" | "DMAX" | "DMIN" => {
+            let mut nums = Vec::new();
+            for (row, value) in rows.iter().zip(values.iter()) {
+                if let Val::Err(e) = value {
+                    return Val::Err(e.clone());
+                }
+                if matches!(value, Val::Num(n) if !database.blanks.get(*row * database.cols + field_idx).copied().unwrap_or(false)) {
+                    nums.push(value.as_num());
+                }
+            }
+            match name {
+                "DSUM" => Val::Num(nums.iter().sum()),
+                "DAVERAGE" if nums.is_empty() => Val::Err("#DIV/0!".into()),
+                "DAVERAGE" => Val::Num(nums.iter().sum::<f64>() / nums.len() as f64),
+                "DMAX" => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().copied().fold(f64::NEG_INFINITY, f64::max) }),
+                "DMIN" => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().copied().fold(f64::INFINITY, f64::min) }),
+                _ => unreachable!(),
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn collect_aggregate_values(args: &[Arg]) -> Vec<(Val, bool)> {
+    let mut out = Vec::new();
+    for arg in args {
+        match arg {
+            Arg::Scalar(v) => out.push((v.clone(), false)),
+            Arg::Range(r) => {
+                for (i, v) in r.vals.iter().enumerate() {
+                    out.push((v.clone(), r.blanks.get(i).copied().unwrap_or(false)));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn aggregate_numbers(values: &[(Val, bool)], ignore_errors: bool) -> Result<Vec<f64>, Val> {
+    let mut nums = Vec::new();
+    for (value, blank) in values {
+        if let Val::Err(e) = value {
+            if ignore_errors {
+                continue;
+            }
+            return Err(Val::Err(e.clone()));
+        }
+        if !*blank {
+            if let Val::Num(n) = value {
+                nums.push(*n);
+            }
+        }
+    }
+    Ok(nums)
+}
+
+fn aggregate_basic(code: i32, values: &[(Val, bool)]) -> Val {
+    if code == 3 {
+        return Val::Num(values.iter().filter(|(_, blank)| !*blank).count() as f64);
+    }
+    let nums = match aggregate_numbers(values, false) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    if code == 2 {
+        return Val::Num(nums.len() as f64);
+    }
+    match code {
+        1 if nums.is_empty() => Val::Err("#DIV/0!".into()),
+        1 => Val::Num(nums.iter().sum::<f64>() / nums.len() as f64),
+        4 => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().copied().fold(f64::NEG_INFINITY, f64::max) }),
+        5 => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().copied().fold(f64::INFINITY, f64::min) }),
+        6 => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().product() }),
+        7 => var_sample(&nums).map(|v| Val::Num(v.sqrt())).unwrap_or(Val::Err("#DIV/0!".into())),
+        8 => var_population(&nums).map(|v| Val::Num(v.sqrt())).unwrap_or(Val::Err("#DIV/0!".into())),
+        9 => var_sample(&nums).map(Val::Num).unwrap_or(Val::Err("#DIV/0!".into())),
+        10 => var_population(&nums).map(Val::Num).unwrap_or(Val::Err("#DIV/0!".into())),
+        _ => Val::Err("#VALUE!".into()),
+    }
+}
+
+fn aggregate_extended(code: i32, values: &[(Val, bool)], ignore_errors: bool, extra: Option<f64>) -> Val {
+    if code == 3 {
+        return Val::Num(values.iter().filter(|(_, blank)| !*blank).count() as f64);
+    }
+    let nums = match aggregate_numbers(values, ignore_errors) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    if code == 2 {
+        return Val::Num(nums.len() as f64);
+    }
+    match code {
+        1 if nums.is_empty() => Val::Err("#DIV/0!".into()),
+        1 => Val::Num(nums.iter().sum::<f64>() / nums.len() as f64),
+        4 => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().copied().fold(f64::NEG_INFINITY, f64::max) }),
+        5 => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().copied().fold(f64::INFINITY, f64::min) }),
+        6 => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().product() }),
+        7 => var_sample(&nums).map(|v| Val::Num(v.sqrt())).unwrap_or(Val::Err("#DIV/0!".into())),
+        8 => var_population(&nums).map(|v| Val::Num(v.sqrt())).unwrap_or(Val::Err("#DIV/0!".into())),
+        9 => Val::Num(nums.iter().sum()),
+        10 => var_sample(&nums).map(Val::Num).unwrap_or(Val::Err("#DIV/0!".into())),
+        11 => var_population(&nums).map(Val::Num).unwrap_or(Val::Err("#DIV/0!".into())),
+        12 => median(&nums).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())),
+        13 => mode(&nums).map(Val::Num).unwrap_or(Val::Err("#N/A".into())),
+        14 | 15 => {
+            let k = extra.map(|v| v.trunc()).unwrap_or(0.0);
+            if k < 1.0 || k.fract() != 0.0 {
+                return Val::Err("#VALUE!".into());
+            }
+            let got = if code == 14 { kth_largest(&nums, k as usize) } else { kth_smallest(&nums, k as usize) };
+            got.map(Val::Num).unwrap_or(Val::Err("#NUM!".into()))
+        }
+        16 | 17 | 18 | 19 => {
+            let k = extra.unwrap_or(f64::NAN);
+            if !k.is_finite() || if code == 17 || code == 19 { !(0.0..=4.0).contains(&k) || k.fract() != 0.0 } else { !(0.0..=1.0).contains(&k) } {
+                return Val::Err("#NUM!".into());
+            }
+            if nums.is_empty() {
+                return Val::Err("#NUM!".into());
+            }
+            let list = sorted_nums(&nums);
+            let n = list.len();
+            let pos = match code {
+                16 => (n - 1) as f64 * k,
+                17 => (n - 1) as f64 * k / 4.0,
+                18 => (n + 1) as f64 * k,
+                _ => (n + 1) as f64 * k / 4.0,
+            };
+            if matches!(code, 18 | 19) && !(1.0..=n as f64).contains(&pos) {
+                return Val::Err("#NUM!".into());
+            }
+            let index = if matches!(code, 18 | 19) { pos - 1.0 } else { pos };
+            Val::Num(interp_sorted(&list, index))
+        }
+        _ => Val::Err("#VALUE!".into()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -10614,7 +11015,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "DB", "VDB", "INTRATE", "DISC", "RECEIVED", "PRICEDISC", "TBILLYIELD", "TBILLPRICE", "TBILLEQ", "RRI",
         "COUPDAYBS", "COUPDAYS", "COUPDAYSNC", "COUPNUM", "COUPPCD", "COUPNCD", "ACCRINT", "ACCRINTM", "ISPMT", "PDURATION",
         "PRICE", "YIELD", "DURATION", "MDURATION", "YIELDMAT", "YIELDDISC", "ODDFPRICE", "ODDFYIELD", "DOLLARDE", "DOLLARFR",
-        "MODE.SNGL", "PERCENTRANK.INC", "PERCENTRANK.EXC", "AVERAGEA", "MAXA", "MINA", "PROB", "COVAR", "PEARSON", "ISNONTEXT"
+        "MODE.SNGL", "PERCENTRANK.INC", "PERCENTRANK.EXC", "AVERAGEA", "MAXA", "MINA", "PROB", "COVAR", "PEARSON", "ISNONTEXT",
+        "DGET", "DSUM", "DAVERAGE", "DCOUNT", "DCOUNTA", "DMAX", "DMIN", "SUBTOTAL", "AGGREGATE", "ISOWEEKNUM"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -14371,5 +14773,65 @@ mod tests {
         assert_eq!(ev("ISNONTEXT(\"1\")"), Val::Bool(false));
         assert_eq!(ev("ISNONTEXT(1/0)"), Val::Bool(false));
         assert_eq!(ev("ISNONTEXT(C10)"), Val::Bool(true));
+    }
+
+    #[test]
+    fn eval_database_aggregate_iso_phase15() {
+        let s = session(vec![
+            (0, 0, json!("Name"), None), (0, 1, json!("Score"), None), (0, 2, json!("Group"), None),
+            (1, 0, json!("Alice"), None), (1, 1, json!(10), None), (1, 2, json!("red"), None),
+            (2, 0, json!("Bob"), None), (2, 1, json!(20), None), (2, 2, json!("blue"), None),
+            (3, 0, json!("Cara"), None), (3, 1, json!(20), None), (3, 2, json!("red"), None),
+            (4, 0, json!("Dan"), None), (4, 1, json!(30), None), (4, 2, json!("blue"), None),
+            (0, 4, json!("Group"), None), (1, 4, json!("red"), None),
+            (0, 5, json!("Name"), None), (1, 5, json!("B*"), None),
+            (0, 6, json!("Group"), None), (0, 7, json!("Score"), None),
+            (1, 6, json!("red"), None), (1, 7, json!(">=20"), None),
+            (2, 6, json!("blue"), None), (2, 7, json!("<=20"), None),
+            (1, 10, json!(10), None), (2, 10, json!(0), Some("=1/0".into())), (3, 10, json!(30), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-10;
+
+        // 数据库：字段名/列号、通配符、多条件 OR 与单记录 DGET。
+        assert!(close(ev("DCOUNT(A1:C5,\"Score\",E1:E2)").as_num(), 2.0), "DCOUNT={:?}", ev("DCOUNT(A1:C5,\"Score\",E1:E2)"));
+        assert!(close(ev("DCOUNT(A1:C5,2,E1:E2)").as_num(), 2.0));
+        assert!(close(ev("DCOUNTA(A1:C5,\"Name\",E1:E2)").as_num(), 2.0));
+        assert!(close(ev("DSUM(A1:C5,\"Score\",E1:E2)").as_num(), 30.0));
+        assert!(close(ev("DAVERAGE(A1:C5,\"Score\",E1:E2)").as_num(), 15.0));
+        assert!(close(ev("DMAX(A1:C5,\"Score\",E1:E2)").as_num(), 20.0));
+        assert!(close(ev("DMIN(A1:C5,\"Score\",E1:E2)").as_num(), 10.0));
+        assert!(close(ev("DGET(A1:C5,\"Score\",F1:F2)").as_num(), 20.0));
+        assert!(close(ev("DAVERAGE(A1:C5,\"Score\",G1:H3)").as_num(), 20.0));
+        assert_eq!(ev("DGET(A1:C5,\"Score\",E1:E2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("DGET(A1:C5,\"Name\",E1:E2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("DSUM(A1:C5,\"Score\",E1:E2)").as_num(), 30.0);
+        assert_eq!(ev("DSUM(A1:C5,\"Missing\",E1:E2)"), Val::Err("#VALUE!".into()));
+
+        // SUBTOTAL：真实空白不计入 COUNT/COUNTA，样本/总体统计分开。
+        assert!(close(ev("SUBTOTAL(1,B2:B6)").as_num(), 20.0));
+        assert!(close(ev("SUBTOTAL(2,B2:B6)").as_num(), 4.0));
+        assert!(close(ev("SUBTOTAL(3,B2:B6)").as_num(), 4.0));
+        assert!(close(ev("SUBTOTAL(4,B2:B6)").as_num(), 30.0));
+        assert!(close(ev("SUBTOTAL(5,B2:B6)").as_num(), 10.0));
+        assert!(close(ev("SUBTOTAL(6,B2:B6)").as_num(), 120000.0));
+        assert!(close(ev("SUBTOTAL(9,B2:B6)").as_num(), 200.0 / 3.0));
+        assert!(close(ev("SUBTOTAL(10,B2:B6)").as_num(), 50.0));
+        assert_eq!(ev("SUBTOTAL(12,B2:B6)"), Val::Err("#VALUE!".into()));
+
+        // AGGREGATE：options=6 忽略错误；数组形式提供 k。
+        assert!(close(ev("AGGREGATE(9,6,K2:K4)").as_num(), 40.0));
+        assert_eq!(ev("AGGREGATE(9,0,K2:K4)"), Val::Err("#DIV/0!".into()));
+        assert!(close(ev("AGGREGATE(14,6,K2:K4,2)").as_num(), 10.0));
+        assert!(close(ev("AGGREGATE(15,6,K2:K4,1)").as_num(), 10.0));
+        assert!(close(ev("AGGREGATE(16,6,B2:B5,0.5)").as_num(), 20.0), "AGG16={:?}", ev("AGGREGATE(16,6,B2:B5,0.5)"));
+        assert_eq!(ev("AGGREGATE(18,6,B2:B5,0.1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("AGGREGATE(15,6,K2:K4)"), Val::Err("#VALUE!".into()));
+
+        // ISO 周：跨年周属于上一 ISO 年；2024-12-30 属于 2025 年第 1 周。
+        assert!(close(ev("ISOWEEKNUM(DATE(2026,1,1))").as_num(), 1.0));
+        assert!(close(ev("ISOWEEKNUM(DATE(2021,1,1))").as_num(), 53.0));
+        assert!(close(ev("ISOWEEKNUM(DATE(2024,12,30))").as_num(), 1.0));
     }
 }

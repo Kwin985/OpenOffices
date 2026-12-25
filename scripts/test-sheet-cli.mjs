@@ -79,10 +79,10 @@ async function makeLookupXlsx() {
   const bc = (ref, b) => `<c r="${ref}" t="b"><v>${b ? 1 : 0}</v></c>`
   const row = (r, inner) => `<row r="${r}">${inner}</row>`
   const cells = [
-    row(1, sc('A1', 'Apple') + nc('B1', 10) + sc('C1', 'red') + sc('D1', 'Apple') + sc('E1', 'Banana') + sc('F1', 'Cherry') + nc('G1', 1) + nc('H1', 2) + nc('I1', 10) + nc('J1', 0.25)),
-    row(2, sc('A2', 'Banana') + nc('B2', 20) + sc('C2', 'yellow') + nc('D2', 10) + nc('E2', 20) + nc('F2', 30) + nc('G2', 2) + nc('H2', 4) + bc('I2', true) + nc('J2', 0.75)),
-    row(3, sc('A3', 'Cherry') + nc('B3', 30) + sc('C3', 'red') + sc('D3', 'red') + sc('E3', 'yellow') + sc('F3', 'red') + nc('G3', 2) + nc('H3', 4) + sc('I3', '5')),
-    row(4, nc('G4', 4) + nc('H4', 8) + sc('I4', 'abc')),
+    row(1, sc('A1', 'Apple') + nc('B1', 10) + sc('C1', 'red') + sc('D1', 'Apple') + sc('E1', 'Banana') + sc('F1', 'Cherry') + nc('G1', 1) + nc('H1', 2) + nc('I1', 10) + nc('J1', 0.25) + sc('K1', 'Name') + sc('L1', 'Score') + sc('M1', 'Group') + sc('O1', 'Group') + sc('Q1', 'Name') + sc('R1', 'Group') + sc('S1', 'Score') + sc('T1', 'Group')),
+    row(2, sc('A2', 'Banana') + nc('B2', 20) + sc('C2', 'yellow') + nc('D2', 10) + nc('E2', 20) + nc('F2', 30) + nc('G2', 2) + nc('H2', 4) + bc('I2', true) + nc('J2', 0.75) + sc('K2', 'Alice') + nc('L2', 10) + sc('M2', 'red') + sc('O2', 'red') + sc('Q2', 'B*') + sc('R2', 'red') + sc('S2', '>=20') + sc('T2', 'green') + nc('U2', 10)),
+    row(3, sc('A3', 'Cherry') + nc('B3', 30) + sc('C3', 'red') + sc('D3', 'red') + sc('E3', 'yellow') + sc('F3', 'red') + nc('G3', 2) + nc('H3', 4) + sc('I3', '5') + sc('K3', 'Bob') + nc('L3', 20) + sc('M3', 'blue') + sc('R3', 'blue') + sc('S3', '&lt;=20') + `<c r="U3"><f>1/0</f><v>0</v></c>`),
+    row(4, nc('G4', 4) + nc('H4', 8) + sc('I4', 'abc') + sc('K4', 'Cara') + nc('L4', 20) + sc('M4', 'red') + nc('U4', 30)),
     row(5, nc('G5', 8) + nc('H5', 10) + bc('I5', false)),
   ].join('')
   z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>${cells}</sheetData></worksheet>`)
@@ -148,7 +148,7 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 390 枚', fnList.length >= 390, `实得 ${fnList.length}`)
+  check('functions 扩到 400 枚', fnList.length >= 400, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
   check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH/XLOOKUP', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH', 'XLOOKUP'].every((x) => fnList.includes(x)))
   check('functions 含日期时间补全 TIME/HOUR/MINUTE/SECOND/TODAY/NOW/WEEKNUM/NETWORKDAYS/WORKDAY/YEARFRAC', ['TIME', 'HOUR', 'MINUTE', 'SECOND', 'TODAY', 'NOW', 'WEEKNUM', 'NETWORKDAYS', 'WORKDAY', 'YEARFRAC'].every((x) => fnList.includes(x)))
@@ -176,6 +176,7 @@ if (binExists) {
   check('functions 含方向57 付息日历/应计利息', ['COUPDAYBS', 'COUPDAYS', 'COUPDAYSNC', 'COUPNUM', 'COUPPCD', 'COUPNCD', 'ACCRINT', 'ACCRINTM', 'ISPMT', 'PDURATION'].every((x) => fnList.includes(x)))
   check('functions 含方向58 固定收益证券', ['PRICE', 'YIELD', 'DURATION', 'MDURATION', 'YIELDMAT', 'YIELDDISC', 'ODDFPRICE', 'ODDFYIELD', 'DOLLARDE', 'DOLLARFR'].every((x) => fnList.includes(x)))
   check('functions 含方向59 统计兼容族', ['MODE.SNGL', 'PERCENTRANK.INC', 'PERCENTRANK.EXC', 'AVERAGEA', 'MAXA', 'MINA', 'PROB', 'COVAR', 'PEARSON', 'ISNONTEXT'].every((x) => fnList.includes(x)))
+  check('functions 含方向60 数据库/聚合/ISO周', ['DGET', 'DSUM', 'DAVERAGE', 'DCOUNT', 'DCOUNTA', 'DMAX', 'DMIN', 'SUBTOTAL', 'AGGREGATE', 'ISOWEEKNUM'].every((x) => fnList.includes(x)))
   check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
   check('functions 含多条件聚合 COUNTIFS/SUMIFS/AVERAGEIF', ['COUNTIFS', 'SUMIFS', 'AVERAGEIF'].every((x) => fnList.includes(x)))
   check('functions 含文本族 FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T', ['FIND', 'SEARCH', 'SUBSTITUTE', 'REPLACE', 'REPT', 'EXACT', 'TEXTJOIN', 'T'].every((x) => fnList.includes(x)))
@@ -1211,6 +1212,29 @@ if (binExists) {
   check('ISNONTEXT 错误为假', evalLf('=ISNONTEXT(1/0)') === false)
   check('ISNONTEXT 空白为真', evalLf('=ISNONTEXT(I10)') === true)
   check('AVERAGEA 空集 #DIV/0!', evalLf('=AVERAGEA("abc")')?.error === '#DIV/0!')
+
+  // --- v0.417 方向60：数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数 ---
+  check('DCOUNT 数值字段计数', evalLf('=DCOUNT(K1:M4,"Score",O1:O2)') === 2)
+  check('DCOUNT 数字列号', evalLf('=DCOUNT(K1:M4,2,O1:O2)') === 2)
+  check('DCOUNTA 非空字段计数', evalLf('=DCOUNTA(K1:M4,"Name",O1:O2)') === 2)
+  check('DSUM 条件求和', evalLf('=DSUM(K1:M4,"Score",O1:O2)') === 30)
+  check('DAVERAGE 条件均值', evalLf('=DAVERAGE(K1:M4,"Score",O1:O2)') === 15)
+  check('DMAX 条件最大值', evalLf('=DMAX(K1:M4,"Score",O1:O2)') === 20)
+  check('DMIN 条件最小值', evalLf('=DMIN(K1:M4,"Score",O1:O2)') === 10)
+  check('DGET 通配符单记录', evalLf('=DGET(K1:M4,"Score",Q1:Q2)') === 20)
+  check('数据库多行条件 OR', evalLf('=DAVERAGE(K1:M4,"Score",R1:S3)') === 20)
+  check('DGET 多条记录 #NUM!', evalLf('=DGET(K1:M4,"Score",O1:O2)')?.error === '#NUM!')
+  check('DGET 无记录 #VALUE!', evalLf('=DGET(K1:M4,"Score",T1:T2)')?.error === '#VALUE!')
+  check('SUBTOTAL 均值', evalLf('=SUBTOTAL(1,B2:B5)') === 25)
+  check('SUBTOTAL COUNT 忽略空白', evalLf('=SUBTOTAL(2,B2:B6)') === 2)
+  check('SUBTOTAL 样本方差', closeM(evalLf('=SUBTOTAL(9,B2:B5)'), 50))
+  check('SUBTOTAL 非法代码 #VALUE!', evalLf('=SUBTOTAL(12,B2:B5)')?.error === '#VALUE!')
+  check('AGGREGATE 忽略错误求和', evalLf('=AGGREGATE(9,6,U2:U4)') === 40)
+  check('AGGREGATE 不忽略错误', evalLf('=AGGREGATE(9,0,10,1/0,30)')?.error === '#DIV/0!')
+  check('AGGREGATE LARGE 数组形式', evalLf('=AGGREGATE(14,6,U2:U4,2)') === 10)
+  check('AGGREGATE PERCENTILE.INC', evalLf('=AGGREGATE(16,6,B2:B5,0.5)') === 25)
+  check('ISOWEEKNUM 2026-01-01', evalLf('=ISOWEEKNUM(DATE(2026,1,1))') === 1)
+  check('ISOWEEKNUM 跨年属于第53周', evalLf('=ISOWEEKNUM(DATE(2021,1,1))') === 53)
 
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()
