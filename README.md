@@ -11025,6 +11025,16 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **日期**：`ISOWEEKNUM` 按 ISO 8601 周计算，跨年日期可归属上一 ISO 年的第 52/53 周。
 - **诚实边界**：当前求值器没有行隐藏元数据与嵌套 SUBTOTAL/AGGREGATE 来源标记，因此 101～111、隐藏行选项和嵌套忽略按普通引用处理；数据库条件不实现表达式型条件、外部数据库连接或三维引用。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_aggregate_iso_phase15`；`cargo test --lib` **253 passed + 15 ignored**；`test-sheet-cli.mjs` **1082/1082（1060+22）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 391.8s；docx 保真 1419.7s；pptx 87.1s；docx/xlsx/ODS 往返、Rust、命令层与五本账复位均通过）。函数目录 390→400。五本账 md5 未动，版本四枚仍 0.356.0。
+## 发行说明：v0.418 —— 对标 GridCraft 方向 61：统计推断、A 系列兼容与 XMATCH（本轮不占版本号）
+
+本轮补 10 枚函数，函数 400 → 410（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **A 系列**：`STDEVA`/`STDEVPA`/`VARA`/`VARPA` 复用既有 A 系列参数口径，直接参数计入数字文本与逻辑值，区域只额外计入逻辑值；样本与总体分母分别为 n−1/n。
+- **统计检验**：`Z.TEST(array,x,[sigma])` 按 `1−Φ((x̄−x)/(σ/√n))` 返回单尾概率；`T.TEST` 覆盖成对、等方差与 Welch 三种检验，单尾使用非负 t 统计量；`F.TEST(array1,array2)` 按 Excel 只接受两参并始终返回双尾概率 `2·min(P(F≤f),P(F≥f))`；`CHISQ.TEST` 支持一维与二维列联表，二维自由度为 `(r−1)(c−1)`。
+- **查找与逆分布**：`XMATCH` 支持精确、下一个较小/较大项、通配符和反向搜索，二维区域按行优先展平；`WEIBULL.INV(p,alpha,beta)` 返回 `beta·[-ln(1−p)]^(1/alpha)`。
+- **诚实边界**：统计检验只取数字格并传播原错误；Z.TEST 空数组返回 #N/A，省略 sigma 时至少需要两点；F.TEST 多余参数按 #VALUE!；XMATCH 的二分搜索模式按线性结果处理，不实现动态数组溢出；WEIBULL.INV 拒绝 p=1 与非正形状/尺度。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_statistical_inference_phase16`；`cargo test --lib` **254 passed + 15 ignored**；`test-sheet-cli.mjs` **1114/1114（1082+32）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 234.5s；docx 保真 356.6s；pptx 76.6s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 400→410，五本账 md5 未动，版本四枚仍 0.356.0。
+
 ## 发行说明：v0.416 —— 对标 GridCraft 方向 59：统计兼容族与 A 系列口径（本轮不占版本号）
 
 本轮补 10 枚统计函数，函数 380 → 390（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。

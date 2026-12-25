@@ -2012,6 +2012,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：区间下界/上界取 floor，要求 0≤lo≤hi；二项额外要求 hi≤n；泊松 λ=0 单独处理；置信度 alpha 必须在 (0,1)，CONFIDENCE.T 要求 n≥2。别名不引入数组广播或区间缩放语义。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8` 与 19 条 CLI 用例，覆盖逆函数回代、新旧别名一致、闭区间概率、零概率特判和错误码；函数计数 320→330。同时修复 v0.409 README 遗留的 LIB/CLI 占位与断言增量计数。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 七十三、v0.418：统计推断、A 系列兼容、XMATCH 与 WEIBULL.INV（方向 61）
+
+- **落地**：补 `STDEVA`/`STDEVPA`/`VARA`/`VARPA`、`Z.TEST`/`T.TEST`/`F.TEST`/`CHISQ.TEST`、`XMATCH`、`WEIBULL.INV`，函数 400→410，命令 51 条不变。
+- **实现**：A 系列复用直接参数/区域两套口径；Z.TEST 按 `array,x,[sigma]` 计算单尾概率；T.TEST 覆盖成对、等方差与 Welch 检验；F.TEST 按 Excel 两参语法始终返回双尾概率；CHISQ.TEST 按一维/二维自由度计算右尾；XMATCH 支持精确、近似、通配符、反向搜索与二维行优先展平；WEIBULL.INV 用对数逆变换。
+- **诚实边界**：统计检验只取数字格并传播错误；Z.TEST 空数组 #N/A、省略 sigma 时少于两点 #DIV/0!；F.TEST 多余参数 #VALUE!；XMATCH 二分模式按线性结果处理，不实现动态数组；WEIBULL.INV 拒绝 p=1 与非正形状/尺度。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_statistical_inference_phase16` 与 32 条 CLI 增量断言，覆盖微软 T.TEST/F.TEST 样例、Z.TEST 参数顺序与空集、卡方一维自由度、XMATCH 近似/反向/二维和 WEIBULL 边界；Rust 254 passed+15ig，CLI 1114/1114（1082+32），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 234.5s；docx 保真 356.6s；pptx 76.6s；三本往返、Rust、命令层与五本账复位均通过）。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 七十二、v0.417：数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数（方向 60）
 
 - **落地**：补 `DGET`/`DSUM`/`DAVERAGE`/`DCOUNT`/`DCOUNTA`/`DMAX`/`DMIN`、`SUBTOTAL`、`AGGREGATE`、`ISOWEEKNUM`，函数 390→400，命令 51 条不变。
