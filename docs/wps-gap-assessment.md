@@ -2012,6 +2012,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：区间下界/上界取 floor，要求 0≤lo≤hi；二项额外要求 hi≤n；泊松 λ=0 单独处理；置信度 alpha 必须在 (0,1)，CONFIDENCE.T 要求 n≥2。别名不引入数组广播或区间缩放语义。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8` 与 19 条 CLI 用例，覆盖逆函数回代、新旧别名一致、闭区间概率、零概率特判和错误码；函数计数 320→330。同时修复 v0.409 README 遗留的 LIB/CLI 占位与断言增量计数。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 七十、v0.415：固定收益证券与小数报价（方向 58）
+
+- **落地**：补 `PRICE`/`YIELD`、`DURATION`/`MDURATION`、`YIELDMAT`/`YIELDDISC`、`ODDFPRICE`/`ODDFYIELD`、`DOLLARDE`/`DOLLARFR`，函数 370→380，命令 51 条不变。
+- **实现**：常规债券以到期日锚定付息计划，按 DSC/E + 期数折现并扣除 A/E 应计利息；收益率在 (−frequency, +∞) 单调区间二分反解；ODDF 以 issue/first_coupon 为锚，按实际付息期数折算票息；久期按现金流现值加权，修正久期再除以 1+y/frequency。
+- **诚实边界**：频率限 1/2/4/12；不规则计划不推断交易所复杂假期历；收益率必须大于 −frequency；YIELDMAT/YIELDDISC 的 rate 参数按 Excel 保留并校验但不参与公式。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_finance_bond_price_yield_phase13` 与 CLI 用例，覆盖平价回代、久期、贴现分母、不规则票息、小数报价及错误码；函数计数 370→380；Rust 251 passed+15ig，CLI 1039/1039，check-all 11/13（干净树 wmic 黑名单、docx 保真 1800s 超时；docx 单跑 1m27s 通过，pptx/往返账/Rust/命令层与五本账复位通过），工作树 tsc/vite exit 0。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 六十九、v0.414：付息日历与应计利息（方向 57）
 
 - **落地**：补 `COUPDAYBS`/`COUPDAYS`/`COUPDAYSNC`/`COUPNUM`/`COUPPCD`/`COUPNCD`、`ACCRINT`/`ACCRINTM`、`ISPMT`、`PDURATION`，函数 360→370，命令 51 条不变。

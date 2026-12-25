@@ -25,7 +25,7 @@
 | [docs/ledger/14-odt-b51.md](docs/ledger/14-odt-b51.md) | 1 节：私有区符面在屏上到底有没有墨的前置实测 b51（只量不改产品） | 28 | 42,167 |
 | [docs/ledger/15-odt-b51i.md](docs/ledger/15-odt-b51i.md) | 1 节：私有区符面「字符被拒而整口吞专账」的落点实现 b51i（实现轮：窄口径三处） | 28 | 46,955 |
 | [docs/ledger/16-odt-b52.md](docs/ledger/16-odt-b52.md) | 1 节：专字规则与私有区符面的纸面那一半前置 b52（只量不改产品） | 15 | 23,704 |
-| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 320 | 231,097 |
+| [docs/architecture.md](docs/architecture.md) | 架构：模块图 + 各层职责 + 逐轮就地改口 | 321 | 231,609 |
 | [docs/roadmap.md](docs/roadmap.md) | 路线图：未勾 455 枚 / 已勾 178 枚 | 1,729 | 383,303 |
 
 > 各册正文里的 `@10027`、`README 新增本节 @8304` 那类行号引用指的是拆分前的 README，如今按节名定位；读数、判据、押错点名本身一字未动。
@@ -11013,6 +11013,17 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **置信半宽**：`CONFIDENCE.NORM` 用正态双侧分位；`CONFIDENCE.T` 由 beta 反变换求 t 分位，再乘 sd/√n。
 - **诚实边界**：区间端点取 floor 且要求 0≤lo≤hi，二项另要求 hi≤n；lambda=0 与 p=0/1 走特判；alpha∈(0,1)，CONFIDENCE.T 要求 n≥2。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8`；全量 `cargo test --lib` 246 passed + 15 ignored；CLI 936/936（916+21 条断言，函数计数 330）；`check-all --skip-slow` 12/13（唯一红项为干净树门禁：沙箱拦 wmic.exe，工作树 tsc --noEmit/vite build 均 exit 0；主门禁在 docx 保真通过后中止，pptx 保真、docx 往返、xlsx 往返、ODS 往返均单独补跑通过，xlsx 65/65、ODS 14/14 保留；五本账 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
+
+## 发行说明：v0.415 —— 对标 GridCraft 方向 58：固定收益证券与小数报价（本轮不占版本号）
+
+本轮补 10 枚财务函数，函数 370 → 380（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **价格与收益率**：`PRICE`/`YIELD` 处理常规固定付息债券；`ODDFPRICE`/`ODDFYIELD` 处理不规则首末期，按实际付息期数折算票息。
+- **久期**：`DURATION` 返回按年计的 Macaulay 久期，`MDURATION` 返回修正久期。
+- **贴现收益率**：`YIELDMAT` 以投资额为分母，`YIELDDISC` 以赎回额为分母，支持既有五种日计数基期。
+- **小数报价**：`DOLLARDE` 将分数部分除以分母转为小数，`DOLLARFR` 反向转换；分母先截断为整数。
+- **诚实边界**：付息频率限 1/2/4/12；结算日须在发行日与到期日之间；不规则计划以 issue 与 first_coupon 为锚，不推断交易所复杂假期历；收益率须大于 −frequency。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_finance_bond_price_yield_phase13`；`cargo test --lib` **251 passed + 15 ignored**；`test-sheet-cli.mjs` **1039/1039（1021+18）**；`check-all --skip-slow` **11/13**（干净树 wmic 黑名单 + docx 保真 1800s 超时；docx 单跑 1m27s 通过 99.0%/98.4%；pptx、往返账、Rust、命令层端到端与五本账复位通过；工作树 tsc/vite exit 0）。函数目录 370→380。五本账 md5 未动，版本四枚仍 0.356.0。
 
 ## 发行说明：v0.414 —— 对标 GridCraft 方向 57：付息日历与应计利息（本轮不占版本号）
 
