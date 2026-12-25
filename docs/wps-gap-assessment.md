@@ -2012,6 +2012,12 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：区间下界/上界取 floor，要求 0≤lo≤hi；二项额外要求 hi≤n；泊松 λ=0 单独处理；置信度 alpha 必须在 (0,1)，CONFIDENCE.T 要求 n≥2。别名不引入数组广播或区间缩放语义。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8` 与 19 条 CLI 用例，覆盖逆函数回代、新旧别名一致、闭区间概率、零概率特判和错误码；函数计数 320→330。同时修复 v0.409 README 遗留的 LIB/CLI 占位与断言增量计数。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 七十二、v0.417：数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数（方向 60）
+
+- **落地**：补 `DGET`/`DSUM`/`DAVERAGE`/`DCOUNT`/`DCOUNTA`/`DMAX`/`DMIN`、`SUBTOTAL`、`AGGREGATE`、`ISOWEEKNUM`，函数 390→400，命令 51 条不变。
+- **实现**：数据库函数以首行字段名映射条件区，字段支持名称或 1 基列号；条件区多行 OR、同行多列 AND，支持比较运算符、`*`/`?` 通配符与 `~` 转义。SUBTOTAL 覆盖 11 种基础聚合及 101～111 别名；AGGREGATE 覆盖 19 种代码、0～7 选项和数组形式 k 参数；ISOWEEKNUM 通过周四所在 ISO 年计算周号。
+- **诚实边界**：当前载荷没有行隐藏元数据和嵌套聚合来源标记，101～111、隐藏行选项与嵌套忽略按普通引用处理；数据库条件不支持表达式型条件、外部连接或三维引用。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_database_aggregate_iso_phase15` 与 22 条 CLI 用例，覆盖字段名/列号、通配符、OR/AND、DGET 单记录、空白计数、错误忽略、百分位与跨年 ISO 周；函数计数 390→400；Rust 253 passed+15ig，CLI 1082/1082，check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 391.8s；docx 保真 1419.7s；pptx 87.1s；docx/xlsx/ODS 往返、Rust、命令层与五本账复位均通过）。五本账 md5 未动，版本四枚保持 0.356.0。
 ## 七十一、v0.416：统计兼容族与 A 系列口径（方向 59）
 
 - **落地**：补 `MODE.SNGL`、`PERCENTRANK.INC`/`PERCENTRANK.EXC`、`AVERAGEA`/`MAXA`/`MINA`、`PROB`、`COVAR`、`PEARSON`、`ISNONTEXT`，函数 380→390，命令 51 条不变。

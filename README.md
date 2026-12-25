@@ -11014,6 +11014,17 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：区间端点取 floor 且要求 0≤lo≤hi，二项另要求 hi≤n；lambda=0 与 p=0/1 走特判；alpha∈(0,1)，CONFIDENCE.T 要求 n≥2。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8`；全量 `cargo test --lib` 246 passed + 15 ignored；CLI 936/936（916+21 条断言，函数计数 330）；`check-all --skip-slow` 12/13（唯一红项为干净树门禁：沙箱拦 wmic.exe，工作树 tsc --noEmit/vite build 均 exit 0；主门禁在 docx 保真通过后中止，pptx 保真、docx 往返、xlsx 往返、ODS 往返均单独补跑通过，xlsx 65/65、ODS 14/14 保留；五本账 md5 未动）。版本四枚仍 0.356.0（房规：新增能力轮不占版本号）。
 
+## 发行说明：v0.417 —— 对标 GridCraft 方向 60：数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数（本轮不占版本号）
+
+本轮补 10 枚函数，函数 390 → 400（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **数据库族**：`DGET`/`DSUM`/`DAVERAGE`/`DCOUNT`/`DCOUNTA`/`DMAX`/`DMIN` 以数据库首行作字段名，字段可用名称或 1 基列号；`DGET` 严格返回单条记录。
+- **条件区**：多行条件之间为 OR，同一行多列之间为 AND；支持 `=`、`<>`、`>`、`>=`、`<`、`<=` 与 `*`/`?` 通配符及 `~` 转义，文本比较不区分大小写。
+- **SUBTOTAL**：覆盖 1～11 与 101～111 代码；真实空白不计入 COUNT/COUNTA，样本与总体标准差/方差分开。
+- **AGGREGATE**：覆盖 1～19 聚合代码及 0～7 选项，支持忽略错误与 LARGE/SMALL/PERCENTILE/QUARTILE 的数组形式。
+- **日期**：`ISOWEEKNUM` 按 ISO 8601 周计算，跨年日期可归属上一 ISO 年的第 52/53 周。
+- **诚实边界**：当前求值器没有行隐藏元数据与嵌套 SUBTOTAL/AGGREGATE 来源标记，因此 101～111、隐藏行选项和嵌套忽略按普通引用处理；数据库条件不实现表达式型条件、外部数据库连接或三维引用。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_database_aggregate_iso_phase15`；`cargo test --lib` **253 passed + 15 ignored**；`test-sheet-cli.mjs` **1082/1082（1060+22）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 391.8s；docx 保真 1419.7s；pptx 87.1s；docx/xlsx/ODS 往返、Rust、命令层与五本账复位均通过）。函数目录 390→400。五本账 md5 未动，版本四枚仍 0.356.0。
 ## 发行说明：v0.416 —— 对标 GridCraft 方向 59：统计兼容族与 A 系列口径（本轮不占版本号）
 
 本轮补 10 枚统计函数，函数 380 → 390（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
