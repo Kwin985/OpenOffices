@@ -2012,6 +2012,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：区间下界/上界取 floor，要求 0≤lo≤hi；二项额外要求 hi≤n；泊松 λ=0 单独处理；置信度 alpha 必须在 (0,1)，CONFIDENCE.T 要求 n≥2。别名不引入数组广播或区间缩放语义。
 - **守卫**：新增 Rust 单测 `eval_stats_dist_ranges_phase8` 与 19 条 CLI 用例，覆盖逆函数回代、新旧别名一致、闭区间概率、零概率特判和错误码；函数计数 320→330。同时修复 v0.409 README 遗留的 LIB/CLI 占位与断言增量计数。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 七十一、v0.416：统计兼容族与 A 系列口径（方向 59）
+
+- **落地**：补 `MODE.SNGL`、`PERCENTRANK.INC`/`PERCENTRANK.EXC`、`AVERAGEA`/`MAXA`/`MINA`、`PROB`、`COVAR`、`PEARSON`、`ISNONTEXT`，函数 380→390，命令 51 条不变。
+- **实现**：A 系列直接参数计入数字文本与逻辑值，区域只额外计入逻辑值，文本/空白忽略且错误传播；PERCENTRANK.INC 使用 (n−1) 分母，EXC 使用 (n+1) 分母并拒绝端点；PROB 按闭区间加权并校验概率和；COVAR 与 COVARIANCE.P 同口径，PEARSON 与 CORREL 同口径。
+- **诚实边界**：百分位排名只取数字格，有效位截断；EXC 少于两点或落在端点报 #NUM!；PROB 概率须在 [0,1]、总和须为 1（容差 1e−12），区间倒置报 #NUM!；ISNONTEXT 对空白为真、错误为假。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_stats_compatibility_phase14` 与 CLI 用例，覆盖直接参数/区域差异、INC/EXC 插值与端点、概率加权、总体协差、别名和错误码；函数计数 380→390；Rust 252 passed+15ig，CLI 1060/1060，check-all **13/13 全绿**（干净树 tsc/vite 170.2s；docx 保真 561.0s；pptx 67.6s；三本往返、Rust、命令层与五本账复位均通过）。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 七十、v0.415：固定收益证券与小数报价（方向 58）
 
 - **落地**：补 `PRICE`/`YIELD`、`DURATION`/`MDURATION`、`YIELDMAT`/`YIELDDISC`、`ODDFPRICE`/`ODDFYIELD`、`DOLLARDE`/`DOLLARFR`，函数 370→380，命令 51 条不变。
