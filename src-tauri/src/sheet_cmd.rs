@@ -5532,6 +5532,9 @@ impl<'a> Parser<'a> {
                 if p == 0.0 { return Ok(Val::Num(0.0)); }
                 Ok(Val::Num(beta * (-(1.0 - p).ln()).powf(1.0 / alpha)))
             }
+            // --- v0.419 现代标量：π 三角、含重复组合/排列、总体矩、回归标准误与 URL 编码 ---
+            "PERCENTOF" | "SINPI" | "COSPI" | "TANPI" | "COMBINA" | "PERMUTATIONA"
+            | "STEYX" | "SKEW.P" | "KURT.P" | "ENCODEURL" => Ok(eval_modern_scalar(&u, &args)),
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -5743,6 +5746,204 @@ fn eval_xmatch(args: &[Arg]) -> Val {
         if let Some((i, _)) = best { return Val::Num((i + 1) as f64); }
     }
     Val::Err("#N/A".into())
+}
+
+/// v0.419：现代统计函数的参数口径。直接标量计数字文本与逻辑值；区域只计数字，
+/// 文本/逻辑/真实空白忽略；错误沿原错误码传播。
+fn modern_stat_values(args: &[Arg]) -> Result<Vec<f64>, Val> {
+    let mut out = Vec::new();
+    for arg in args {
+        match arg {
+            Arg::Scalar(Val::Err(e)) => return Err(Val::Err(e.clone())),
+            Arg::Scalar(Val::Str(s)) => match s.parse::<f64>() {
+                Ok(v) if v.is_finite() => out.push(v),
+                Ok(_) => return Err(Val::Err("#NUM!".into())),
+                Err(_) => return Err(Val::Err("#VALUE!".into())),
+            },
+            Arg::Scalar(v) => out.push(v.as_num()),
+            Arg::Range(r) => {
+                for (i, v) in r.vals.iter().enumerate() {
+                    if r.blanks.get(i).copied().unwrap_or(false) { continue; }
+                    match v {
+                        Val::Err(e) => return Err(Val::Err(e.clone())),
+                        Val::Num(n) if n.is_finite() => out.push(*n),
+                        Val::Num(_) => return Err(Val::Err("#NUM!".into())),
+                        Val::Str(_) | Val::Bool(_) => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// STEYX 的成对取数：保持原位置配对，双方都有效才计入；区域维度不同或展平长度不同 #N/A。
+fn modern_stat_pairs(a: &Arg, b: &Arg) -> Result<Vec<(f64, f64)>, Val> {
+    if let (Arg::Range(ra), Arg::Range(rb)) = (a, b) {
+        if ra.rows != rb.rows || ra.cols != rb.cols { return Err(Val::Err("#N/A".into())); }
+    }
+    let va = a.vals();
+    let vb = b.vals();
+    if va.len() != vb.len() { return Err(Val::Err("#N/A".into())); }
+    let value = |arg: &Arg, i: usize, v: &Val| -> Result<Option<f64>, Val> {
+        if let Arg::Range(r) = arg {
+            if r.blanks.get(i).copied().unwrap_or(false) { return Ok(None); }
+        }
+        match v {
+            Val::Err(e) => Err(Val::Err(e.clone())),
+            Val::Num(n) if n.is_finite() => Ok(Some(*n)),
+            Val::Num(_) => Err(Val::Err("#NUM!".into())),
+            Val::Str(s) if matches!(arg, Arg::Scalar(_)) => match s.parse::<f64>() {
+                Ok(n) if n.is_finite() => Ok(Some(n)),
+                Ok(_) => Err(Val::Err("#NUM!".into())),
+                Err(_) => Err(Val::Err("#VALUE!".into())),
+            },
+            Val::Str(_) => Ok(None),
+            Val::Bool(_) if matches!(arg, Arg::Scalar(_)) => Ok(Some(v.as_num())),
+            Val::Bool(_) => Ok(None),
+        }
+    };
+    let mut out = Vec::new();
+    for i in 0..va.len() {
+        if let (Some(x), Some(y)) = (value(a, i, &va[i])?, value(b, i, &vb[i])?) { out.push((x, y)); }
+    }
+    Ok(out)
+}
+
+fn modern_scalar_number(arg: &Arg) -> Result<f64, Val> {
+    match &arg.scalar() {
+        Val::Err(e) => Err(Val::Err(e.clone())),
+        Val::Str(s) => match s.parse::<f64>() {
+            Ok(v) if v.is_finite() => Ok(v),
+            Ok(_) => Err(Val::Err("#NUM!".into())),
+            Err(_) => Err(Val::Err("#VALUE!".into())),
+        },
+        v => num_strict(Some(v)).ok_or_else(|| Val::Err("#VALUE!".into())),
+    }
+}
+
+/// SINPI/COSPI/TANPI：先按 π 的周期化简，整数与半整数走精确分支，避免 sin(π) 的浮点残差。
+fn modern_pi_trig(name: &str, x: f64) -> Val {
+    let n = x.floor();
+    let f = x - n;
+    if name == "TANPI" {
+        if f == 0.5 { return Val::Err("#NUM!".into()); }
+        return Val::Num(match f {
+            0.0 => 0.0,
+            0.25 => 1.0,
+            0.75 => -1.0,
+            _ => (std::f64::consts::PI * f).tan(),
+        });
+    }
+    // sin/cos 的周期是 2：整数部分为奇数时变号；TANPI 周期为 1，不需要此符号。
+    let sign = if n.rem_euclid(2.0) == 0.0 { 1.0 } else { -1.0 };
+    if name == "SINPI" {
+        return Val::Num(match f {
+            0.0 => 0.0,
+            0.5 => sign,
+            _ => sign * (std::f64::consts::PI * f).sin(),
+        });
+    }
+    Val::Num(match f {
+        0.0 => sign,
+        0.5 => 0.0,
+        _ => sign * (std::f64::consts::PI * f).cos(),
+    })
+}
+
+fn encode_url(text: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(text.len());
+    for &b in text.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+/// v0.419：十枚无需动态数组、网络或外部数据的现代标量函数。
+fn eval_modern_scalar(name: &str, args: &[Arg]) -> Val {
+    match name {
+        "SINPI" | "COSPI" | "TANPI" | "ENCODEURL" => {
+            if args.len() != 1 { return Val::Err("#VALUE!".into()); }
+            if name == "ENCODEURL" {
+                return match &args[0].scalar() {
+                    Val::Err(e) => Val::Err(e.clone()),
+                    v => Val::Str(encode_url(&v.text())),
+                };
+            }
+            match modern_scalar_number(&args[0]) {
+                Ok(x) => modern_pi_trig(name, x),
+                Err(e) => e,
+            }
+        }
+        "COMBINA" | "PERMUTATIONA" => {
+            if args.len() != 2 { return Val::Err("#VALUE!".into()); }
+            let n = match modern_scalar_number(&args[0]) { Ok(v) => v.trunc(), Err(e) => return e };
+            let k = match modern_scalar_number(&args[1]) { Ok(v) => v.trunc(), Err(e) => return e };
+            if n < 0.0 || k < 0.0 || k > n { return Val::Err("#NUM!".into()); }
+            if name == "PERMUTATIONA" {
+                let result = n.powf(k);
+                return if result.is_finite() { Val::Num(result) } else { Val::Err("#NUM!".into()) };
+            }
+            if k == 0.0 { return Val::Num(1.0); }
+            let result = if k <= 10_000.0 {
+                let mut c = 1.0f64;
+                for i in 1..=(k as i64) {
+                    c *= (n + i as f64 - 1.0) / i as f64;
+                    if !c.is_finite() { return Val::Err("#NUM!".into()); }
+                }
+                c
+            } else {
+                (stat_lgamma(n + k) - stat_lgamma(n) - stat_lgamma(k + 1.0)).exp()
+            };
+            if result.is_finite() { Val::Num(result) } else { Val::Err("#NUM!".into()) }
+        }
+        "PERCENTOF" => {
+            if args.len() != 2 { return Val::Err("#VALUE!".into()); }
+            let subset = match modern_stat_values(&args[..1]) { Ok(v) => v, Err(e) => return e };
+            let all = match modern_stat_values(&args[1..]) { Ok(v) => v, Err(e) => return e };
+            let total = all.iter().sum::<f64>();
+            if total == 0.0 { return Val::Err("#DIV/0!".into()); }
+            Val::Num(subset.iter().sum::<f64>() / total)
+        }
+        "STEYX" => {
+            if args.len() != 2 { return Val::Err("#VALUE!".into()); }
+            let pairs = match modern_stat_pairs(&args[0], &args[1]) { Ok(v) => v, Err(e) => return e };
+            let n = pairs.len() as f64;
+            if n < 3.0 { return Val::Err("#DIV/0!".into()); }
+            let mx = pairs.iter().map(|p| p.1).sum::<f64>() / n;
+            let my = pairs.iter().map(|p| p.0).sum::<f64>() / n;
+            let sxx = pairs.iter().map(|p| (p.1 - mx).powi(2)).sum::<f64>();
+            let sxy = pairs.iter().map(|p| (p.1 - mx) * (p.0 - my)).sum::<f64>();
+            let syy = pairs.iter().map(|p| (p.0 - my).powi(2)).sum::<f64>();
+            if sxx == 0.0 || syy == 0.0 { return Val::Err("#DIV/0!".into()); }
+            let r2 = sxy * sxy / (sxx * syy);
+            Val::Num(((1.0 - r2) * syy / (n - 2.0)).max(0.0).sqrt())
+        }
+        "SKEW.P" | "KURT.P" => {
+            let xs = match modern_stat_values(args) { Ok(v) => v, Err(e) => return e };
+            let min = if name == "SKEW.P" { 3 } else { 4 };
+            if xs.len() < min { return Val::Err("#DIV/0!".into()); }
+            let n = xs.len() as f64;
+            let mean = xs.iter().sum::<f64>() / n;
+            let m2 = xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n;
+            if m2 == 0.0 || !m2.is_finite() { return Val::Err("#DIV/0!".into()); }
+            if name == "SKEW.P" {
+                let m3 = xs.iter().map(|x| (x - mean).powi(3)).sum::<f64>() / n;
+                Val::Num(m3 / m2.powf(1.5))
+            } else {
+                let m4 = xs.iter().map(|x| (x - mean).powi(4)).sum::<f64>() / n;
+                Val::Num(m4 / (m2 * m2) - 3.0)
+            }
+        }
+        _ => Val::Err("#VALUE!".into()),
+    }
 }
 
 /// SUMIF/COUNTIF 的条件判定：支持 > >= < <= <> = 与裸值相等。
@@ -11254,7 +11455,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "PRICE", "YIELD", "DURATION", "MDURATION", "YIELDMAT", "YIELDDISC", "ODDFPRICE", "ODDFYIELD", "DOLLARDE", "DOLLARFR",
         "MODE.SNGL", "PERCENTRANK.INC", "PERCENTRANK.EXC", "AVERAGEA", "MAXA", "MINA", "PROB", "COVAR", "PEARSON", "ISNONTEXT",
         "DGET", "DSUM", "DAVERAGE", "DCOUNT", "DCOUNTA", "DMAX", "DMIN", "SUBTOTAL", "AGGREGATE", "ISOWEEKNUM",
-        "STDEVA", "STDEVPA", "VARA", "VARPA", "Z.TEST", "T.TEST", "F.TEST", "CHISQ.TEST", "XMATCH", "WEIBULL.INV"
+        "STDEVA", "STDEVPA", "VARA", "VARPA", "Z.TEST", "T.TEST", "F.TEST", "CHISQ.TEST", "XMATCH", "WEIBULL.INV",
+        "PERCENTOF", "SINPI", "COSPI", "TANPI", "COMBINA", "PERMUTATIONA", "STEYX", "SKEW.P", "KURT.P", "ENCODEURL"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -15154,5 +15356,74 @@ mod tests {
         assert!(close(ev("WEIBULL.INV(0,2,10)").as_num(), 0.0));
         assert_eq!(ev("WEIBULL.INV(1,2,10)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("WEIBULL.INV(0.5,0,10)"), Val::Err("#NUM!".into()));
+    }
+
+    #[test]
+    fn eval_modern_scalar_phase17() {
+        let s = session(vec![
+            (0, 0, json!(3), None), (1, 0, json!(4), None), (2, 0, json!(5), None),
+            (3, 0, json!(2), None), (4, 0, json!(3), None), (5, 0, json!(4), None),
+            (6, 0, json!(5), None), (7, 0, json!(6), None), (8, 0, json!(4), None),
+            (9, 0, json!(7), None),
+            (0, 1, json!(2), None), (1, 1, json!(3), None), (2, 1, json!(9), None),
+            (3, 1, json!(1), None), (4, 1, json!(8), None), (5, 1, json!(7), None),
+            (6, 1, json!(5), None),
+            (0, 2, json!(6), None), (1, 2, json!(5), None), (2, 2, json!(11), None),
+            (3, 2, json!(7), None), (4, 2, json!(5), None), (5, 2, json!(4), None),
+            (6, 2, json!(4), None),
+            (0, 3, json!(10), None), (1, 3, json!(20), None), (2, 3, json!(30), None),
+            (3, 3, json!(40), None),
+            (0, 4, json!(1), None), (1, 4, json!("9"), None), (2, 4, json!(true), None),
+            (3, 4, json!(3), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-10;
+
+        assert!(close(ev("SUM(D1:D4)").as_num(), 100.0), "SUM={:?}", ev("SUM(D1:D4)"));
+        assert!(close(ev("PERCENTOF(10,100)").as_num(), 0.1), "scalar={:?}", ev("PERCENTOF(10,100)"));
+        assert!(close(ev("PERCENTOF(D1:D2,D1:D4)").as_num(), 0.3), "range={:?}", ev("PERCENTOF(D1:D2,D1:D4)"));
+        assert!(close(ev("PERCENTOF(D1:D4,D1:D4)").as_num(), 1.0));
+        assert_eq!(ev("PERCENTOF(D1:D2,D10:D10)"), Val::Err("#DIV/0!".into()));
+
+        assert_eq!(ev("SINPI(0.5)"), Val::Num(1.0));
+        assert_eq!(ev("SINPI(1)"), Val::Num(0.0));
+        assert!(close(ev("SINPI(-0.25)").as_num(), -std::f64::consts::FRAC_1_SQRT_2));
+        assert_eq!(ev("COSPI(1)"), Val::Num(-1.0));
+        assert_eq!(ev("COSPI(0.5)"), Val::Num(0.0));
+        assert!(close(ev("COSPI(0.25)").as_num(), std::f64::consts::FRAC_1_SQRT_2));
+        assert_eq!(ev("TANPI(0.25)"), Val::Num(1.0));
+        assert_eq!(ev("TANPI(1)"), Val::Num(0.0));
+        assert_eq!(ev("TANPI(0.5)"), Val::Err("#NUM!".into()));
+
+        assert_eq!(ev("COMBINA(4,3)"), Val::Num(20.0));
+        assert_eq!(ev("COMBINA(10,3)"), Val::Num(220.0));
+        assert_eq!(ev("COMBINA(0,0)"), Val::Num(1.0));
+        assert_eq!(ev("COMBINA(3.9,2.9)"), Val::Num(6.0));
+        assert_eq!(ev("COMBINA(2,3)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("PERMUTATIONA(3,2)"), Val::Num(9.0));
+        assert_eq!(ev("PERMUTATIONA(2,2)"), Val::Num(4.0));
+        assert_eq!(ev("PERMUTATIONA(0,2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("PERMUTATIONA(3,4)"), Val::Err("#NUM!".into()));
+
+        assert!(close(ev("STEYX(B1:B7,C1:C7)").as_num(), 3.3057189502100415));
+        assert_eq!(ev("STEYX(B1:B6,C1:C7)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("STEYX(B1:B2,C1:C2)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("STEYX(B1:B4,B1:B4)"), Val::Num(0.0));
+
+        assert!(close(ev("SKEW.P(A1:A10)").as_num(), 0.303193339354144));
+        assert!(close(ev("SKEW.P(1,\"9\",TRUE)").as_num(), std::f64::consts::FRAC_1_SQRT_2));
+        assert_eq!(ev("SKEW.P(E1:E4)"), Val::Err("#DIV/0!".into())); // 区域中的文本/逻辑忽略，只剩 1 和 3
+        assert_eq!(ev("SKEW.P(1,1,1)"), Val::Err("#DIV/0!".into()));
+        assert!(close(ev("KURT.P(A1:A10)").as_num(), -0.63132100690577));
+        assert!(close(ev("KURT.P(1,2,3,4)").as_num(), -1.36));
+        assert_eq!(ev("KURT.P(1,1,1,1)"), Val::Err("#DIV/0!".into()));
+
+        assert_eq!(ev("ENCODEURL(\"http://contoso.sharepoint.com/Finance/Profit 和遗失 Statement.xlsx\")"),
+            Val::Str("http%3A%2F%2Fcontoso.sharepoint.com%2FFinance%2FProfit%20%E5%92%8C%E9%81%97%E5%A4%B1%20Statement.xlsx".into()));
+        assert_eq!(ev("ENCODEURL(\"a b/中\")"), Val::Str("a%20b%2F%E4%B8%AD".into()));
+        assert_eq!(ev("ENCODEURL(NA())"), Val::Err("#N/A".into()));
+        assert_eq!(ev("SINPI(1,2)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("COMBINA(-1,2)"), Val::Err("#NUM!".into()));
     }
 }

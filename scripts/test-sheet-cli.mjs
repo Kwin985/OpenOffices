@@ -79,13 +79,14 @@ async function makeLookupXlsx() {
   const bc = (ref, b) => `<c r="${ref}" t="b"><v>${b ? 1 : 0}</v></c>`
   const row = (r, inner) => `<row r="${r}">${inner}</row>`
   const cells = [
-    row(1, sc('A1', 'Apple') + nc('B1', 10) + sc('C1', 'red') + sc('D1', 'Apple') + sc('E1', 'Banana') + sc('F1', 'Cherry') + nc('G1', 1) + nc('H1', 2) + nc('I1', 10) + nc('J1', 0.25) + sc('K1', 'Name') + sc('L1', 'Score') + sc('M1', 'Group') + sc('O1', 'Group') + sc('Q1', 'Name') + sc('R1', 'Group') + sc('S1', 'Score') + sc('T1', 'Group') + nc('V1', 10) + nc('W1', 20) + nc('AD1', 3) + nc('AE1', 6) + nc('AF1', 6) + nc('AG1', 20)),
-    row(2, sc('A2', 'Banana') + nc('B2', 20) + sc('C2', 'yellow') + nc('D2', 10) + nc('E2', 20) + nc('F2', 30) + nc('G2', 2) + nc('H2', 4) + bc('I2', true) + nc('J2', 0.75) + sc('K2', 'Alice') + nc('L2', 10) + sc('M2', 'red') + sc('O2', 'red') + sc('Q2', 'B*') + sc('R2', 'red') + sc('S2', '>=20') + sc('T2', 'green') + nc('U2', 10) + nc('V2', 20) + nc('W2', 20) + nc('AD2', 4) + nc('AE2', 19) + nc('AF2', 7) + nc('AG2', 28)),
-    row(3, sc('A3', 'Cherry') + nc('B3', 30) + sc('C3', 'red') + sc('D3', 'red') + sc('E3', 'yellow') + sc('F3', 'red') + nc('G3', 2) + nc('H3', 4) + sc('I3', '5') + sc('K3', 'Bob') + nc('L3', 20) + sc('M3', 'blue') + sc('R3', 'blue') + sc('S3', '&lt;=20') + `<c r="U3"><f>1/0</f><v>0</v></c>` + nc('V3', 30) + nc('W3', 20) + nc('AD3', 5) + nc('AE3', 3) + nc('AF3', 9) + nc('AG3', 31)),
-    row(4, nc('G4', 4) + nc('H4', 8) + sc('I4', 'abc') + sc('K4', 'Cara') + nc('L4', 20) + sc('M4', 'red') + nc('U4', 30) + nc('AD4', 8) + nc('AE4', 2) + nc('AF4', 15) + nc('AG4', 38)),
-    row(5, nc('G5', 8) + nc('H5', 10) + bc('I5', false) + nc('AD5', 9) + nc('AE5', 14) + nc('AF5', 21) + nc('AG5', 40)),
-    row(6, nc('AD6', 1) + nc('AE6', 4)), row(7, nc('AD7', 2) + nc('AE7', 5)),
-    row(8, nc('AD8', 4) + nc('AE8', 17)), row(9, nc('AD9', 5) + nc('AE9', 1)),
+    row(1, sc('A1', 'Apple') + nc('B1', 10) + sc('C1', 'red') + sc('D1', 'Apple') + sc('E1', 'Banana') + sc('F1', 'Cherry') + nc('G1', 1) + nc('H1', 2) + nc('I1', 10) + nc('J1', 0.25) + sc('K1', 'Name') + sc('L1', 'Score') + sc('M1', 'Group') + sc('O1', 'Group') + sc('Q1', 'Name') + sc('R1', 'Group') + sc('S1', 'Score') + sc('T1', 'Group') + nc('V1', 10) + nc('W1', 20) + nc('AD1', 3) + nc('AE1', 6) + nc('AF1', 6) + nc('AG1', 20) + nc('AH1', 3) + nc('AI1', 2) + nc('AJ1', 6) + nc('AK1', 10) + nc('AL1', 1) + sc('AM1', 'http://contoso.sharepoint.com/Finance/Profit 和遗失 Statement.xlsx')),
+    row(2, sc('A2', 'Banana') + nc('B2', 20) + sc('C2', 'yellow') + nc('D2', 10) + nc('E2', 20) + nc('F2', 30) + nc('G2', 2) + nc('H2', 4) + bc('I2', true) + nc('J2', 0.75) + sc('K2', 'Alice') + nc('L2', 10) + sc('M2', 'red') + sc('O2', 'red') + sc('Q2', 'B*') + sc('R2', 'red') + sc('S2', '>=20') + sc('T2', 'green') + nc('U2', 10) + nc('V2', 20) + nc('W2', 20) + nc('AD2', 4) + nc('AE2', 19) + nc('AF2', 7) + nc('AG2', 28) + nc('AH2', 4) + nc('AI2', 3) + nc('AJ2', 5) + nc('AK2', 20) + sc('AL2', '9')),
+    row(3, sc('A3', 'Cherry') + nc('B3', 30) + sc('C3', 'red') + sc('D3', 'red') + sc('E3', 'yellow') + sc('F3', 'red') + nc('G3', 2) + nc('H3', 4) + sc('I3', '5') + sc('K3', 'Bob') + nc('L3', 20) + sc('M3', 'blue') + sc('R3', 'blue') + sc('S3', '&lt;=20') + `<c r="U3"><f>1/0</f><v>0</v></c>` + nc('V3', 30) + nc('W3', 20) + nc('AD3', 5) + nc('AE3', 3) + nc('AF3', 9) + nc('AG3', 31) + nc('AH3', 5) + nc('AI3', 9) + nc('AJ3', 11) + nc('AK3', 30) + bc('AL3', true)),
+    row(4, nc('G4', 4) + nc('H4', 8) + sc('I4', 'abc') + sc('K4', 'Cara') + nc('L4', 20) + sc('M4', 'red') + nc('U4', 30) + nc('AD4', 8) + nc('AE4', 2) + nc('AF4', 15) + nc('AG4', 38) + nc('AH4', 2) + nc('AI4', 1) + nc('AJ4', 7) + nc('AK4', 40) + nc('AL4', 3)),
+    row(5, nc('G5', 8) + nc('H5', 10) + bc('I5', false) + nc('AD5', 9) + nc('AE5', 14) + nc('AF5', 21) + nc('AG5', 40) + nc('AH5', 3) + nc('AI5', 8) + nc('AJ5', 5)),
+    row(6, nc('AD6', 1) + nc('AE6', 4) + nc('AH6', 4) + nc('AI6', 7) + nc('AJ6', 4)), row(7, nc('AD7', 2) + nc('AE7', 5) + nc('AH7', 5) + nc('AI7', 5) + nc('AJ7', 4)),
+    row(8, nc('AD8', 4) + nc('AE8', 17) + nc('AH8', 6)), row(9, nc('AD9', 5) + nc('AE9', 1) + nc('AH9', 4)),
+    row(10, nc('AH10', 7)),
   ].join('')
   z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>${cells}</sheetData></worksheet>`)
   const dir = mkdtempSync(join(tmpdir(), 'sheetcli-lookup-'))
@@ -150,7 +151,7 @@ if (binExists) {
   const fns = run(['functions'])
   check('functions 含 SUM', (fns.stdout || '').includes('SUM'))
   const fnList = JSON.parse(fns.stdout || '[]')
-  check('functions 扩到 410 枚', fnList.length >= 410, `实得 ${fnList.length}`)
+  check('functions 扩到 420 枚', fnList.length >= 420, `实得 ${fnList.length}`)
   check('functions 含新函数 SUMIF/MID/IFERROR', ['SUMIF', 'MID', 'IFERROR'].every((x) => fnList.includes(x)))
   check('functions 含查找族 VLOOKUP/HLOOKUP/INDEX/MATCH/XLOOKUP', ['VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH', 'XLOOKUP'].every((x) => fnList.includes(x)))
   check('functions 含日期时间补全 TIME/HOUR/MINUTE/SECOND/TODAY/NOW/WEEKNUM/NETWORKDAYS/WORKDAY/YEARFRAC', ['TIME', 'HOUR', 'MINUTE', 'SECOND', 'TODAY', 'NOW', 'WEEKNUM', 'NETWORKDAYS', 'WORKDAY', 'YEARFRAC'].every((x) => fnList.includes(x)))
@@ -180,6 +181,7 @@ if (binExists) {
   check('functions 含方向59 统计兼容族', ['MODE.SNGL', 'PERCENTRANK.INC', 'PERCENTRANK.EXC', 'AVERAGEA', 'MAXA', 'MINA', 'PROB', 'COVAR', 'PEARSON', 'ISNONTEXT'].every((x) => fnList.includes(x)))
   check('functions 含方向60 数据库/聚合/ISO周', ['DGET', 'DSUM', 'DAVERAGE', 'DCOUNT', 'DCOUNTA', 'DMAX', 'DMIN', 'SUBTOTAL', 'AGGREGATE', 'ISOWEEKNUM'].every((x) => fnList.includes(x)))
   check('functions 含方向61 统计推断/兼容/XMATCH', ['STDEVA', 'STDEVPA', 'VARA', 'VARPA', 'Z.TEST', 'T.TEST', 'F.TEST', 'CHISQ.TEST', 'XMATCH', 'WEIBULL.INV'].every((x) => fnList.includes(x)))
+  check('functions 含方向62 现代标量', ['PERCENTOF', 'SINPI', 'COSPI', 'TANPI', 'COMBINA', 'PERMUTATIONA', 'STEYX', 'SKEW.P', 'KURT.P', 'ENCODEURL'].every((x) => fnList.includes(x)))
   check('functions 含统计族 MEDIAN/STDEV/VAR/LARGE/SMALL', ['MEDIAN', 'STDEV', 'VAR', 'LARGE', 'SMALL'].every((x) => fnList.includes(x)))
   check('functions 含多条件聚合 COUNTIFS/SUMIFS/AVERAGEIF', ['COUNTIFS', 'SUMIFS', 'AVERAGEIF'].every((x) => fnList.includes(x)))
   check('functions 含文本族 FIND/SEARCH/SUBSTITUTE/REPLACE/REPT/EXACT/TEXTJOIN/T', ['FIND', 'SEARCH', 'SUBSTITUTE', 'REPLACE', 'REPT', 'EXACT', 'TEXTJOIN', 'T'].every((x) => fnList.includes(x)))
@@ -1271,6 +1273,45 @@ if (binExists) {
   check('WEIBULL.INV 中位数', closeM(evalLf('=WEIBULL.INV(0.5,2,10)'), 10 * Math.sqrt(Math.log(2))))
   check('WEIBULL.INV p=0', evalLf('=WEIBULL.INV(0,2,10)') === 0)
   check('WEIBULL.INV p=1 #NUM!', evalLf('=WEIBULL.INV(1,2,10)')?.error === '#NUM!')
+
+  // --- v0.419 方向62：现代标量函数 ---
+  check('PERCENTOF 子集占比', closeM(evalLf('=PERCENTOF(AK1:AK2,AK1:AK4)'), 0.3))
+  check('PERCENTOF 全集占比', evalLf('=PERCENTOF(AK1:AK4,AK1:AK4)') === 1)
+  check('PERCENTOF 零分母 #DIV/0!', evalLf('=PERCENTOF(AK1:AK2,AN1:AN1)')?.error === '#DIV/0!')
+  check('SINPI 半周', evalLf('=SINPI(0.5)') === 1)
+  check('SINPI 整周精确零', evalLf('=SINPI(1)') === 0)
+  check('SINPI 负四分之一周', closeM(evalLf('=SINPI(-0.25)'), -Math.SQRT1_2))
+  check('COSPI 整周', evalLf('=COSPI(1)') === -1)
+  check('COSPI 半周精确零', evalLf('=COSPI(0.5)') === 0)
+  check('COSPI 四分之一周', closeM(evalLf('=COSPI(0.25)'), Math.SQRT1_2))
+  check('TANPI 四分之一周', evalLf('=TANPI(0.25)') === 1)
+  check('TANPI 整周精确零', evalLf('=TANPI(1)') === 0)
+  check('TANPI 奇点 #NUM!', evalLf('=TANPI(0.5)')?.error === '#NUM!')
+  check('COMBINA(4,3)', evalLf('=COMBINA(4,3)') === 20)
+  check('COMBINA(10,3)', evalLf('=COMBINA(10,3)') === 220)
+  check('COMBINA 零选零', evalLf('=COMBINA(0,0)') === 1)
+  check('COMBINA 截断取整', evalLf('=COMBINA(3.9,2.9)') === 6)
+  check('COMBINA 越界 #NUM!', evalLf('=COMBINA(2,3)')?.error === '#NUM!')
+  check('PERMUTATIONA(3,2)', evalLf('=PERMUTATIONA(3,2)') === 9)
+  check('PERMUTATIONA(2,2)', evalLf('=PERMUTATIONA(2,2)') === 4)
+  check('PERMUTATIONA 零底正指数 #NUM!', evalLf('=PERMUTATIONA(0,2)')?.error === '#NUM!')
+  check('PERMUTATIONA 越界 #NUM!', evalLf('=PERMUTATIONA(3,4)')?.error === '#NUM!')
+  check('STEYX 微软样例', closeM(evalLf('=STEYX(AI1:AI7,AJ1:AJ7)'), 3.3057189502100415))
+  check('STEYX 长度不同 #N/A', evalLf('=STEYX(AI1:AI6,AJ1:AJ7)')?.error === '#N/A')
+  check('STEYX 样本不足 #DIV/0!', evalLf('=STEYX(AI1:AI2,AJ1:AJ2)')?.error === '#DIV/0!')
+  check('STEYX 完全拟合标准误为零', evalLf('=STEYX(AI1:AI4,AI1:AI4)') === 0)
+  check('SKEW.P 微软样例', closeM(evalLf('=SKEW.P(AH1:AH10)'), 0.303193339354144))
+  check('SKEW.P 直接数字文本与逻辑值', closeM(evalLf('=SKEW.P(1,"9",TRUE)'), Math.SQRT1_2))
+  check('SKEW.P 区域忽略文本逻辑', evalLf('=SKEW.P(AL1:AL4)')?.error === '#DIV/0!')
+  check('SKEW.P 常数 #DIV/0!', evalLf('=SKEW.P(1,1,1)')?.error === '#DIV/0!')
+  check('KURT.P 总体超额峰度', closeM(evalLf('=KURT.P(AH1:AH10)'), -0.63132100690577))
+  check('KURT.P 对称四点', closeM(evalLf('=KURT.P(1,2,3,4)'), -1.36))
+  check('KURT.P 常数 #DIV/0!', evalLf('=KURT.P(1,1,1,1)')?.error === '#DIV/0!')
+  check('ENCODEURL 整串编码', evalLf('=ENCODEURL(AM1)') === 'http%3A%2F%2Fcontoso.sharepoint.com%2FFinance%2FProfit%20%E5%92%8C%E9%81%97%E5%A4%B1%20Statement.xlsx')
+  check('ENCODEURL UTF-8', evalLf('=ENCODEURL("a b/中")') === 'a%20b%2F%E4%B8%AD')
+  check('ENCODEURL 错误传播', evalLf('=ENCODEURL(NA())')?.error === '#N/A')
+  check('SINPI 多余参数 #VALUE!', evalLf('=SINPI(1,2)')?.error === '#VALUE!')
+  check('COMBINA 负数 #NUM!', evalLf('=COMBINA(-1,2)')?.error === '#NUM!')
 
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()
