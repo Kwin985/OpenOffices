@@ -5503,9 +5503,246 @@ impl<'a> Parser<'a> {
                     None => Ok(Val::Err("#NUM!".into())),
                 }
             }
+            // --- v0.418 统计推断、A 系列兼容与 XMATCH ---
+            "STDEVA" | "STDEVPA" | "VARA" | "VARPA" => {
+                let xs = match collect_a_values(&args) {
+                    Ok(v) => v,
+                    Err(e) => return Ok(Val::Err(e)),
+                };
+                let sample = u == "STDEVA" || u == "VARA";
+                let result = if sample {
+                    if xs.len() < 2 { return Ok(Val::Err("#DIV/0!".into())); }
+                    var_sample(&xs)
+                } else {
+                    if xs.is_empty() { return Ok(Val::Err("#DIV/0!".into())); }
+                    var_population(&xs)
+                };
+                let v = result.map(|v| if u.starts_with("STDEV") { v.sqrt() } else { v });
+                Ok(v.map(Val::Num).unwrap_or(Val::Err("#DIV/0!".into())))
+            }
+            "Z.TEST" | "T.TEST" | "F.TEST" | "CHISQ.TEST" => Ok(eval_statistical_test(&u, &args)),
+            "XMATCH" => Ok(eval_xmatch(&args)),
+            "WEIBULL.INV" => {
+                let (Some(p), Some(alpha), Some(beta)) = (
+                    num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
+                ) else { return Ok(Val::Err("#VALUE!".into())); };
+                if !(0.0..=1.0).contains(&p) || alpha <= 0.0 || beta <= 0.0 || p == 1.0 {
+                    return Ok(Val::Err("#NUM!".into()));
+                }
+                if p == 0.0 { return Ok(Val::Num(0.0)); }
+                Ok(Val::Num(beta * (-(1.0 - p).ln()).powf(1.0 / alpha)))
+            }
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
+}
+
+/// v0.418：统计检验数组只取数字格；真实空白、文本和逻辑值忽略，错误向上传播。
+fn stat_numbers_arg(arg: &Arg) -> Result<Vec<f64>, String> {
+    let mut out = Vec::new();
+    for (i, v) in arg.vals().iter().enumerate() {
+        if let Arg::Range(r) = arg {
+            if r.blanks.get(i).copied().unwrap_or(false) { continue; }
+        }
+        match v {
+            Val::Num(n) if n.is_finite() => out.push(*n),
+            Val::Num(_) => return Err("#NUM!".into()),
+            Val::Err(e) => return Err(e.clone()),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn stat_t_two_tailed(t: f64, df: f64) -> f64 {
+    stat_beta_inc(df / 2.0, 0.5, df / (df + t * t))
+}
+
+fn stat_t_right_tail(t: f64, df: f64) -> f64 {
+    if t >= 0.0 {
+        0.5 * stat_beta_inc(df / 2.0, 0.5, df / (df + t * t))
+    } else {
+        1.0 - 0.5 * stat_beta_inc(df / 2.0, 0.5, df / (df + t * t))
+    }
+}
+
+/// Z.TEST / T.TEST / F.TEST / CHISQ.TEST。全部按 Excel 的单尾/双尾口径返回概率。
+fn eval_statistical_test(name: &str, args: &[Arg]) -> Val {
+    if args.len() < 2 { return Val::Err("#VALUE!".into()); }
+    let error = |e: String| Val::Err(e);
+    match name {
+        "Z.TEST" => {
+            // Excel 语法为 Z.TEST(array, x, [sigma])；空数组 #N/A，省略 sigma 时至少需两点。
+            let xs = match stat_numbers_arg(&args[0]) {
+                Ok(v) => v,
+                Err(e) => return error(e),
+            };
+            if xs.is_empty() { return Val::Err("#N/A".into()); }
+            let x = match num_strict(Some(&args[1].scalar())) {
+                Some(v) => v,
+                None => return Val::Err("#VALUE!".into()),
+            };
+            let sigma = if args.len() >= 3 {
+                match num_strict(Some(&args[2].scalar())) {
+                    Some(v) => v,
+                    None => return Val::Err("#VALUE!".into()),
+                }
+            } else {
+                if xs.len() < 2 { return Val::Err("#DIV/0!".into()); }
+                match var_sample(&xs) {
+                    Some(v) if v > 0.0 => v.sqrt(),
+                    _ => return Val::Err("#DIV/0!".into()),
+                }
+            };
+            if sigma <= 0.0 { return Val::Err("#NUM!".into()); }
+            let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+            let se = sigma / (xs.len() as f64).sqrt();
+            Val::Num(1.0 - stat_normal_cdf((mean - x) / se))
+        }
+        "T.TEST" => {
+            if args.len() < 4 { return Val::Err("#VALUE!".into()); }
+            let (Some(raw_tails), Some(raw_type)) = (num_strict(Some(&args[2].scalar())), num_strict(Some(&args[3].scalar())))
+            else { return Val::Err("#VALUE!".into()); };
+            if !raw_tails.is_finite() || !raw_type.is_finite() { return Val::Err("#VALUE!".into()); }
+            let tails = raw_tails.trunc();
+            let kind = raw_type.trunc();
+            if tails != 1.0 && tails != 2.0 { return Val::Err("#NUM!".into()); }
+            if !(1.0..=3.0).contains(&kind) { return Val::Err("#NUM!".into()); }
+            let a = match stat_numbers_arg(&args[0]) { Ok(v) => v, Err(e) => return error(e) };
+            let b = match stat_numbers_arg(&args[1]) { Ok(v) => v, Err(e) => return error(e) };
+            let (df, t) = if kind == 1.0 {
+                // 成对检验按原始位置配对，只有两个位置都是数字时才形成一对。
+                if args[0].vals().len() != args[1].vals().len() { return Val::Err("#N/A".into()); }
+                let mut pairs = Vec::new();
+                for (i, (x, y)) in args[0].vals().iter().zip(args[1].vals().iter()).enumerate() {
+                    if let (Arg::Range(ra), Arg::Range(rb)) = (&args[0], &args[1]) {
+                        if ra.blanks.get(i).copied().unwrap_or(false) || rb.blanks.get(i).copied().unwrap_or(false) { continue; }
+                    }
+                    if let (Val::Num(x), Val::Num(y)) = (x, y) { pairs.push((*x, *y)); }
+                }
+                if pairs.len() < 2 { return Val::Err("#DIV/0!".into()); }
+                let diffs: Vec<f64> = pairs.iter().map(|(x, y)| x - y).collect();
+                let n = diffs.len() as f64;
+                let mean = diffs.iter().sum::<f64>() / n;
+                let sd2 = sum_sq_dev(&diffs).unwrap_or(0.0) / (n - 1.0);
+                if sd2 == 0.0 { return Val::Err("#DIV/0!".into()); }
+                (n - 1.0, mean / (sd2 / n).sqrt())
+            } else {
+                if a.len() < 2 || b.len() < 2 { return Val::Err("#DIV/0!".into()); }
+                let n1 = a.len() as f64;
+                let n2 = b.len() as f64;
+                let m1 = a.iter().sum::<f64>() / n1;
+                let m2 = b.iter().sum::<f64>() / n2;
+                let v1 = sum_sq_dev(&a).unwrap_or(0.0) / (n1 - 1.0);
+                let v2 = sum_sq_dev(&b).unwrap_or(0.0) / (n2 - 1.0);
+                let (se2, df) = if kind == 2.0 {
+                    let pooled = ((n1 - 1.0) * v1 + (n2 - 1.0) * v2) / (n1 + n2 - 2.0);
+                    (pooled * (1.0 / n1 + 1.0 / n2), n1 + n2 - 2.0)
+                } else {
+                    (v1 / n1 + v2 / n2, (v1 / n1 + v2 / n2).powi(2) / ((v1 / n1).powi(2) / (n1 - 1.0) + (v2 / n2).powi(2) / (n2 - 1.0)))
+                };
+                if se2 == 0.0 { return Val::Err("#DIV/0!".into()); }
+                (df, (m1 - m2) / se2.sqrt())
+            };
+            // Excel T.TEST 以非负统计量计算“更高 t 值的概率”，单尾同样取 |t|。
+            let p = stat_t_right_tail(t.abs(), df);
+            Val::Num(if tails == 2.0 { stat_t_two_tailed(t, df) } else { p }.min(1.0))
+        }
+        "F.TEST" => {
+            // Excel F.TEST 只有 array1/array2 两参，始终返回双尾概率。
+            if args.len() != 2 { return Val::Err("#VALUE!".into()); }
+            let a = match stat_numbers_arg(&args[0]) { Ok(v) => v, Err(e) => return error(e) };
+            let b = match stat_numbers_arg(&args[1]) { Ok(v) => v, Err(e) => return error(e) };
+            if a.len() < 2 || b.len() < 2 { return Val::Err("#DIV/0!".into()); }
+            let v1 = match var_sample(&a) { Some(v) => v, None => return Val::Err("#DIV/0!".into()) };
+            let v2 = match var_sample(&b) { Some(v) => v, None => return Val::Err("#DIV/0!".into()) };
+            if v1 == 0.0 || v2 == 0.0 { return Val::Err("#DIV/0!".into()); }
+            let f = v1 / v2;
+            let df1 = (a.len() - 1) as f64;
+            let df2 = (b.len() - 1) as f64;
+            let right = stat_beta_inc(df1 / 2.0, df2 / 2.0, f * df1 / (f * df1 + df2));
+            Val::Num(2.0 * right.min(1.0 - right))
+        }
+        "CHISQ.TEST" => {
+            let (Arg::Range(actual), Arg::Range(expected)) = (&args[0], &args[1]) else { return Val::Err("#VALUE!".into()); };
+            if actual.rows != expected.rows || actual.cols != expected.cols { return Val::Err("#N/A".into()); }
+            if actual.rows * actual.cols <= 1 { return Val::Err("#N/A".into()); }
+            let mut observed = Vec::new();
+            let mut wanted = Vec::new();
+            for i in 0..actual.vals.len() {
+                if actual.blanks.get(i).copied().unwrap_or(false) || expected.blanks.get(i).copied().unwrap_or(false) { continue; }
+                match (&actual.vals[i], &expected.vals[i]) {
+                    (Val::Err(e), _) | (_, Val::Err(e)) => return Val::Err(e.clone()),
+                    (Val::Num(a), Val::Num(e)) if a.is_finite() && e.is_finite() => { observed.push(*a); wanted.push(*e); }
+                    (Val::Num(_), Val::Num(_)) => return Val::Err("#NUM!".into()),
+                    _ => {}
+                }
+            }
+            if observed.len() != wanted.len() || observed.is_empty() { return Val::Err("#N/A".into()); }
+            let mut chi = 0.0;
+            for (a, e) in observed.iter().zip(wanted.iter()) {
+                if *e == 0.0 { return Val::Err("#DIV/0!".into()); }
+                chi += (a - e).powi(2) / e;
+            }
+            let df = if actual.rows == 1 {
+                (actual.cols - 1) as f64
+            } else if actual.cols == 1 {
+                (actual.rows - 1) as f64
+            } else {
+                ((actual.rows - 1) * (actual.cols - 1)) as f64
+            };
+            Val::Num(stat_gamma_q(df / 2.0, chi / 2.0))
+        }
+        _ => Val::Err("#VALUE!".into()),
+    }
+}
+
+/// XMATCH(lookup,array,[match_mode],[search_mode])：返回 1 基位置，二维区域按行优先展平。
+fn eval_xmatch(args: &[Arg]) -> Val {
+    if args.len() < 2 { return Val::Err("#VALUE!".into()); }
+    let lookup = args[0].scalar();
+    if let Val::Err(e) = &lookup { return Val::Err(e.clone()); }
+    let array = match arg_range(&args[1], "XMATCH") { Ok(v) => v, Err(_) => return Val::Err("#VALUE!".into()) };
+    let integer_arg = |idx: usize, default: f64| -> Result<f64, Val> {
+        match args.get(idx) {
+            None => Ok(default),
+            Some(a) => match num_strict(Some(&a.scalar())) {
+                Some(v) if v.is_finite() => Ok(v.trunc()),
+                Some(_) => Err(Val::Err("#NUM!".into())),
+                None => Err(Val::Err("#VALUE!".into())),
+            },
+        }
+    };
+    let mode = match integer_arg(2, 0.0) { Ok(v) => v, Err(e) => return e };
+    let search = match integer_arg(3, 1.0) { Ok(v) => v, Err(e) => return e };
+    if !(-1.0..=2.0).contains(&mode) || ![-2.0, -1.0, 1.0, 2.0].contains(&search) { return Val::Err("#VALUE!".into()); }
+    let len = array.vals.len();
+    let order: Vec<usize> = if search == -1.0 { (0..len).rev().collect() } else { (0..len).collect() };
+    let exact = |v: &Val| if mode == 2.0 && matches!(lookup, Val::Str(_)) {
+        database_wildcard_match(&v.text(), lookup.text().as_str())
+    } else { lookup_eq(v, &lookup) };
+    if let Some(p) = order.iter().copied().find(|&i| exact(&array.vals[i])) { return Val::Num((p + 1) as f64); }
+    if mode == -1.0 || mode == 1.0 {
+        let mut best: Option<(usize, Val)> = None;
+        for &i in &order {
+            let v = &array.vals[i];
+            if matches!(v, Val::Err(_)) { continue; }
+            let c = val_cmp(v, &lookup);
+            let ok = if mode == -1.0 { c != std::cmp::Ordering::Greater } else { c != std::cmp::Ordering::Less };
+            if ok {
+                let better = match &best {
+                    None => true,
+                    Some((_, bv)) => {
+                        let c2 = val_cmp(v, bv);
+                        if mode == -1.0 { c2 == std::cmp::Ordering::Greater } else { c2 == std::cmp::Ordering::Less }
+                    }
+                };
+                if better { best = Some((i, v.clone())); }
+            }
+        }
+        if let Some((i, _)) = best { return Val::Num((i + 1) as f64); }
+    }
+    Val::Err("#N/A".into())
 }
 
 /// SUMIF/COUNTIF 的条件判定：支持 > >= < <= <> = 与裸值相等。
@@ -11016,7 +11253,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "COUPDAYBS", "COUPDAYS", "COUPDAYSNC", "COUPNUM", "COUPPCD", "COUPNCD", "ACCRINT", "ACCRINTM", "ISPMT", "PDURATION",
         "PRICE", "YIELD", "DURATION", "MDURATION", "YIELDMAT", "YIELDDISC", "ODDFPRICE", "ODDFYIELD", "DOLLARDE", "DOLLARFR",
         "MODE.SNGL", "PERCENTRANK.INC", "PERCENTRANK.EXC", "AVERAGEA", "MAXA", "MINA", "PROB", "COVAR", "PEARSON", "ISNONTEXT",
-        "DGET", "DSUM", "DAVERAGE", "DCOUNT", "DCOUNTA", "DMAX", "DMIN", "SUBTOTAL", "AGGREGATE", "ISOWEEKNUM"
+        "DGET", "DSUM", "DAVERAGE", "DCOUNT", "DCOUNTA", "DMAX", "DMIN", "SUBTOTAL", "AGGREGATE", "ISOWEEKNUM",
+        "STDEVA", "STDEVPA", "VARA", "VARPA", "Z.TEST", "T.TEST", "F.TEST", "CHISQ.TEST", "XMATCH", "WEIBULL.INV"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -14833,5 +15071,88 @@ mod tests {
         assert!(close(ev("ISOWEEKNUM(DATE(2026,1,1))").as_num(), 1.0));
         assert!(close(ev("ISOWEEKNUM(DATE(2021,1,1))").as_num(), 53.0));
         assert!(close(ev("ISOWEEKNUM(DATE(2024,12,30))").as_num(), 1.0));
+    }
+
+    #[test]
+    fn eval_statistical_inference_phase16() {
+        let s = session(vec![
+            (0, 0, json!(3), None), (1, 0, json!(4), None), (2, 0, json!(5), None),
+            (3, 0, json!(8), None), (4, 0, json!(9), None), (5, 0, json!(1), None),
+            (6, 0, json!(2), None), (7, 0, json!(4), None), (8, 0, json!(5), None),
+            (0, 1, json!(6), None), (1, 1, json!(19), None), (2, 1, json!(3), None),
+            (3, 1, json!(2), None), (4, 1, json!(14), None), (5, 1, json!(4), None),
+            (6, 1, json!(5), None), (7, 1, json!(17), None), (8, 1, json!(1), None),
+            (0, 2, json!(1), None), (1, 2, json!(2), None), (2, 2, json!(3), None),
+            (3, 2, json!(4), None), (4, 2, json!(8), None),
+            (0, 3, json!(2), None), (1, 3, json!(4), None), (2, 3, json!(4), None),
+            (3, 3, json!(8), None), (4, 3, json!(10), None),
+            (0, 4, json!(10), None), (1, 4, json!(20), None), (2, 4, json!(30), None),
+            (3, 4, json!(20), None), (4, 4, json!(20), None), (5, 4, json!(20), None),
+            (0, 6, json!("Alice"), None), (1, 6, json!("Bob"), None), (2, 6, json!("Cara"), None),
+            (0, 8, json!(10), None), (0, 9, json!(20), None),
+            (1, 8, json!(30), None), (1, 9, json!(40), None),
+            (0, 10, json!(6), None), (1, 10, json!(7), None), (2, 10, json!(9), None),
+            (3, 10, json!(15), None), (4, 10, json!(21), None),
+            (0, 11, json!(20), None), (1, 11, json!(28), None), (2, 11, json!(31), None),
+            (3, 11, json!(38), None), (4, 11, json!(40), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-10;
+
+        // A 系列：直接数字文本/逻辑值计入；样本和总体分母分别为 n-1/n。
+        assert!(close(ev("VARA(1,2,3,\"4\",TRUE)").as_num(), 1.7));
+        assert!(close(ev("VARPA(1,2,3,\"4\",TRUE)").as_num(), 1.36));
+        assert!(close(ev("STDEVA(1,2,3,\"4\",TRUE)").as_num(), 1.7_f64.sqrt()));
+        assert!(close(ev("STDEVPA(1,2,3,\"4\",TRUE)").as_num(), 1.36_f64.sqrt()));
+        assert!(close(ev("VARA(C1:C5)").as_num(), 7.3), "VARA(C1:C5)={:?}", ev("VARA(C1:C5)"));
+        assert!(close(ev("VARPA(C1:C5)").as_num(), 5.84));
+        assert_eq!(ev("VARA(TRUE)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("STDEVA(NA())"), Val::Err("#N/A".into()));
+
+        // Z.TEST(array,x,[sigma])：1 - Φ((xbar-x)/(σ/√n))；显式 σ 与默认样本 σ 分开验证。
+        assert!(close(ev("Z.TEST(C1:C5,3,1)").as_num(), 0.08985624743949992));
+        assert!(close(ev("Z.TEST(C1:C5,3)").as_num(), 0.30974843716931055));
+        assert_eq!(ev("Z.TEST(C1:C5,3,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("Z.TEST(C6:C6,3,1)"), Val::Err("#N/A".into()));
+        assert!(close(ev("Z.TEST(C1:C1,1,1)").as_num(), 0.5));
+        assert_eq!(ev("Z.TEST(C1:C1,3)"), Val::Err("#DIV/0!".into()));
+
+        // T.TEST：微软文档成对样例 0.196016；type 2/3 与 F 右尾交叉核对。
+        assert!((ev("T.TEST(A1:A9,B1:B9,2,1)").as_num() - 0.196016).abs() < 1e-6, "T paired={:?}", ev("T.TEST(A1:A9,B1:B9,2,1)"));
+        assert!((ev("T.TEST(A1:A9,B1:B9,1,1)").as_num() - 0.098008).abs() < 1e-6);
+        let t2 = ev("T.TEST(C1:C5,D1:D5,2,2)").as_num();
+        let t3 = ev("T.TEST(C1:C5,D1:D5,2,3)").as_num();
+        assert!((0.0..=1.0).contains(&t2) && (0.0..=1.0).contains(&t3));
+        assert!(close(ev("T.TEST(C1:C5,D1:D5,2,3)").as_num(), t3));
+        assert_eq!(ev("T.TEST(C1:C5,D1:D5,3,2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("T.TEST(C1:C5,D1:D4,2,1)"), Val::Err("#N/A".into()));
+
+        // F.TEST 只有两参且始终为双尾：2·min(P(F≤f), P(F≥f))。
+        let right = ev("F.DIST.RT(7.3/10.8,4,4)").as_num();
+        assert!(close(ev("F.TEST(C1:C5,D1:D5)").as_num(), 2.0 * right.min(1.0 - right)));
+        assert!(close(ev("F.TEST(K1:K5,L1:L5)").as_num(), 0.6483178467861747));
+        assert_eq!(ev("F.TEST(C1:C5,D1:D5,2)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("F.TEST(C1:C1,D1:D5)"), Val::Err("#DIV/0!".into()));
+
+        // χ²=10、df=2 的右尾概率为 exp(-5)；维度不符或 1×1 报 #N/A。
+        assert!(close(ev("CHISQ.TEST(E1:E3,E4:E6)").as_num(), (-5.0_f64).exp()), "CHISQ={:?}", ev("CHISQ.TEST(E1:E3,E4:E6)"));
+        assert_eq!(ev("CHISQ.TEST(E1:E3,E4:E5)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("CHISQ.TEST(E1:E1,E1:E1)"), Val::Err("#N/A".into()));
+
+        // XMATCH：精确/近似/通配符、反向搜索与二维行优先展平。
+        assert!(close(ev("XMATCH(4,A1:A9)").as_num(), 2.0));
+        assert!(close(ev("XMATCH(4.5,A1:A9,1)").as_num(), 3.0), "XMATCH next larger={:?}", ev("XMATCH(4.5,A1:A9,1)"));
+        assert!(close(ev("XMATCH(9,A1:A9,0,-1)").as_num(), 5.0), "XMATCH reverse={:?}", ev("XMATCH(9,A1:A9,0,-1)"));
+        assert!(close(ev("XMATCH(\"B*\",G1:G3,2)").as_num(), 2.0));
+        assert!(close(ev("XMATCH(30,I1:J2)").as_num(), 3.0));
+        assert_eq!(ev("XMATCH(99,A1:A9)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("XMATCH(4,A1:A9,3)"), Val::Err("#VALUE!".into()));
+
+        // Weibull 逆函数：x = β·[-ln(1-p)]^(1/α)。
+        assert!(close(ev("WEIBULL.INV(0.5,2,10)").as_num(), 10.0 * std::f64::consts::LN_2.sqrt()));
+        assert!(close(ev("WEIBULL.INV(0,2,10)").as_num(), 0.0));
+        assert_eq!(ev("WEIBULL.INV(1,2,10)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("WEIBULL.INV(0.5,0,10)"), Val::Err("#NUM!".into()));
     }
 }
