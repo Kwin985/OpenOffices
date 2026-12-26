@@ -11035,6 +11035,17 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验只取数字格并传播原错误；Z.TEST 空数组返回 #N/A，省略 sigma 时至少需要两点；F.TEST 多余参数按 #VALUE!；XMATCH 的二分搜索模式按线性结果处理，不实现动态数组溢出；WEIBULL.INV 拒绝 p=1 与非正形状/尺度。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_statistical_inference_phase16`；`cargo test --lib` **254 passed + 15 ignored**；`test-sheet-cli.mjs` **1114/1114（1082+32）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 234.5s；docx 保真 356.6s；pptx 76.6s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 400→410，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.419 —— 对标 GridCraft 方向 62：现代标量十枚（本轮不占版本号）
+
+本轮补 10 枚函数，函数 410 → 420（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **π 三角**：`SINPI`/`COSPI`/`TANPI` 先把参数按 π 的周期化简，整数与半整数走精确分支，避免 `sin(π)` 的浮点残差；`TANPI` 半整数奇点返回 #NUM!。
+- **含重复组合/排列**：`COMBINA(n,k)=C(n+k−1,k)`，`PERMUTATIONA(n,k)=n^k`；两参截断取整，负数、`k>n` 与 `PERMUTATIONA(0,k>0)` 返回 #NUM!。
+- **占比与回归**：`PERCENTOF(subset,all)=SUM(subset)/SUM(all)`，总数为零返回 #DIV/0!；`STEYX` 成对取数，区域维度或展平长度不符返回 #N/A，少于 3 对或零方差返回 #DIV/0!。
+- **总体矩与 URL 编码**：`SKEW.P=m3/m2^1.5`、`KURT.P=m4/m2²−3`；`ENCODEURL` 按 UTF-8 字节做 RFC3986 百分号编码，仅保留 ASCII 字母数字与 `-._~`，十六进制大写。
+- **诚实边界**：统计参数沿用 Excel 直接标量/区域两套口径（直接标量计数字文本与逻辑值，区域只计数字）；不实现动态数组溢出、网络请求或 COM 云服务。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_modern_scalar_phase17`；`cargo test --lib` **255 passed + 15 ignored**；`test-sheet-cli.mjs` **1152/1152（1114+38）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 49.7s；docx 保真 416.1s；pptx 120.6s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 410→420，五本账 md5 未动，版本四枚仍 0.356.0。
+
 ## 发行说明：v0.416 —— 对标 GridCraft 方向 59：统计兼容族与 A 系列口径（本轮不占版本号）
 
 本轮补 10 枚统计函数，函数 380 → 390（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。

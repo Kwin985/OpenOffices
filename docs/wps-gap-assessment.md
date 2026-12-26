@@ -2019,6 +2019,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：统计检验只取数字格并传播错误；Z.TEST 空数组 #N/A、省略 sigma 时少于两点 #DIV/0!；F.TEST 多余参数 #VALUE!；XMATCH 二分模式按线性结果处理，不实现动态数组；WEIBULL.INV 拒绝 p=1 与非正形状/尺度。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_statistical_inference_phase16` 与 32 条 CLI 增量断言，覆盖微软 T.TEST/F.TEST 样例、Z.TEST 参数顺序与空集、卡方一维自由度、XMATCH 近似/反向/二维和 WEIBULL 边界；Rust 254 passed+15ig，CLI 1114/1114（1082+32），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 234.5s；docx 保真 356.6s；pptx 76.6s；三本往返、Rust、命令层与五本账复位均通过）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 七十四、v0.419：现代标量、π 三角、含重复组合与 URL 编码（方向 62）
+
+- **落地**：补 `PERCENTOF`、`SINPI`/`COSPI`/`TANPI`、`COMBINA`/`PERMUTATIONA`、`STEYX`、`SKEW.P`/`KURT.P`、`ENCODEURL`，函数 410→420，命令 51 条不变。
+- **实现**：π 三角先取 `n=floor(x)`、`f=x−n`，用 `n.rem_euclid(2)` 决定 sin/cos 的周期 2 符号，整数与半整数走精确分支；`COMBINA` 用 `C(n+k−1,k)` 递推并在 k>10000 时转 lgamma，`PERMUTATIONA` 直接算 `n^k`；`STEYX` 按 `sqrt((1−r²)·Syy/(n−2))` 成对取数；总体偏度/峰度按中心矩 `m3/m2^1.5` 与 `m4/m2²−3`；`ENCODEURL` 逐 UTF-8 字节做 RFC3986 百分号编码。
+- **诚实边界**：直接标量参数计入数字文本与逻辑值，区域引用只计数字，错误沿原错误码传播；`TANPI` 半整数、`COMBINA`/`PERMUTATIONA` 负数与越界、`PERMUTATIONA(0,k>0)` 报 #NUM!；`PERCENTOF` 零分母、`STEYX` 样本不足或零方差、`SKEW.P`/`KURT.P` 常数集报 #DIV/0!；`STEYX` 维度或长度不符报 #N/A。不实现动态数组、网络或 COM 云服务，零新依赖。
+- **守卫**：新增 Rust 单测 `eval_modern_scalar_phase17` 与 38 条 CLI 增量断言，覆盖微软 `STEYX`/`SKEW.P` 样例、π 三角负角与精确整周、`COMBINA` 递推与截断、直接参数/区域参数口径、URL 中文编码及错误码；Rust 255 passed+15ig，CLI 1152/1152（1114+38），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 49.7s；docx 保真 416.1s；pptx 120.6s；三本往返、Rust、命令层与五本账复位均通过）。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 七十二、v0.417：数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数（方向 60）
 
 - **落地**：补 `DGET`/`DSUM`/`DAVERAGE`/`DCOUNT`/`DCOUNTA`/`DMAX`/`DMIN`、`SUBTOTAL`、`AGGREGATE`、`ISOWEEKNUM`，函数 390→400，命令 51 条不变。
