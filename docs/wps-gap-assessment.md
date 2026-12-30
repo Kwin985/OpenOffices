@@ -2026,6 +2026,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：直接标量参数计入数字文本与逻辑值，区域引用只计数字，错误沿原错误码传播；`TANPI` 半整数、`COMBINA`/`PERMUTATIONA` 负数与越界、`PERMUTATIONA(0,k>0)` 报 #NUM!；`PERCENTOF` 零分母、`STEYX` 样本不足或零方差、`SKEW.P`/`KURT.P` 常数集报 #DIV/0!；`STEYX` 维度或长度不符报 #N/A。不实现动态数组、网络或 COM 云服务，零新依赖。
 - **守卫**：新增 Rust 单测 `eval_modern_scalar_phase17` 与 38 条 CLI 增量断言，覆盖微软 `STEYX`/`SKEW.P` 样例、π 三角负角与精确整周、`COMBINA` 递推与截断、直接参数/区域参数口径、URL 中文编码及错误码；Rust 255 passed+15ig，CLI 1152/1152（1114+38），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 49.7s；docx 保真 416.1s；pptx 120.6s；三本往返、Rust、命令层与五本账复位均通过）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 七十五、v0.420：数据库族收尾与统计兼容旧名（方向 63）
+
+- **落地**：补 `DPRODUCT`/`DSTDEV`/`DSTDEVP`/`DVAR`/`DVARP` 与 `BETAINV`/`CHITEST`/`FTEST`/`TTEST`/`ZTEST`，函数 420→430，命令 51 条不变。
+- **实现**：数据库五枚与 v0.417 共用 `database_matching_rows` 和字段映射，按匹配记录的真实数字格计算；`DPRODUCT` 空集返回 0，方差用中心离差平方和按 n−1/n 分母，标准差再开方。`BETAINV` 复用 `BETA.INV` 的 3～5 参二分反演；统计检验入口将旧名归一为新版名称后复用 `Z.TEST`/`T.TEST`/`F.TEST`/`CHISQ.TEST`。
+- **诚实边界**：数据库字段不存在 #VALUE!，匹配记录不足或总体分母为零报 #DIV/0!，错误格沿原错误码传播；统计旧名继承新版错误语义（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 长度不符 #N/A、CHITEST 维度不符 #N/A、BETAINV 非法概率与形状 #NUM!）。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_database_completion_phase18` 与 30 条 CLI 增量断言，覆盖条件乘积、样本/总体方差与标准差、单记录与无命中边界、旧名与新版等价及错误码；Rust 256 passed+15ig，CLI 1182/1182（1152+30），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 七十二、v0.417：数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数（方向 60）
 
 - **落地**：补 `DGET`/`DSUM`/`DAVERAGE`/`DCOUNT`/`DCOUNTA`/`DMAX`/`DMIN`、`SUBTOTAL`、`AGGREGATE`、`ISOWEEKNUM`，函数 390→400，命令 51 条不变。

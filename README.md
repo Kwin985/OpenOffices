@@ -11046,6 +11046,15 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计参数沿用 Excel 直接标量/区域两套口径（直接标量计数字文本与逻辑值，区域只计数字）；不实现动态数组溢出、网络请求或 COM 云服务。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_modern_scalar_phase17`；`cargo test --lib` **255 passed + 15 ignored**；`test-sheet-cli.mjs` **1152/1152（1114+38）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 49.7s；docx 保真 416.1s；pptx 120.6s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 410→420，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.420 —— 对标 GridCraft 方向 63：数据库族收尾与统计兼容旧名（本轮不占版本号）
+
+本轮补 10 枚函数，函数 420 → 430（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **数据库族收尾**：`DPRODUCT`/`DVAR`/`DVARP`/`DSTDEV`/`DSTDEVP` 复用 v0.417 的条件命中与数字格提取，字段名或 1 基列号、多行 OR/同行 AND、通配符保持一致。`DPRODUCT` 无匹配返回 0；方差/标准差样本分母 n−1、总体分母 n，样本不足返回 #DIV/0!。
+- **统计兼容旧名**：`BETAINV` 复用 `BETA.INV`（3～5 参）；`CHITEST`/`FTEST`/`TTEST`/`ZTEST` 分别复用 `CHISQ.TEST`/`F.TEST`/`T.TEST`/`Z.TEST`，同参同义并统一错误码。
+- **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
+
 ## 发行说明：v0.416 —— 对标 GridCraft 方向 59：统计兼容族与 A 系列口径（本轮不占版本号）
 
 本轮补 10 枚统计函数，函数 380 → 390（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
