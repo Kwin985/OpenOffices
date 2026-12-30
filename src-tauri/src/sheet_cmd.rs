@@ -4714,7 +4714,7 @@ impl<'a> Parser<'a> {
                 };
                 Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
             }
-            "BETA.INV" => {
+            "BETA.INV" | "BETAINV" => {
                 let (Some(p), Some(a), Some(b)) = (
                     num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
                 ) else { return Ok(Val::Err("#VALUE!".into())); };
@@ -5438,7 +5438,9 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(value))
             }
             // --- v0.417 数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数 ---
-            "DGET" | "DSUM" | "DAVERAGE" | "DCOUNT" | "DCOUNTA" | "DMAX" | "DMIN" => {
+            // --- v0.420 数据库族收尾（DPRODUCT/DSTDEV/DSTDEVP/DVAR/DVARP）---
+            "DGET" | "DSUM" | "DAVERAGE" | "DCOUNT" | "DCOUNTA" | "DMAX" | "DMIN"
+            | "DPRODUCT" | "DSTDEV" | "DSTDEVP" | "DVAR" | "DVARP" => {
                 Ok(eval_database_function(&u, &args))
             }
             "SUBTOTAL" => {
@@ -5520,7 +5522,8 @@ impl<'a> Parser<'a> {
                 let v = result.map(|v| if u.starts_with("STDEV") { v.sqrt() } else { v });
                 Ok(v.map(Val::Num).unwrap_or(Val::Err("#DIV/0!".into())))
             }
-            "Z.TEST" | "T.TEST" | "F.TEST" | "CHISQ.TEST" => Ok(eval_statistical_test(&u, &args)),
+            "Z.TEST" | "T.TEST" | "F.TEST" | "CHISQ.TEST"
+            | "ZTEST" | "TTEST" | "FTEST" | "CHITEST" => Ok(eval_statistical_test(&u, &args)),
             "XMATCH" => Ok(eval_xmatch(&args)),
             "WEIBULL.INV" => {
                 let (Some(p), Some(alpha), Some(beta)) = (
@@ -5535,6 +5538,7 @@ impl<'a> Parser<'a> {
             // --- v0.419 现代标量：π 三角、含重复组合/排列、总体矩、回归标准误与 URL 编码 ---
             "PERCENTOF" | "SINPI" | "COSPI" | "TANPI" | "COMBINA" | "PERMUTATIONA"
             | "STEYX" | "SKEW.P" | "KURT.P" | "ENCODEURL" => Ok(eval_modern_scalar(&u, &args)),
+            // v0.420 统计兼容旧名 BETAINV/CHITEST/FTEST/TTEST/ZTEST 分别由上方 BETA.INV 与统计检验分支复用。
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -5572,6 +5576,14 @@ fn stat_t_right_tail(t: f64, df: f64) -> f64 {
 /// Z.TEST / T.TEST / F.TEST / CHISQ.TEST。全部按 Excel 的单尾/双尾口径返回概率。
 fn eval_statistical_test(name: &str, args: &[Arg]) -> Val {
     if args.len() < 2 { return Val::Err("#VALUE!".into()); }
+    // v0.420：Excel 兼容旧名与新名同参同义。
+    let name = match name {
+        "ZTEST" => "Z.TEST",
+        "TTEST" => "T.TEST",
+        "FTEST" => "F.TEST",
+        "CHITEST" => "CHISQ.TEST",
+        _ => name,
+    };
     let error = |e: String| Val::Err(e);
     match name {
         "Z.TEST" => {
@@ -6167,7 +6179,8 @@ fn eval_database_function(name: &str, args: &[Arg]) -> Val {
                 values[0].clone()
             }
         }
-        "DSUM" | "DAVERAGE" | "DMAX" | "DMIN" => {
+        // v0.420：DPRODUCT/DVAR/DVARP/DSTDEV/DSTDEVP 与既有聚合共用条件命中与数字格提取。
+        "DSUM" | "DAVERAGE" | "DMAX" | "DMIN" | "DPRODUCT" | "DVAR" | "DVARP" | "DSTDEV" | "DSTDEVP" => {
             let mut nums = Vec::new();
             for (row, value) in rows.iter().zip(values.iter()) {
                 if let Val::Err(e) = value {
@@ -6183,6 +6196,18 @@ fn eval_database_function(name: &str, args: &[Arg]) -> Val {
                 "DAVERAGE" => Val::Num(nums.iter().sum::<f64>() / nums.len() as f64),
                 "DMAX" => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().copied().fold(f64::NEG_INFINITY, f64::max) }),
                 "DMIN" => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().copied().fold(f64::INFINITY, f64::min) }),
+                "DPRODUCT" => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().product() }),
+                "DVAR" | "DVARP" | "DSTDEV" | "DSTDEVP" => {
+                    let sample = matches!(name, "DVAR" | "DSTDEV");
+                    let n = nums.len() as f64;
+                    if n < if sample { 2.0 } else { 1.0 } {
+                        return Val::Err("#DIV/0!".into());
+                    }
+                    let mean = nums.iter().sum::<f64>() / n;
+                    let ss = nums.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>();
+                    let v = ss / if sample { n - 1.0 } else { n };
+                    Val::Num(if matches!(name, "DSTDEV" | "DSTDEVP") { v.sqrt() } else { v })
+                }
                 _ => unreachable!(),
             }
         }
@@ -11456,7 +11481,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "MODE.SNGL", "PERCENTRANK.INC", "PERCENTRANK.EXC", "AVERAGEA", "MAXA", "MINA", "PROB", "COVAR", "PEARSON", "ISNONTEXT",
         "DGET", "DSUM", "DAVERAGE", "DCOUNT", "DCOUNTA", "DMAX", "DMIN", "SUBTOTAL", "AGGREGATE", "ISOWEEKNUM",
         "STDEVA", "STDEVPA", "VARA", "VARPA", "Z.TEST", "T.TEST", "F.TEST", "CHISQ.TEST", "XMATCH", "WEIBULL.INV",
-        "PERCENTOF", "SINPI", "COSPI", "TANPI", "COMBINA", "PERMUTATIONA", "STEYX", "SKEW.P", "KURT.P", "ENCODEURL"
+        "PERCENTOF", "SINPI", "COSPI", "TANPI", "COMBINA", "PERMUTATIONA", "STEYX", "SKEW.P", "KURT.P", "ENCODEURL",
+        "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP", "BETAINV", "CHITEST", "FTEST", "TTEST", "ZTEST"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -15425,5 +15451,60 @@ mod tests {
         assert_eq!(ev("ENCODEURL(NA())"), Val::Err("#N/A".into()));
         assert_eq!(ev("SINPI(1,2)"), Val::Err("#VALUE!".into()));
         assert_eq!(ev("COMBINA(-1,2)"), Val::Err("#NUM!".into()));
+    }
+
+    #[test]
+    fn eval_database_completion_phase18() {
+        let s = session(vec![
+            (0, 0, json!("Name"), None), (0, 1, json!("Score"), None), (0, 2, json!("Group"), None),
+            (1, 0, json!("Alice"), None), (1, 1, json!(10), None), (1, 2, json!("red"), None),
+            (2, 0, json!("Bob"), None), (2, 1, json!(20), None), (2, 2, json!("blue"), None),
+            (3, 0, json!("Cara"), None), (3, 1, json!(20), None), (3, 2, json!("red"), None),
+            (4, 0, json!("Dan"), None), (4, 1, json!(30), None), (4, 2, json!("blue"), None),
+            (0, 4, json!("Group"), None), (1, 4, json!("red"), None),
+            (0, 5, json!("Name"), None), (1, 5, json!("B*"), None),
+            (0, 6, json!("Group"), None), (1, 6, json!("green"), None),
+            (0, 7, json!(10), None), (1, 7, json!(20), None), (2, 7, json!(30), None),
+            (3, 7, json!(20), None), (4, 7, json!(20), None), (5, 7, json!(20), None),
+            (0, 8, json!(1), None), (1, 8, json!(2), None), (2, 8, json!(3), None),
+            (3, 8, json!(4), None), (4, 8, json!(8), None),
+            (0, 9, json!(2), None), (1, 9, json!(4), None), (2, 9, json!(4), None),
+            (3, 9, json!(8), None), (4, 9, json!(10), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-10;
+
+        // 数据库族收尾：red 命中 10/20；B* 命中单条 20；green 无命中。
+        assert!(close(ev("DPRODUCT(A1:C5,\"Score\",E1:E2)").as_num(), 200.0));
+        assert!(close(ev("DVAR(A1:C5,\"Score\",E1:E2)").as_num(), 50.0));
+        assert!(close(ev("DVARP(A1:C5,\"Score\",E1:E2)").as_num(), 25.0));
+        assert!(close(ev("DSTDEV(A1:C5,\"Score\",E1:E2)").as_num(), 50.0_f64.sqrt()));
+        assert!(close(ev("DSTDEVP(A1:C5,\"Score\",E1:E2)").as_num(), 5.0));
+        assert!(close(ev("DPRODUCT(A1:C5,2,E1:E2)").as_num(), 200.0));
+        assert!(close(ev("DPRODUCT(A1:C5,\"Score\",F1:F2)").as_num(), 20.0));
+        assert_eq!(ev("DVAR(A1:C5,\"Score\",F1:F2)"), Val::Err("#DIV/0!".into()));
+        assert!(close(ev("DVARP(A1:C5,\"Score\",F1:F2)").as_num(), 0.0));
+        assert_eq!(ev("DSTDEV(A1:C5,\"Score\",F1:F2)"), Val::Err("#DIV/0!".into()));
+        assert!(close(ev("DSTDEVP(A1:C5,\"Score\",F1:F2)").as_num(), 0.0));
+        assert!(close(ev("DPRODUCT(A1:C5,\"Score\",G1:G2)").as_num(), 0.0));
+        assert_eq!(ev("DVAR(A1:C5,\"Score\",G1:G2)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("DVARP(A1:C5,\"Score\",G1:G2)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("DSTDEV(A1:C5,\"Score\",G1:G2)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("DSTDEVP(A1:C5,\"Score\",G1:G2)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("DPRODUCT(A1:C5,\"Missing\",E1:E2)"), Val::Err("#VALUE!".into()));
+
+        // 统计兼容旧名：与新版同名同参同义，错误码一致。
+        assert_eq!(ev("BETAINV(0.5,2,3)"), ev("BETA.INV(0.5,2,3)"));
+        assert_eq!(ev("BETAINV(0.25,2,3,0,2)"), ev("BETA.INV(0.25,2,3,0,2)"));
+        assert_eq!(ev("BETAINV(0,2,3)"), Val::Err("#NUM!".into()));
+        assert!(close(ev("ZTEST(B2:B5,20,5)").as_num(), 0.5));
+        assert_eq!(ev("ZTEST(H10:H10,20,5)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("TTEST(I1:I5,J1:J5,2,1)"), ev("T.TEST(I1:I5,J1:J5,2,1)"));
+        assert_eq!(ev("TTEST(I1:I4,J1:J5,2,1)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("FTEST(I1:I5,J1:J5)"), ev("F.TEST(I1:I5,J1:J5)"));
+        assert_eq!(ev("FTEST(I1:I5,J1:J5,2)"), Val::Err("#VALUE!".into()));
+        assert!(close(ev("CHITEST(H1:H3,H4:H6)").as_num(), (-5.0_f64).exp()));
+        assert_eq!(ev("CHITEST(H1:H3,H4:H5)"), Val::Err("#N/A".into()));
     }
 }
