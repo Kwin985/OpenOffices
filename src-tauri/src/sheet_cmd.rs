@@ -1478,7 +1478,8 @@ impl<'a> Parser<'a> {
             "CLEAN" => Ok(Val::Str(s0().chars().filter(|c| (*c as u32) >= 32).collect())),
             // FIXED(number, [decimals], [no_commas])：按 decimals（默认 2、截断取整）四舍五入
             // （半数远离零；负 decimals 舍到小数点左侧），千分位分隔（no_commas=TRUE 不加）。
-            "FIXED" | "DOLLAR" => {
+            // v0.423 USDOLLAR：DOLLAR 的固定美元版（始终 $ 前缀、负数括号），无本地化差异。
+            "FIXED" | "DOLLAR" | "USDOLLAR" => {
                 let x = n0();
                 let dec = scalars.get(1).map(|v| v.as_num().trunc() as i32).unwrap_or(2);
                 let commas = if u == "FIXED" {
@@ -1488,7 +1489,7 @@ impl<'a> Parser<'a> {
                 };
                 Ok(match fixed_text(x, dec, commas) {
                     None => Val::Err("#NUM!".into()),
-                    Some(t) if u == "DOLLAR" => {
+                    Some(t) if u != "FIXED" => {
                         if let Some(rest) = t.strip_prefix('-') {
                             Val::Str(format!("(${rest})"))
                         } else {
@@ -5627,6 +5628,9 @@ impl<'a> Parser<'a> {
             // --- v0.422 末期付息日不固定债券：ODDLPRICE/ODDLYIELD ---
             "ODDLPRICE" | "ODDLYIELD" => Ok(eval_finance_phase20(&u, &args)),
             "PRICEMAT" | "AMORLINC" | "AMORDEGRC" | "CONVERT" => Ok(eval_compat_phase19(&u, &args)),
+            // --- v0.423 文本本地化与正则：全半角、泰文泰铢、注音、欧元固定汇率与 REGEX 族 ---
+            "ASC" | "JIS" | "DBCS" | "BAHTTEXT" | "PHONETIC" | "EUROCONVERT"
+            | "REGEXTEST" | "REGEXEXTRACT" | "REGEXREPLACE" => Ok(eval_text_locale_phase21(&u, &args)),
             // v0.420 统计兼容旧名 BETAINV/CHITEST/FTEST/TTEST/ZTEST 分别由上方 BETA.INV 与统计检验分支复用。
             // v0.421 兼容旧名 TINV/FINV/GAMMALN.PRECISE 与 CONCATENATE 分别由上方 T.INV.2T/F.INV.RT/GAMMALN/CONCAT 分支复用。
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
@@ -6424,6 +6428,448 @@ fn eval_finance_phase20(name: &str, args: &[Arg]) -> Val {
         }
         let y = ((redemption + dc * coupon) / denom - 1.0) * f / dsc;
         if y.is_finite() { Val::Num(y) } else { Val::Err("#NUM!".into()) }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// v0.423：ASC/JIS/DBCS（全半角）、BAHTTEXT（泰文泰铢）、PHONETIC（注音）、
+// EUROCONVERT（欧元固定汇率）与 REGEXTEST/REGEXEXTRACT/REGEXREPLACE（正则族）
+
+/// v0.423 文本本地化与正则入口。
+fn eval_text_locale_phase21(name: &str, args: &[Arg]) -> Val {
+    match name {
+        // ASC：全角→半角；JIS/DBCS：半角→全角（DBCS 是 JIS 的兼容别名）。
+        "ASC" | "JIS" | "DBCS" => {
+            if args.len() != 1 { return Val::Err("#VALUE!".into()); }
+            match args[0].scalar() {
+                Val::Err(e) => Val::Err(e),
+                v => Val::Str(if name == "ASC" { asc_text(&v.text()) } else { jis_text(&v.text()) }),
+            }
+        }
+        // BAHTTEXT(number)：泰文泰铢拼写，四舍五入到萨当（半数远离零）；
+        // 非数字文本 #VALUE!（数字文本按 Excel 口径接受并强转）。
+        "BAHTTEXT" => {
+            if args.len() != 1 { return Val::Err("#VALUE!".into()); }
+            let num = match args[0].scalar() {
+                Val::Err(e) => return Val::Err(e),
+                Val::Str(t) => match t.trim().parse::<f64>() {
+                    Ok(x) => x,
+                    Err(_) => return Val::Err("#VALUE!".into()),
+                },
+                v => v.as_num(),
+            };
+            let x = (num * 100.0).round() / 100.0;
+            if !x.is_finite() { return Val::Err("#NUM!".into()); }
+            Val::Str(baht_text(x))
+        }
+        // PHONETIC(reference)：本引擎不存储注音（furigana）数据，按 Excel 无注音口径返回
+        // 单元格文本本身；区域引用按行优先拼接（错误沿错误码传播）。
+        "PHONETIC" => {
+            if args.len() != 1 { return Val::Err("#VALUE!".into()); }
+            let mut out = String::new();
+            for v in args[0].vals() {
+                if let Val::Err(e) = v { return Val::Err(e); }
+                out.push_str(&v.text());
+            }
+            Val::Str(out)
+        }
+        // EUROCONVERT(number, source, target, [full_precision], [triangulation_precision])
+        "EUROCONVERT" => eval_euroconvert(args),
+        // REGEX 族：Excel 365 文档用 PCRE2 风格，regex crate 即 RE2（无反向引用/环视，
+        // 文档列出的令牌全部支持）；非法模式返回 #VALUE!。
+        "REGEXTEST" | "REGEXEXTRACT" | "REGEXREPLACE" => eval_regex_family(name, args),
+        _ => Val::Err("#VALUE!".into()),
+    }
+}
+
+/// 全角片假名基底 → 半角片假名（濁音/半濁音不在此表，另拆记号）。JIS X 0201 半角假名区。
+const KANA_FULL_TO_HALF: &[(u32, u32)] = &[
+    (0x30A1, 0xFF67), (0x30A2, 0xFF71), (0x30A3, 0xFF68), (0x30A4, 0xFF72),
+    (0x30A5, 0xFF69), (0x30A6, 0xFF73), (0x30A7, 0xFF6A), (0x30A8, 0xFF74),
+    (0x30A9, 0xFF6B), (0x30AA, 0xFF75), (0x30AB, 0xFF76), (0x30AD, 0xFF77),
+    (0x30AF, 0xFF78), (0x30B1, 0xFF79), (0x30B3, 0xFF7A), (0x30B5, 0xFF7B),
+    (0x30B7, 0xFF7C), (0x30B9, 0xFF7D), (0x30BB, 0xFF7E), (0x30BD, 0xFF7F),
+    (0x30BF, 0xFF80), (0x30C1, 0xFF81), (0x30C3, 0xFF6F), (0x30C4, 0xFF82),
+    (0x30C6, 0xFF83), (0x30C8, 0xFF84), (0x30CA, 0xFF85), (0x30CB, 0xFF86),
+    (0x30CC, 0xFF87), (0x30CD, 0xFF88), (0x30CE, 0xFF89), (0x30CF, 0xFF8A),
+    (0x30D2, 0xFF8B), (0x30D5, 0xFF8C), (0x30D8, 0xFF8D), (0x30DB, 0xFF8E),
+    (0x30DE, 0xFF8F), (0x30DF, 0xFF90), (0x30E0, 0xFF91), (0x30E1, 0xFF92),
+    (0x30E2, 0xFF93), (0x30E3, 0xFF6C), (0x30E4, 0xFF94), (0x30E5, 0xFF6D),
+    (0x30E6, 0xFF95), (0x30E7, 0xFF6E), (0x30E8, 0xFF96), (0x30E9, 0xFF97),
+    (0x30EA, 0xFF98), (0x30EB, 0xFF99), (0x30EC, 0xFF9A), (0x30ED, 0xFF9B),
+    (0x30EF, 0xFF9C), (0x30F2, 0xFF66), (0x30F3, 0xFF9D), (0x30F6, 0xFF79),
+];
+
+/// 全角 CJK 标点 → 半角形式（ASC 方向；JIS 反向使用）。
+const PUNCT_FULL_TO_HALF: &[(u32, u32)] = &[
+    (0x3001, 0xFF64), // 、→､
+    (0x3002, 0xFF61), // 。→｡
+    (0x300C, 0xFF62), // 「→｢
+    (0x300D, 0xFF63), // 」→｣
+    (0x30FB, 0xFF65), // ・→･
+    (0x30FC, 0xFF70), // ー→ｰ
+];
+
+/// 全角濁音码点（清音奇数尾、濁音偶数尾，基底 = 码点−1；ヴ例外基底为ウ）。
+fn is_voiced_full(c: u32) -> bool {
+    c == 0x30F4
+        || ((0x30AC..=0x30BE).contains(&c) || (0x30C0..=0x30C8).contains(&c) || (0x30D0..=0x30DC).contains(&c))
+            && c % 2 == 0
+}
+/// 全角半濁音码点（基底 = 码点−2）。
+fn is_semivoiced_full(c: u32) -> bool {
+    matches!(c, 0x30D1 | 0x30D4 | 0x30D7 | 0x30DA | 0x30DD)
+}
+
+fn kana_half_base(c: u32) -> Option<u32> {
+    KANA_FULL_TO_HALF.iter().find(|(f, _)| *f == c).map(|(_, h)| *h)
+}
+fn kana_full_base(h: u32) -> Option<u32> {
+    KANA_FULL_TO_HALF.iter().find(|(_, h2)| *h2 == h).map(|(f, _)| *f)
+}
+
+/// ASC：全角→半角。全角拉丁/符号（FF01–FF5E）走 −0xFEE0 平移；全角空格→半角空格；
+/// 片假名与 CJK 标点查表；濁音/半濁音拆成基底假名 + ゛/゜；无半角形式的字符原样保留。
+fn asc_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let c = ch as u32;
+        if c == 0x3000 {
+            out.push(' ');
+        } else if (0xFF01..=0xFF5E).contains(&c) {
+            out.push(char::from_u32(c - 0xFEE0).unwrap_or(ch));
+        } else if is_voiced_full(c) || is_semivoiced_full(c) {
+            // ヴ(30F4) 的基底是ウ(30A6)，其余濁音基底 = 码点−1、半濁音 = 码点−2
+            let base = if c == 0x30F4 { 0x30A6 } else if is_voiced_full(c) { c - 1 } else { c - 2 };
+            match kana_half_base(base) {
+                Some(h) => {
+                    out.push(char::from_u32(h).unwrap_or(ch));
+                    out.push(if is_voiced_full(c) { '\u{FF9E}' } else { '\u{FF9F}' });
+                }
+                None => out.push(ch),
+            }
+        } else if let Some(h) = kana_half_base(c).or_else(|| PUNCT_FULL_TO_HALF.iter().find(|(f, _)| *f == c).map(|(_, h)| *h)) {
+            out.push(char::from_u32(h).unwrap_or(ch));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// 半角假名能否与 ゛ 合成濁音（カサタハ行与ウ；ツ/テ/ト 可、ナ行不可）。
+fn half_can_voice(h: u32) -> bool {
+    matches!(h, 0xFF73 | 0xFF76..=0xFF84 | 0xFF8A..=0xFF8E)
+}
+
+/// JIS/DBCS：半角→全角。半角拉丁/符号（21–7E）走 +0xFEE0 平移；空格→全角空格；
+/// 基底假名 + ゛/゜序列合并为全角濁音/半濁音；孤立 ゛゜与无全角形式的字符保留。
+fn jis_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        let c = ch as u32;
+        if c == 0x0020 {
+            out.push('\u{3000}');
+        } else if (0x0021..=0x007E).contains(&c) {
+            out.push(char::from_u32(c + 0xFEE0).unwrap_or(ch));
+        } else if (0xFF61..=0xFF9F).contains(&c) {
+            // 基底假名后跟 ゛/゜：合并为濁音/半濁音全角（ｳﾞ→ヴ 特判）
+            let mut merged = false;
+            if i + 1 < chars.len() {
+                let next = chars[i + 1] as u32;
+                if next == 0xFF9E || next == 0xFF9F {
+                    if let Some(full) = kana_full_base(c) {
+                        let target = if next == 0xFF9E {
+                            if c == 0xFF73 { Some(0x30F4) } else if half_can_voice(c) { Some(full + 1) } else { None }
+                        } else if matches!(c, 0xFF8A..=0xFF8E) {
+                            Some(full + 2)
+                        } else {
+                            None
+                        };
+                        if let Some(t) = target {
+                            out.push(char::from_u32(t).unwrap_or(ch));
+                            i += 2;
+                            merged = true;
+                        }
+                    }
+                }
+            }
+            if merged { continue; }
+            match c {
+                0xFF61 => out.push('\u{3002}'),
+                0xFF62 => out.push('\u{300C}'),
+                0xFF63 => out.push('\u{300D}'),
+                0xFF64 => out.push('\u{3001}'),
+                0xFF65 => out.push('\u{30FB}'),
+                0xFF70 => out.push('\u{30FC}'),
+                _ => match kana_full_base(c) {
+                    Some(f) => out.push(char::from_u32(f).unwrap_or(ch)),
+                    None => out.push(ch),
+                },
+            }
+        } else {
+            out.push(ch);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 泰文数字词：ศูนย์=0、หนึ่ง=1……เก้า=9。
+const THAI_DIGITS: [&str; 10] = ["ศูนย์", "หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก", "เจ็ด", "แปด", "เก้า"];
+/// 泰文位名（六位组内）：十、百、千、万、十万；百万（ล้าน）按六位一组追加。
+const THAI_PLACES: [&str; 6] = ["", "สิบ", "ร้อย", "พัน", "หมื่น", "แสน"];
+
+/// 六位以内一组泰文数字（高位在前，全零为空）；十位 1 省略หนึ่ง、2 用ยี่สิบ，
+/// 组尾 1 且高位（含前面组）有值读เอ็ด。
+fn thai_group(digits: &[u8], after: bool) -> String {
+    let n = digits.len();
+    let higher = after || digits.iter().take(n.saturating_sub(1)).any(|d| *d != 0);
+    let mut out = String::new();
+    for (i, &d) in digits.iter().enumerate() {
+        let place = n - 1 - i;
+        match (place, d) {
+            (_, 0) => {}
+            (0, 1) if higher => out.push_str("เอ็ด"),
+            (1, 1) => out.push_str("สิบ"),
+            (1, 2) => out.push_str("ยี่สิบ"),
+            _ => {
+                out.push_str(THAI_DIGITS.get(d as usize).copied().unwrap_or_default());
+                out.push_str(THAI_PLACES.get(place).copied().unwrap_or_default());
+            }
+        }
+    }
+    out
+}
+
+/// 整段数字（十进制字符串）泰文拼写：六位一组，组间追加ล้าน（10^12 读หนึ่งล้านล้าน）。
+fn thai_number(digits: &str) -> String {
+    let d: Vec<u8> = digits.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').skip_while(|x| *x == 0).collect();
+    if d.is_empty() { return "ศูนย์".to_string(); }
+    let first = match d.len() % 6 { 0 => 6, r => r };
+    let mut out = String::new();
+    let mut start = 0;
+    let mut len = first;
+    while let Some(group) = d.get(start..start + len) {
+        out.push_str(&thai_group(group, start > 0));
+        start += len;
+        len = 6;
+        if start < d.len() { out.push_str("ล้าน"); }
+    }
+    out
+}
+
+/// BAHTTEXT 数值→泰文：整数部分บาท、萨当สตางค์，整铢收尾ถ้วน；负数前缀ลบ；
+/// 零铢零萨当读ศูนย์บาทถ้วน；无萨当时只读บาท（如 0.5 读ห้าสิบสตางค์）。
+fn baht_text(x: f64) -> String {
+    let fixed = format!("{:.2}", x.abs());
+    let (whole, frac) = fixed.split_once('.').unwrap_or((fixed.as_str(), "00"));
+    let has_baht = whole.bytes().any(|b| b != b'0');
+    let has_satang = frac.bytes().any(|b| b != b'0');
+    let mut out = String::new();
+    if x < 0.0 && (has_baht || has_satang) { out.push_str("ลบ"); }
+    if has_baht || !has_satang {
+        out.push_str(&thai_number(whole));
+        out.push_str("บาท");
+    }
+    if has_satang {
+        out.push_str(&thai_number(frac));
+        out.push_str("สตางค์");
+    } else {
+        out.push_str("ถ้วน");
+    }
+    out
+}
+
+/// 欧元区不可撤销固定汇率：(代码, 每欧元兑换量, 显示小数位)。
+/// 大面额历史货币（BEF/LUF/ESP/ITL/GRD/PTE）显示 0 位小数，其余 2 位。
+const EURO_RATES: &[(&str, f64, i32)] = &[
+    ("ATS", 13.7603, 2), ("BEF", 40.3399, 0), ("CYP", 0.585274, 2), ("DEM", 1.95583, 2),
+    ("EEK", 15.64666, 2), ("ESP", 166.386, 0), ("FIM", 5.94573, 2), ("FRF", 6.55957, 2),
+    ("GRD", 340.75, 0), ("HRK", 7.53450, 2), ("IEP", 0.787564, 2), ("ITL", 1936.27, 0),
+    ("LTL", 3.45280, 2), ("LUF", 40.3399, 0), ("LVL", 0.702804, 2), ("MTL", 0.429300, 2),
+    ("NLG", 2.20371, 2), ("PTE", 200.482, 0), ("SIT", 239.64, 2), ("SKK", 30.1260, 2),
+    ("EUR", 1.0, 2),
+];
+
+/// 四舍五入到 n 位有效数字（EUROCONVERT 三角精度；Rust round 即半数远离零）。
+fn round_sig(x: f64, n: usize) -> f64 {
+    if x == 0.0 || !x.is_finite() { return x; }
+    let mag = x.abs().log10().floor() as i32 + 1;
+    let scale = 10f64.powi(n as i32 - mag);
+    (x * scale).round() / scale
+}
+
+/// EUROCONVERT：源→欧元→目标；三角精度只作用于「双非欧」转换的中间欧元值
+/// （微软口径：需要三角转换时才舍入中间值）；full_precision=TRUE 跳过目标币显示位舍入。
+fn eval_euroconvert(args: &[Arg]) -> Val {
+    if args.len() < 3 || args.len() > 5 { return Val::Err("#VALUE!".into()); }
+    let x = match args[0].scalar() {
+        Val::Err(e) => return Val::Err(e),
+        v => v.as_num(),
+    };
+    let lookup = |i: usize| -> Result<(&'static str, f64, i32), Val> {
+        let code = args[i].scalar().text().trim().to_ascii_uppercase();
+        EURO_RATES.iter().copied().find(|(c, _, _)| *c == code)
+            .ok_or_else(|| Val::Err("#VALUE!".into()))
+    };
+    let (src, src_rate, _) = match lookup(1) { Ok(v) => v, Err(e) => return e };
+    let (tgt, tgt_rate, tgt_prec) = match lookup(2) { Ok(v) => v, Err(e) => return e };
+    let full = match args.get(3) {
+        None => false,
+        Some(a) => match a.scalar() {
+            Val::Err(e) => return Val::Err(e),
+            v => v.truthy(),
+        },
+    };
+    let triang = match args.get(4) {
+        None => None,
+        Some(a) => match a.scalar() {
+            Val::Err(e) => return Val::Err(e),
+            v => {
+                let t = v.as_num().trunc();
+                if t < 3.0 { return Val::Err("#VALUE!".into()); }
+                Some(t.min(17.0) as usize) // 超过 17 位有效数字舍入不再变化
+            }
+        },
+    };
+    if src == tgt { return Val::Num(x); }
+    let mut euros = x / src_rate;
+    if src != "EUR" && tgt != "EUR" {
+        if let Some(t) = triang { euros = round_sig(euros, t); }
+    }
+    let out = euros * tgt_rate;
+    let scaled = if full { out } else { (out * 10f64.powi(tgt_prec)).round() / 10f64.powi(tgt_prec) };
+    if scaled.is_finite() { Val::Num(scaled) } else { Val::Err("#NUM!".into()) }
+}
+
+/// REGEX 族 case_sensitivity 参数：0=区分大小写（默认）、1=不区分；其它值 #VALUE!。
+fn regex_case_flag(args: &[Arg], idx: usize) -> Result<bool, Val> {
+    match args.get(idx) {
+        None => Ok(false),
+        Some(a) => match a.scalar() {
+            Val::Err(e) => Err(Val::Err(e)),
+            Val::Num(n) if n == 0.0 => Ok(false),
+            Val::Num(n) if n == 1.0 => Ok(true),
+            _ => Err(Val::Err("#VALUE!".into())),
+        },
+    }
+}
+
+/// REGEXTEST/REGEXEXTRACT/REGEXREPLACE。
+/// return_mode 0=首个匹配（缺省）、1=全部匹配、2=首个匹配的捕获组；本引擎无动态数组，
+/// mode 1 多匹配与 mode 2 多捕获组返回 #VALUE!（单元素数组按标量呈现）；无匹配 #N/A。
+/// occurrence 0/缺省替换全部、正 n 替换第 n 个、负数从末尾数；实例不存在返回原文本。
+fn eval_regex_family(name: &str, args: &[Arg]) -> Val {
+    let text_arg = |i: usize| -> Result<String, Val> {
+        match args.get(i) {
+            None => Err(Val::Err("#VALUE!".into())),
+            Some(a) => match a.scalar() {
+                Val::Err(e) => Err(Val::Err(e)),
+                v => Ok(v.text()),
+            },
+        }
+    };
+    let build = |pattern: &str, ci: bool| -> Result<regex::Regex, Val> {
+        regex::RegexBuilder::new(pattern)
+            .case_insensitive(ci)
+            .build()
+            .map_err(|_| Val::Err("#VALUE!".into()))
+    };
+    let pattern = match text_arg(1) { Ok(p) => p, Err(e) => return e };
+    // case_sensitivity 槽位：REGEXTEST 第 3 参、REGEXEXTRACT 第 4 参、REGEXREPLACE 第 5 参。
+    let case_slot = if name == "REGEXTEST" { 2 } else if name == "REGEXEXTRACT" { 3 } else { 4 };
+    let ci = match regex_case_flag(args, case_slot) { Ok(v) => v, Err(e) => return e };
+    let re = match build(&pattern, ci) { Ok(r) => r, Err(e) => return e };
+    match name {
+        "REGEXTEST" => {
+            if args.len() < 2 || args.len() > 3 { return Val::Err("#VALUE!".into()); }
+            let text = match text_arg(0) { Ok(t) => t, Err(e) => return e };
+            Val::Bool(re.is_match(&text))
+        }
+        "REGEXEXTRACT" => {
+            if args.len() < 2 || args.len() > 4 { return Val::Err("#VALUE!".into()); }
+            let text = match text_arg(0) { Ok(t) => t, Err(e) => return e };
+            let mode = match args.get(2) {
+                None => 0.0,
+                Some(a) => match a.scalar() {
+                    Val::Err(e) => return Val::Err(e),
+                    Val::Num(n) if n == 0.0 || n == 1.0 || n == 2.0 => n,
+                    _ => return Val::Err("#VALUE!".into()),
+                },
+            };
+            match mode {
+                0.0 => match re.find(&text) {
+                    Some(m) => Val::Str(m.as_str().to_string()),
+                    None => Val::Err("#N/A".into()),
+                },
+                1.0 => {
+                    let all: Vec<_> = re.find_iter(&text).collect();
+                    if all.len() == 1 {
+                        Val::Str(all[0].as_str().to_string())
+                    } else if all.is_empty() {
+                        Val::Err("#N/A".into())
+                    } else {
+                        Val::Err("#VALUE!".into()) // 多匹配为数组，无动态数组不支持
+                    }
+                }
+                _ => {
+                    let caps = match re.captures(&text) {
+                        None => return Val::Err("#N/A".into()),
+                        Some(c) => c,
+                    };
+                    let groups = caps.len() - 1;
+                    if groups == 1 {
+                        Val::Str(caps.get(1).map(|g| g.as_str()).unwrap_or("").to_string())
+                    } else {
+                        Val::Err("#VALUE!".into()) // 多捕获组为数组，无动态数组不支持
+                    }
+                }
+            }
+        }
+        _ => {
+            if args.len() < 3 || args.len() > 5 { return Val::Err("#VALUE!".into()); }
+            let text = match text_arg(0) { Ok(t) => t, Err(e) => return e };
+            let replacement = match text_arg(2) { Ok(t) => t, Err(e) => return e };
+            let occ = match args.get(3) {
+                None => 0.0,
+                Some(a) => match a.scalar() {
+                    Val::Err(e) => return Val::Err(e),
+                    Val::Num(n) => n.trunc(),
+                    _ => return Val::Err("#VALUE!".into()),
+                },
+            };
+            if occ == 0.0 {
+                return Val::Str(re.replace_all(&text, replacement.as_str()).into_owned());
+            }
+            let all: Vec<_> = re.captures_iter(&text).collect();
+            if all.is_empty() { return Val::Str(text); }
+            let len = all.len();
+            let target = if occ > 0.0 {
+                if occ as usize > len { return Val::Str(text); }
+                Some(occ as usize - 1)
+            } else {
+                let back = (-occ) as usize;
+                if back > len { return Val::Str(text); }
+                Some(len - back)
+            };
+            let mut out = String::new();
+            let mut last = 0usize;
+            for (idx, caps) in all.iter().enumerate() {
+                if Some(idx) != target { continue; }
+                let m = caps.get(0).unwrap();
+                let mut rep = String::new();
+                caps.expand(&replacement, &mut rep); // $1/$2 捕获组引用展开
+                out.push_str(&text[last..m.start()]);
+                out.push_str(&rep);
+                last = m.end();
+            }
+            out.push_str(&text[last..]);
+            Val::Str(out)
+        }
     }
 }
 
@@ -12039,7 +12485,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "PERCENTOF", "SINPI", "COSPI", "TANPI", "COMBINA", "PERMUTATIONA", "STEYX", "SKEW.P", "KURT.P", "ENCODEURL",
         "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP", "BETAINV", "CHITEST", "FTEST", "TTEST", "ZTEST",
         "CONCATENATE", "TRUE", "FALSE", "TINV", "FINV", "GAMMALN.PRECISE", "PRICEMAT", "AMORLINC", "AMORDEGRC", "CONVERT",
-        "LENB", "LEFTB", "RIGHTB", "MIDB", "REPLACEB", "FINDB", "SEARCHB", "ECMA.CEILING", "ODDLPRICE", "ODDLYIELD"
+        "LENB", "LEFTB", "RIGHTB", "MIDB", "REPLACEB", "FINDB", "SEARCHB", "ECMA.CEILING", "ODDLPRICE", "ODDLYIELD",
+        "ASC", "JIS", "DBCS", "BAHTTEXT", "PHONETIC", "USDOLLAR", "EUROCONVERT", "REGEXTEST", "REGEXEXTRACT", "REGEXREPLACE"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -16228,5 +16675,102 @@ mod tests {
         assert_eq!(ev("ODDLPRICE(DATE(2008,2,7),DATE(2008,6,15),DATE(2007,10,15),0.0375,0.0405,0,2,0)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("ODDLPRICE(DATE(2008,2,7),DATE(2008,6,15),DATE(2007,10,15),0.0375,0.0405,100,3,0)"), Val::Err("#NUM!".into()));
         assert_eq!(ev("ODDLYIELD(DATE(2008,4,20),DATE(2008,6,15),DATE(2007,12,24),0.0375,0,100,2,0)"), Val::Err("#NUM!".into()));
+    }
+
+    /// v0.423：ASC/JIS/DBCS 全半角、BAHTTEXT、PHONETIC、USDOLLAR、EUROCONVERT 与 REGEX 族。
+    #[test]
+    fn eval_text_locale_phase21() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        // ASC：全角拉丁/数字/符号 −0xFEE0，全角空格→半角空格（微软样例）
+        assert_eq!(ev("ASC(\"ＥＸＣＥＬ\")"), Val::Str("EXCEL".into()));
+        assert_eq!(ev("ASC(\"１２３\")"), Val::Str("123".into()));
+        assert_eq!(ev("ASC(\"　\")"), Val::Str(" ".into()));
+        assert_eq!(ev("ASC(\"＃＄％\")"), Val::Str("#$%".into()));
+        // ASC：片假名→半角片假名；濁音/半濁音拆记号；无半角形式保留
+        assert_eq!(ev("ASC(\"カタカナ\")"), Val::Str("ｶﾀｶﾅ".into()));
+        assert_eq!(ev("ASC(\"ガ\")"), Val::Str("ｶﾞ".into()));
+        assert_eq!(ev("ASC(\"パ\")"), Val::Str("ﾊﾟ".into()));
+        assert_eq!(ev("ASC(\"ヴ\")"), Val::Str("ｳﾞ".into()));
+        assert_eq!(ev("ASC(\"ヶ\")"), Val::Str("ｹ".into()));
+        assert_eq!(ev("ASC(\"、\")"), Val::Str("､".into()));
+        assert_eq!(ev("ASC(\"ー\")"), Val::Str("ｰ".into()));
+        assert_eq!(ev("ASC(\"漢字\")"), Val::Str("漢字".into()));
+
+        // JIS/DBCS：半角→全角（含 ゛゜序列合并为濁音/半濁音）
+        assert_eq!(ev("JIS(\"EXCEL\")"), Val::Str("ＥＸＣＥＬ".into()));
+        assert_eq!(ev("JIS(\"123\")"), Val::Str("１２３".into()));
+        assert_eq!(ev("JIS(\" \")"), Val::Str("\u{3000}".into()));
+        assert_eq!(ev("JIS(\"ｶﾞ\")"), Val::Str("ガ".into()));
+        assert_eq!(ev("JIS(\"ﾊﾟ\")"), Val::Str("パ".into()));
+        assert_eq!(ev("JIS(\"ｳﾞ\")"), Val::Str("ヴ".into()));
+        assert_eq!(ev("JIS(\"､\")"), Val::Str("、".into()));
+        assert_eq!(ev("DBCS(\"EXCEL\")"), ev("JIS(\"EXCEL\")"));
+        // 全半角往返无损（濁音拆合闭环）
+        assert_eq!(ev("JIS(ASC(\"カタカナガパヴ\"))"), Val::Str("カタカナガパヴ".into()));
+
+        // BAHTTEXT：微软样例与整数/萨当/负数/边界
+        assert_eq!(ev("BAHTTEXT(1234)"), Val::Str("หนึ่งพันสองร้อยสามสิบสี่บาทถ้วน".into()));
+        assert_eq!(ev("BAHTTEXT(0)"), Val::Str("ศูนย์บาทถ้วน".into()));
+        assert_eq!(ev("BAHTTEXT(21.25)"), Val::Str("ยี่สิบเอ็ดบาทยี่สิบห้าสตางค์".into()));
+        assert_eq!(ev("BAHTTEXT(-15.5)"), Val::Str("ลบสิบห้าบาทห้าสิบสตางค์".into()));
+        assert_eq!(ev("BAHTTEXT(0.5)"), Val::Str("ห้าสิบสตางค์".into()));
+        assert_eq!(ev("BAHTTEXT(1.999)"), Val::Str("สองบาทถ้วน".into()));
+        assert_eq!(ev("BAHTTEXT(-0.001)"), Val::Str("ศูนย์บาทถ้วน".into()));
+        assert_eq!(ev("BAHTTEXT(101)"), Val::Str("หนึ่งร้อยเอ็ดบาทถ้วน".into()));
+        assert_eq!(ev("BAHTTEXT(11000000)"), Val::Str("สิบเอ็ดล้านบาทถ้วน".into()));
+        assert_eq!(ev("BAHTTEXT(1000000000000)"), Val::Str("หนึ่งล้านล้านบาทถ้วน".into()));
+        assert_eq!(ev("BAHTTEXT(\"abc\")"), Val::Err("#VALUE!".into()));
+
+        // PHONETIC：无注音数据返回文本本身，数字文本化
+        assert_eq!(ev("PHONETIC(\"東京都\")"), Val::Str("東京都".into()));
+        assert_eq!(ev("PHONETIC(123)"), Val::Str("123".into()));
+        assert_eq!(ev("PHONETIC(\"a\",\"b\")"), Val::Err("#VALUE!".into()));
+
+        // USDOLLAR：DOLLAR 固定美元版
+        assert_eq!(ev("USDOLLAR(1)"), Val::Str("$1.00".into()));
+        assert_eq!(ev("USDOLLAR(1234.567)"), Val::Str("$1,234.57".into()));
+        assert_eq!(ev("USDOLLAR(-1234.567,1)"), Val::Str("($1,234.6)".into()));
+
+        // EUROCONVERT：固定汇率、显示位舍入、full_precision、三角精度、错误码
+        assert!(close(ev("EUROCONVERT(1.47,\"EUR\",\"FRF\")").as_num(), 9.64));
+        assert!(close(ev("EUROCONVERT(1.47,\"EUR\",\"FRF\",TRUE)").as_num(), 9.6425679));
+        assert!(close(ev("EUROCONVERT(1,\"FRF\",\"DEM\")").as_num(), 0.3));
+        assert!(close(ev("EUROCONVERT(1,\"FRF\",\"DEM\",TRUE,3)").as_num(), 0.29728616));
+        assert!(close(ev("EUROCONVERT(1,\"EUR\",\"DEM\",FALSE,3)").as_num(), 1.96));
+        assert!(close(ev("EUROCONVERT(5,\"FRF\",\"FRF\")").as_num(), 5.0));
+        assert!(close(ev("EUROCONVERT(100,\"EUR\",\"ITL\")").as_num(), 193627.0));
+        assert_eq!(ev("EUROCONVERT(1,\"EUR\",\"USD\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("EUROCONVERT(1,\"frf\",\"dem\")"), ev("EUROCONVERT(1,\"FRF\",\"DEM\")"));
+        assert_eq!(ev("EUROCONVERT(1,\"EUR\",\"DEM\",FALSE,2)"), Val::Err("#VALUE!".into()));
+
+        // REGEXTEST：存在匹配 TRUE、大小写 0 区分（默认）/1 不区分、非法模式 #VALUE!
+        assert_eq!(ev("REGEXTEST(\"alfalfa\",\"a\")"), Val::Bool(true));
+        assert_eq!(ev("REGEXTEST(\"alfalfa\",\"[A-Z]\")"), Val::Bool(false));
+        assert_eq!(ev("REGEXTEST(\"alfalfa\",\"[A-Z]\",1)"), Val::Bool(true));
+        assert_eq!(ev("REGEXTEST(\"alfalfa\",\"[A-Z]\",0)"), Val::Bool(false));
+        assert_eq!(ev("REGEXTEST(\"alfalfa\",\"(\")"), Val::Err("#VALUE!".into()));
+
+        // REGEXEXTRACT：首个匹配、单匹配数组降级、捕获组、无匹配 #N/A
+        assert_eq!(ev("REGEXEXTRACT(\"DylanWilliams\",\"[A-Z][a-z]+\")"), Val::Str("Dylan".into()));
+        assert_eq!(ev("REGEXEXTRACT(\"Dylan\",\"[A-Z][a-z]+\",1)"), Val::Str("Dylan".into()));
+        assert_eq!(ev("REGEXEXTRACT(\"DylanWilliams\",\"[A-Z][a-z]+\",1)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("REGEXEXTRACT(\"DylanWilliams\",\"([A-Z][a-z]+)\",2)"), Val::Str("Dylan".into()));
+        assert_eq!(ev("REGEXEXTRACT(\"DylanWilliams\",\"([A-Z][a-z]+)([A-Z][a-z]+)\",2)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("REGEXEXTRACT(\"abc\",\"[0-9]+\")"), Val::Err("#N/A".into()));
+        assert_eq!(ev("REGEXEXTRACT(\"alfalfa\",\"[A-Z]\",0,1)"), Val::Str("a".into()));
+
+        // REGEXREPLACE：微软样例 $n 引用、全部/第 n/倒数第 n、超界原样、大小写开关
+        assert_eq!(ev("REGEXREPLACE(\"SoniaBrown\",\"([A-Z][a-z]+)([A-Z][a-z]+)\",\"$2, $1\")"), Val::Str("Brown, Sonia".into()));
+        assert_eq!(ev("REGEXREPLACE(\"Sonia Rees(378) 555-4195\",\"[0-9]+-\",\"***-\")"), Val::Str("Sonia Rees(378) ***-4195".into()));
+        assert_eq!(ev("REGEXREPLACE(\"a-b-c\",\"-\",\"+\")"), Val::Str("a+b+c".into()));
+        assert_eq!(ev("REGEXREPLACE(\"a-b-c\",\"-\",\"+\",2)"), Val::Str("a-b+c".into()));
+        assert_eq!(ev("REGEXREPLACE(\"a-b-c\",\"-\",\"+\",-1)"), Val::Str("a-b+c".into()));
+        assert_eq!(ev("REGEXREPLACE(\"a-b-c\",\"-\",\"+\",9)"), Val::Str("a-b-c".into()));
+        assert_eq!(ev("REGEXREPLACE(\"ABC\",\"b\",\"x\",0,1)"), Val::Str("AxC".into()));
+        assert_eq!(ev("REGEXREPLACE(\"ABC\",\"b\",\"x\")"), Val::Str("ABC".into()));
     }
 }

@@ -41,6 +41,10 @@ zip = { version = "8.6", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
 # CSV 读侧中文兼容（Excel 另存的 GBK 文件）；已在依赖树（url/tauri 传递），提为直接依赖零体积增量
 encoding_rs = "0.8"
+# v0.423 REGEXTEST/REGEXEXTRACT/REGEXREPLACE：Excel 正则函数用 PCRE2/RE2 风格语法，regex crate 即 RE2
+# 实现（无反向引用/环视，覆盖 Excel 文档列出的全部令牌）；已在依赖树（多包传递），提为直接依赖
+# Cargo.lock 版本不变（1.13.2），零新增供应链面。
+regex = "1.13"
 # 自动更新通道（MIT/Apache，Tauri 官方插件）。体积账实测（同一条 `cargo build --release`、同一份 dist，
 # 只挂/摘这一个插件）：exe 从 7,093,760 → 9,001,984 字节，+1.82 MiB。涨在它自带一套 HTTPS 栈与解包器：
 # Cargo.lock 多出 36 个包（rustls/ring/webpki 整条、minisign-verify、tar，以及第二份 zip 4.6.1——和我们
