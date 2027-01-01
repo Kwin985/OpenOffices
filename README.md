@@ -11055,6 +11055,17 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.424 —— 对标 GridCraft 方向 67：信息/矩阵/XML XPath 与 Cube 族（本轮不占版本号）
+
+本轮补 12 枚函数，函数 460 → 472（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **环境信息**：`INFO` 支持七类 type_text：directory="/"、numfile=工作簿活动表数（独立求值按 1）、origin="$A$1"、osversion=运行平台字符串（Windows 为 "Windows (32-bit) NT 10.00"）、recalc="Automatic"、release="16.0"、system="pcdos"（macOS 为 "mac"）；未列键（含已废弃 memavail/memused/totmem）与参数个数不符 #VALUE!，参数错误沿错误码传播。
+- **超链接**：`HYPERLINK(link_location, [friendly_name])` 表格引擎不落超链接对象，按显示值返回：有 friendly_name 时原样返回该标量（保留数值/逻辑类型），否则返回 link_location 的 Excel 文本（布尔大写 TRUE/FALSE）；无参或超过两参 #VALUE!。
+- **矩阵行列式**：`MDETERM(array)` 方阵行列式：部分主元高斯消元、15 位有效数字归一（0.9999999999999998 → 1），标量按 1×1、方阵上限 512 阶（超出 #NUM!）；非方阵、真实空白格、文本/逻辑值 #VALUE!，单元格错误沿错误码传播，非有限结果 #NUM!。
+- **XML XPath 提取（超出 GridCraft 的 #VALUE! 桩）**：`FILTERXML(xml, xpath)` 纯 Rust 手写 XML 解析器 + XPath 1.0 常用子集。XML 侧校验良构（单根、标签配对、属性引号与重复属性、实体 `&amp; &lt; &gt; &quot; &apos; &#n; &#xn;`、CDATA、注释/PI/DOCTYPE 跳过、深度 128 / 节点 10 万上限、命名空间前缀必须已声明否则 #VALUE!）。XPath 支持 `/`、`//`、元素名（按 local name 比较，宽松匹配带前缀文档）、`*`、`.`、`text()`、`@attr` 及谓词 `[n]`、`[last()]`、`[last()-k]`、`[position()=n]`、`[@a]`、`[@a='v']`、`[child='v']`；位置谓词按 XPath 缩写语义逐父节点分组求值。结果文本为有限数值时转数值（便于直接参与 SUM 等），其余保留字符串；无效 XML/XPath、不支持的谓词函数、无匹配均 #VALUE!；多节点因无动态数组按遗留数组公式隐式交集取首个。
+- **Web 与 Cube 桩**：`WEBSERVICE` 表格引擎不发起网络请求，按 Excel for Mac / GridCraft 口径返回 #VALUE!（参数错误先传播）；`CUBEKPIMEMBER`/`CUBEMEMBER`/`CUBEMEMBERPROPERTY`/`CUBERANKEDMEMBER`/`CUBESET`/`CUBESETCOUNT`/`CUBEVALUE` 七枚在无 OLAP 连接时按 Excel / GridCraft 口径返回 #N/A，参数个数不符按 #VALUE!。
+- **守卫**：新增 Rust 单测 `eval_info_matrix_web_phase22` 与 44 条 CLI 增量断言（含独立矩阵夹具）；`cargo test --lib` **260 passed + 15 ignored**；`test-sheet-cli.mjs` **1362/1362（1318+44）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 68.3s；docx 保真 129.6s；pptx 111.7s；docx 往返 112.6s、xlsx 95.2s、ODS 165.5s、Rust 7.9s、命令层 187.9s；首轮同机高负载下 tsc spawn error（330.4s）与 docx 保真外层 1800s 超时，单独复跑两红项全过后重跑门禁全绿）。函数目录 460→472，五本账 md5 未动，版本四枚仍 0.356.0。
+
 ## 发行说明：v0.423 —— 对标 GridCraft 方向 66：全半角转换、泰文泰铢、注音、欧元换算与正则族（本轮不占版本号）
 
 本轮补 10 枚函数，函数 450 → 460（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
