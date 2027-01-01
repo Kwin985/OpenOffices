@@ -1154,15 +1154,16 @@ impl<'a> Parser<'a> {
                     Val::Num(x.log(base))
                 })
             }
-            // CEILING/FLOOR(x, [significance])：向上/向下取到 significance 的倍数，缺省 1
-            "CEILING" | "FLOOR" => {
+            // CEILING/FLOOR(x, [significance])：向上/向下取到 significance 的倍数，缺省 1。
+            // v0.422 ECMA.CEILING 是 ECMA-376 语义的 CEILING（远离零），与 CEILING 完全同义。
+            "CEILING" | "ECMA.CEILING" | "FLOOR" => {
                 let x = n0();
                 let sig = nums.get(1).copied().unwrap_or(1.0);
                 Ok(if sig == 0.0 {
                     Val::Err("#DIV/0!".into())
                 } else {
                     let q = x / sig;
-                    let r = if u == "CEILING" { q.ceil() } else { q.floor() };
+                    let r = if u == "FLOOR" { q.floor() } else { q.ceil() };
                     Val::Num(r * sig)
                 })
             }
@@ -1327,6 +1328,69 @@ impl<'a> Parser<'a> {
                 let head: String = text.chars().take(start - 1).collect();
                 let tail: String = text.chars().skip(start - 1 + nchars).collect();
                 Ok(Val::Str(format!("{head}{new}{tail}")))
+            }
+
+            // --- v0.422 B 族字节文本：LENB/LEFTB/RIGHTB/MIDB/REPLACEB/FINDB/SEARCHB ---
+            // 字节模型：CJK 相关区段（假名/汉字/谚文/全角形式等）2 字节，其余 1 字节；
+            // 双字节字符只被请求半个字节时按 Excel/LO 惯例以一个半角空格呈现。
+            "LENB" => Ok(Val::Num(string_byte_len(&s0()) as f64)),
+            "LEFTB" => {
+                let n = nums.get(1).copied().unwrap_or(1.0).max(0.0) as usize;
+                Ok(Val::Str(byte_left(&s0(), n)))
+            }
+            "RIGHTB" => {
+                let n = nums.get(1).copied().unwrap_or(1.0).max(0.0) as usize;
+                Ok(Val::Str(byte_right(&s0(), n)))
+            }
+            // MIDB(text, start_num, num_bytes)：字节窗内只保留完整字符；
+            // 与 LO 同构：先 LeftB(start+count−1)，再对前缀做 RightB 回退到字节窗起点。
+            "MIDB" => {
+                let start = nums.get(1).copied().unwrap_or(1.0);
+                let count = nums.get(2).copied().unwrap_or(0.0);
+                if start < 1.0 || count < 0.0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let prefix = byte_left(&s0(), (start + count - 1.0) as usize);
+                let take = (string_byte_len(&prefix) as f64 - start + 1.0).max(0.0) as usize;
+                Ok(Val::Str(byte_right(&prefix, take)))
+            }
+            // REPLACEB(old_text, start_num, num_bytes, new_text)：字节窗替换；
+            // 起点越界或窗口越过末字节 #VALUE!（LO 守卫），窗界切进双字节字符按半字节→空格惯例补齐。
+            "REPLACEB" => {
+                let text = s0();
+                let len = string_byte_len(&text) as f64;
+                let pos = nums.get(1).copied().unwrap_or(1.0);
+                let count = nums.get(2).copied().unwrap_or(0.0);
+                let new = scalars.get(3).map(|v| v.text()).unwrap_or_default();
+                if pos < 1.0 || pos > len || count < 0.0 || pos + count - 1.0 > len {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let head = byte_left(&text, pos as usize - 1);
+                let tail = byte_right(&text, (len - pos - count + 1.0).max(0.0) as usize);
+                Ok(Val::Str(format!("{head}{new}{tail}")))
+            }
+            // FINDB/SEARCHB(find, within, [start])：按字节返回 1 基起始位置；
+            // FINDB 区分大小写且（同 FIND）不用通配符，SEARCHB 不区分大小写。
+            "FINDB" | "SEARCHB" => {
+                let needle = scalars.first().map(|v| v.text()).unwrap_or_default();
+                let hay = scalars.get(1).map(|v| v.text()).unwrap_or_default();
+                let start = scalars.get(2).map(|v| v.as_num()).unwrap_or(1.0);
+                let hay_len = string_byte_len(&hay) as f64;
+                let needle_len = string_byte_len(&needle) as f64;
+                if start < 1.0 || start > hay_len - needle_len + 1.0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                // 从字节 start 起的尾部（半字节补空格，保证字节计数与原串对齐）
+                let buf = byte_right(&hay, (hay_len - start + 1.0).max(0.0) as usize);
+                let found = if u == "FINDB" {
+                    buf.find(&needle)
+                } else {
+                    buf.to_lowercase().find(&needle.to_lowercase())
+                };
+                Ok(match found {
+                    Some(off) => Val::Num(string_byte_len(&buf[..off]) as f64 + start),
+                    None => Val::Err("#VALUE!".into()),
+                })
             }
             // REPT(text, n)：重复 n 次；n<0 报 #VALUE!，结果超 32767 字符按 Excel 上限截断
             "REPT" => {
@@ -5560,6 +5624,8 @@ impl<'a> Parser<'a> {
                 if !args.is_empty() { return Ok(Val::Err("#VALUE!".into())); }
                 Ok(Val::Bool(u == "TRUE"))
             }
+            // --- v0.422 末期付息日不固定债券：ODDLPRICE/ODDLYIELD ---
+            "ODDLPRICE" | "ODDLYIELD" => Ok(eval_finance_phase20(&u, &args)),
             "PRICEMAT" | "AMORLINC" | "AMORDEGRC" | "CONVERT" => Ok(eval_compat_phase19(&u, &args)),
             // v0.420 统计兼容旧名 BETAINV/CHITEST/FTEST/TTEST/ZTEST 分别由上方 BETA.INV 与统计检验分支复用。
             // v0.421 兼容旧名 TINV/FINV/GAMMALN.PRECISE 与 CONCATENATE 分别由上方 T.INV.2T/F.INV.RT/GAMMALN/CONCAT 分支复用。
@@ -6235,6 +6301,131 @@ const CONV_BIN_PREFIXES: &[(&str, f64)] = &[
     ("Ei", 1_152_921_504_606_846_976.0), ("Zi", 1_180_591_620_717_411_303_424.0),
     ("Yi", 1_208_925_819_614_629_174_706_176.0),
 ];
+
+// ---------------------------------------------------------------------------------------
+// v0.422：B 族字节文本辅助、ECMA.CEILING 与 ODDLPRICE/ODDLYIELD（末期付息日不固定债券）
+
+/// v0.422 DBCS 字节宽度：CJK 相关区段 2 字节，其余 1 字节。
+/// 区段表与 LibreOffice 的 scriptList 一致（谚文字母、CJK 部首→谚文音节、CJK 兼容表意、
+/// CJK 兼容形式、半角及全角形式、CJK 扩展 B→兼容表意补充、CJK 笔画）。
+fn char_byte_width(c: char) -> usize {
+    let cp = c as u32;
+    if matches!(cp,
+        0x1100..=0x11FF
+        | 0x2E80..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFFEF
+        | 0x20000..=0x2FA1F
+        | 0x31C0..=0x31EF
+    ) {
+        2
+    } else {
+        1
+    }
+}
+
+/// 字节总长（DBCS 口径）。
+fn string_byte_len(s: &str) -> usize {
+    s.chars().map(char_byte_width).sum()
+}
+
+/// LEFTB：字节预算内取完整字符；双字节字符只装得下半个字节时补一个半角空格（Excel/LO 惯例）。
+fn byte_left(s: &str, n: usize) -> String {
+    let mut out = String::new();
+    let mut budget = n;
+    for c in s.chars() {
+        if budget == 0 {
+            break;
+        }
+        let w = char_byte_width(c);
+        if budget >= w {
+            out.push(c);
+            budget -= w;
+        } else {
+            // 半个字节：以空格呈现并终止
+            out.push(' ');
+            break;
+        }
+    }
+    out
+}
+
+/// RIGHTB：从右按字节预算取完整字符，半字节以空格顶替。
+fn byte_right(s: &str, n: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut budget = n;
+    let mut start = chars.len();
+    let mut padded = false;
+    for i in (0..chars.len()).rev() {
+        if budget == 0 {
+            break;
+        }
+        let w = char_byte_width(chars[i]);
+        if budget >= w {
+            start = i;
+            budget -= w;
+        } else {
+            start = i + 1;
+            padded = true;
+            break;
+        }
+    }
+    let suffix: String = chars[start..].iter().collect();
+    if padded {
+        format!(" {suffix}")
+    } else {
+        suffix
+    }
+}
+
+/// v0.422 末期付息日不固定（odd last period）债券的价格与收益率。
+/// 微软公式（经官方样例 99.8782860147213 / 0.0451922 核对，与 LibreOffice 同构）：
+/// DCi/Ai/DSCi 分别是末期→到期、末期→结算、结算→到期三段年化比例 × 付息频率。
+/// ODDLPRICE = (清偿 + DCi·期息)/(1 + DSCi·收益率/频率) − Ai·期息；
+/// ODDLYIELD = ((清偿 + DCi·期息)/(价格 + Ai·期息) − 1)·频率/DSCi。
+fn eval_finance_phase20(name: &str, args: &[Arg]) -> Val {
+    let num_at = |i: usize| args.get(i).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+    let (settlement, maturity, last_interest, rate, fifth, redemption, frequency) =
+        (num_at(0), num_at(1), num_at(2), num_at(3), num_at(4), num_at(5), num_at(6));
+    let basis = args.get(7).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
+    if rate < 0.0 || redemption <= 0.0 || !frequency.is_finite()
+        || !matches!(frequency.trunc() as i64, 1 | 2 | 4) || !(0..=4).contains(&basis) {
+        return Val::Err("#NUM!".into());
+    }
+    // 日期条件：maturity > settlement > last_interest
+    if !(maturity > settlement && settlement > last_interest) {
+        return Val::Err("#NUM!".into());
+    }
+    let f = frequency.trunc();
+    let dc = match finance_year_frac(basis, last_interest, maturity) {
+        Some(v) => v * f, None => return Val::Err("#NUM!".into()),
+    };
+    let dsc = match finance_year_frac(basis, settlement, maturity) {
+        Some(v) => v * f, None => return Val::Err("#NUM!".into()),
+    };
+    let acc = match finance_year_frac(basis, last_interest, settlement) {
+        Some(v) => v * f, None => return Val::Err("#NUM!".into()),
+    };
+    let coupon = 100.0 * rate / f;
+    if name == "ODDLPRICE" {
+        if fifth < 0.0 {
+            return Val::Err("#NUM!".into());
+        }
+        let price = (redemption + dc * coupon) / (1.0 + dsc * fifth / f) - acc * coupon;
+        if price.is_finite() { Val::Num(price) } else { Val::Err("#NUM!".into()) }
+    } else {
+        if fifth <= 0.0 {
+            return Val::Err("#NUM!".into());
+        }
+        let denom = fifth + acc * coupon;
+        if denom <= 0.0 || dsc == 0.0 {
+            return Val::Err("#NUM!".into());
+        }
+        let y = ((redemption + dc * coupon) / denom - 1.0) * f / dsc;
+        if y.is_finite() { Val::Num(y) } else { Val::Err("#NUM!".into()) }
+    }
+}
 
 fn conv_find_unit(name: &str) -> Option<&'static (&'static [&'static str], ConvDim, f64, ConvPre)> {
     CONV_UNITS.iter().find(|(names, _, _, _)| names.contains(&name))
@@ -11847,7 +12038,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "STDEVA", "STDEVPA", "VARA", "VARPA", "Z.TEST", "T.TEST", "F.TEST", "CHISQ.TEST", "XMATCH", "WEIBULL.INV",
         "PERCENTOF", "SINPI", "COSPI", "TANPI", "COMBINA", "PERMUTATIONA", "STEYX", "SKEW.P", "KURT.P", "ENCODEURL",
         "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP", "BETAINV", "CHITEST", "FTEST", "TTEST", "ZTEST",
-        "CONCATENATE", "TRUE", "FALSE", "TINV", "FINV", "GAMMALN.PRECISE", "PRICEMAT", "AMORLINC", "AMORDEGRC", "CONVERT"
+        "CONCATENATE", "TRUE", "FALSE", "TINV", "FINV", "GAMMALN.PRECISE", "PRICEMAT", "AMORLINC", "AMORDEGRC", "CONVERT",
+        "LENB", "LEFTB", "RIGHTB", "MIDB", "REPLACEB", "FINDB", "SEARCHB", "ECMA.CEILING", "ODDLPRICE", "ODDLYIELD"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -15951,5 +16143,90 @@ mod tests {
         assert_eq!(ev("CONVERT(1,\"m\",\"s\")"), Val::Err("#N/A".into()));
         assert_eq!(ev("CONVERT(1,\"foo\",\"m\")"), Val::Err("#N/A".into()));
         assert_eq!(ev("CONVERT(1,\"mi\",\"kmi\")"), Val::Err("#N/A".into()));
+    }
+
+    /// v0.422：B 族字节文本（LENB/LEFTB/RIGHTB/MIDB/REPLACEB/FINDB/SEARCHB）、
+    /// ECMA.CEILING 与 ODDLPRICE/ODDLYIELD。字节模型：CJK 区段 2 字节、其余 1 字节；
+    /// 部分字节按 Excel/LO 惯例以半角空格呈现；ODDL 公式经微软官方样例核对。
+    #[test]
+    fn eval_text_bytes_oddl_phase20() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        // LENB：汉字/全角 2 字节、ASCII 1 字节
+        assert_eq!(ev("LENB(\"東京都\")"), Val::Num(6.0));
+        assert_eq!(ev("LENB(\"AB日本\")"), Val::Num(6.0));
+        assert_eq!(ev("LENB(\"abc\")"), Val::Num(3.0));
+        assert_eq!(ev("LENB(\"\")"), Val::Num(0.0));
+        assert_eq!(ev("LENB(\"\u{3000}\")"), Val::Num(2.0));
+        assert_eq!(ev("LENB(\"Ａ\")"), Val::Num(2.0));
+
+        // LEFTB：完整字符优先，半字节以空格呈现
+        assert_eq!(ev("LEFTB(\"東京都\",4)"), Val::Str("東京".into()));
+        assert_eq!(ev("LEFTB(\"東京都\",3)"), Val::Str("東 ".into()));
+        assert_eq!(ev("LEFTB(\"東京都\",1)"), Val::Str(" ".into()));
+        assert_eq!(ev("LEFTB(\"東京都\",0)"), Val::Str("".into()));
+        // 缺省 num_bytes=1：双字节字符的半个字节 → 空格
+        assert_eq!(ev("LEFTB(\"東京都\")"), Val::Str(" ".into()));
+        assert_eq!(ev("LEFTB(\"東京都\",99)"), Val::Str("東京都".into()));
+        // RIGHTB：从右取完整字符，半字节以空格顶替
+        assert_eq!(ev("RIGHTB(\"東京都\",4)"), Val::Str("京都".into()));
+        assert_eq!(ev("RIGHTB(\"東京都\",3)"), Val::Str(" 都".into()));
+        assert_eq!(ev("RIGHTB(\"東京都\",1)"), Val::Str(" ".into()));
+        // MIDB：字节窗内只保留完整字符
+        assert_eq!(ev("MIDB(\"東京都\",1,4)"), Val::Str("東京".into()));
+        assert_eq!(ev("MIDB(\"東京都\",3,2)"), Val::Str("京".into()));
+        assert_eq!(ev("MIDB(\"AB日本\",3,2)"), Val::Str("日".into()));
+        assert_eq!(ev("MIDB(\"東京都\",2,2)"), Val::Str("  ".into()));
+        assert_eq!(ev("MIDB(\"東京都\",20,4)"), Val::Str("".into()));
+        assert_eq!(ev("MIDB(\"東京都\",0,4)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("MIDB(\"東京都\",1,-1)"), Val::Err("#VALUE!".into()));
+        // REPLACEB：字节窗替换，窗界半字节补空格；越界 #VALUE!
+        assert_eq!(ev("REPLACEB(\"東京都\",3,2,\"X\")"), Val::Str("東X都".into()));
+        assert_eq!(ev("REPLACEB(\"动态数据\",1,4,\"超\")"), Val::Str("超数据".into()));
+        assert_eq!(ev("REPLACEB(\"東京都\",1,1,\"X\")"), Val::Str("X 京都".into()));
+        assert_eq!(ev("REPLACEB(\"東京都\",7,2,\"X\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("REPLACEB(\"東京都\",1,9,\"X\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("REPLACEB(\"東京都\",1,-1,\"X\")"), Val::Err("#VALUE!".into()));
+        // FINDB：字节位置、区分大小写、start 越界 #VALUE!
+        assert_eq!(ev("FINDB(\"爱好者\",\"电脑爱好者\")"), Val::Num(5.0));
+        assert_eq!(ev("FINDB(\"京\",\"東京都\",2)"), Val::Num(3.0));
+        assert_eq!(ev("FINDB(\"都\",\"東京都\",5)"), Val::Num(5.0));
+        assert_eq!(ev("FINDB(\"a\",\"ABC\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FINDB(\"京\",\"東京都\",7)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FINDB(\"京\",\"東京都\",0)"), Val::Err("#VALUE!".into()));
+        // SEARCHB：不区分大小写
+        assert_eq!(ev("SEARCHB(\"B\",\"abc\")"), Val::Num(2.0));
+        assert_eq!(ev("SEARCHB(\"x\",\"abc\")"), Val::Err("#VALUE!".into()));
+
+        // ECMA.CEILING：ECMA-376 语义的 CEILING，与 CEILING 同义
+        // （负数+正 significance 朝零、负数+负 significance 远离零，微软 CEILING 样例口径）
+        assert_eq!(ev("ECMA.CEILING(2.1)"), Val::Num(3.0));
+        assert_eq!(ev("ECMA.CEILING(-2.5,1)"), Val::Num(-2.0));
+        assert_eq!(ev("ECMA.CEILING(-2.5,-2)"), Val::Num(-4.0));
+        assert_eq!(ev("ECMA.CEILING(7,5)"), Val::Num(10.0));
+        assert_eq!(ev("ECMA.CEILING(1,0)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("ECMA.CEILING(-2.5,-2)"), ev("CEILING(-2.5,-2)"));
+
+        // ODDLPRICE 微软官方样例（DAX 文档 15 位全精度 99.8782860147213）
+        let oddlp = ev("ODDLPRICE(DATE(2008,2,7),DATE(2008,6,15),DATE(2007,10,15),0.0375,0.0405,100,2,0)").as_num();
+        assert!(close(oddlp, 99.8782860147213), "ODDLPRICE sample = {oddlp}");
+        // basis 省略默认 0，与显式 0 一致
+        let oddlp0 = ev("ODDLPRICE(DATE(2008,2,7),DATE(2008,6,15),DATE(2007,10,15),0.0375,0.0405,100,2)").as_num();
+        assert!(close(oddlp0, oddlp));
+        // ODDLYIELD 微软官方样例：0.045192235629169（文档显示 0.04519 / 4.52%）
+        let oddlv = ev("ODDLYIELD(DATE(2008,4,20),DATE(2008,6,15),DATE(2007,12,24),0.0375,99.875,100,2,0)").as_num();
+        assert!(close(oddlv, 0.045192235629169), "ODDLYIELD sample = {oddlv}");
+        // 日期条件 maturity > settlement > last_interest、rate/yld/pr/red/freq 边界
+        assert_eq!(ev("ODDLPRICE(DATE(2008,6,15),DATE(2008,2,7),DATE(2007,10,15),0.0375,0.0405,100,2,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ODDLPRICE(DATE(2008,2,7),DATE(2008,6,15),DATE(2008,2,20),0.0375,0.0405,100,2,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ODDLYIELD(DATE(2008,4,20),DATE(2008,6,15),DATE(2008,4,20),0.0375,99.875,100,2,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ODDLPRICE(DATE(2008,2,7),DATE(2008,6,15),DATE(2007,10,15),-0.01,0.0405,100,2,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ODDLPRICE(DATE(2008,2,7),DATE(2008,6,15),DATE(2007,10,15),0.0375,-0.01,100,2,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ODDLPRICE(DATE(2008,2,7),DATE(2008,6,15),DATE(2007,10,15),0.0375,0.0405,0,2,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ODDLPRICE(DATE(2008,2,7),DATE(2008,6,15),DATE(2007,10,15),0.0375,0.0405,100,3,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("ODDLYIELD(DATE(2008,4,20),DATE(2008,6,15),DATE(2007,12,24),0.0375,0,100,2,0)"), Val::Err("#NUM!".into()));
     }
 }
