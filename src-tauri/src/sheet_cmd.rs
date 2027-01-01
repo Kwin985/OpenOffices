@@ -5639,6 +5639,10 @@ impl<'a> Parser<'a> {
                 let sheets = self.book.map(|b| b.sheets.len()).unwrap_or(1);
                 Ok(eval_info_matrix_web_phase22(&u, &args, sheets))
             }
+            // --- v0.425 时间序列预测：FORECAST.ETS 族（AAA 状态空间拟合 + 季节自相关检测 + 预测区间）---
+            "FORECAST.ETS" | "FORECAST.ETS.CONFINT" | "FORECAST.ETS.SEASONALITY" | "FORECAST.ETS.STAT" => {
+                Ok(eval_forecast_ets(&u, &args))
+            }
             // v0.420 统计兼容旧名 BETAINV/CHITEST/FTEST/TTEST/ZTEST 分别由上方 BETA.INV 与统计检验分支复用。
             // v0.421 兼容旧名 TINV/FINV/GAMMALN.PRECISE 与 CONCATENATE 分别由上方 T.INV.2T/F.INV.RT/GAMMALN/CONCAT 分支复用。
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
@@ -7668,6 +7672,875 @@ fn filter_xml(xml: &str, xpath: &str) -> Option<String> {
         if nodes.is_empty() { return None; }
     }
     nodes.first().map(|e| xml_string_value(e))
+}
+
+// ---------------------------------------------------------------------------------------------
+// v0.425：FORECAST.ETS 族 —— ETS(A,A,A) 指数平滑、季节检测与预测区间
+// ---------------------------------------------------------------------------------------------
+//
+// 模型（Hyndman/Koehler/Ord/Snyder《Forecasting with Exponential Smoothing》2008，分量形式）：
+//   ŷ_t = l_{t−1} + b_{t−1} + s_{t−m}      e_t = y_t − ŷ_t
+//   l_t = l_{t−1} + b_{t−1} + α·e_t
+//   b_t = b_{t−1} + α·β·e_t
+//   s_t = s_{t−m} + γ·e_t
+// 初始状态用书 §2.6.1 的启发式：季节指数取经典分解（中心移动平均），不足两季时取直线残差按位置
+// 归并；水平与趋势由前 10 个去季节值拟合直线得到。α、β、γ∈[0,1] 先粗网格再 Nelder-Mead 单纯形
+// （盒约束），目标是一步向前误差平方和。Excel 未公开优化器，噪声数据末位可能与 Excel 不同；
+// 精确直线与精确周期序列两边都给精确值。
+// 季节长度：线性去趋势后的自相关，取 2/√n 阈值之上的最高局部峰，滞后 ≤ n/2 且 ≤ 8760。
+// 预测区间：σ²·(1 + Σ_{j=1}^{h−1} (α + αβ·j + γ·[j mod m=0])²)，σ² = SSE/n（书中表 6.1 类 1）。
+// 时间轴：等距数值步长（允许缺值点），或整日日期按自然月步进（全在同一「几号」或全在月末）。
+
+const ETS_MAX_POINTS: usize = 200_000;
+const ETS_MAX_SEASON: usize = 8_760;
+const ETS_MAX_MISSING: f64 = 0.3;
+const ETS_INIT_POINTS: usize = 10;
+const ETS_NM_ITERS: usize = 400;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EtsSeason {
+    Detect,
+    None,
+    Fixed(usize),
+}
+
+/// 重复时间戳的归并方式（aggregation 参数）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EtsAgg {
+    Average,
+    Count,
+    CountA,
+    Max,
+    Median,
+    Min,
+    Sum,
+}
+
+#[derive(Clone, Copy)]
+struct EtsOpts {
+    season: EtsSeason,
+    /// true：缺值点按已知邻点线性插补；false：补 0。
+    interpolate: bool,
+    agg: EtsAgg,
+}
+
+impl Default for EtsOpts {
+    fn default() -> Self {
+        EtsOpts { season: EtsSeason::Detect, interpolate: true, agg: EtsAgg::Average }
+    }
+}
+
+/// 严格取数并传播已有错误：错误值原样上抛；数值/逻辑按数；其余 #VALUE!；非有限 #NUM!。
+fn ets_num(v: &Val) -> Result<f64, String> {
+    match v {
+        Val::Err(e) => Err(e.clone()),
+        Val::Num(n) if n.is_finite() => Ok(*n),
+        Val::Num(_) => Err("#NUM!".into()),
+        Val::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
+        _ => Err("#VALUE!".into()),
+    }
+}
+
+fn ets_whole(args: &[Arg], i: usize) -> Result<Option<f64>, String> {
+    match args.get(i) {
+        None => Ok(None),
+        Some(a) => Ok(Some(ets_num(&a.scalar())?.trunc())),
+    }
+}
+
+/// [seasonality]：缺省或 1 自动检测；0 无季节；2..=8760 固定季节长度。
+fn ets_season_arg(args: &[Arg], i: usize) -> Result<EtsSeason, String> {
+    match ets_whole(args, i)? {
+        None | Some(1.0) => Ok(EtsSeason::Detect),
+        Some(0.0) => Ok(EtsSeason::None),
+        Some(v) if (2.0..=ETS_MAX_SEASON as f64).contains(&v) => Ok(EtsSeason::Fixed(v as usize)),
+        Some(_) => Err("#NUM!".into()),
+    }
+}
+
+/// [data_completion]：1（缺省）插补，0 补零，其余 #NUM!。
+fn ets_completion_arg(args: &[Arg], i: usize) -> Result<bool, String> {
+    match ets_whole(args, i)? {
+        None | Some(1.0) => Ok(true),
+        Some(0.0) => Ok(false),
+        Some(_) => Err("#NUM!".into()),
+    }
+}
+
+/// [aggregation]：0/1 AVERAGE（缺省）、2 COUNT、3 COUNTA、4 MAX、5 MEDIAN、6 MIN、7 SUM。
+fn ets_agg_arg(args: &[Arg], i: usize) -> Result<EtsAgg, String> {
+    Ok(match ets_whole(args, i)? {
+        None => EtsAgg::Average,
+        Some(v) => match v as i64 {
+            0 | 1 => EtsAgg::Average,
+            2 => EtsAgg::Count,
+            3 => EtsAgg::CountA,
+            4 => EtsAgg::Max,
+            5 => EtsAgg::Median,
+            6 => EtsAgg::Min,
+            7 => EtsAgg::Sum,
+            _ => return Err("#NUM!".into()),
+        },
+    })
+}
+
+/// 时间轴：位置 0 = 第一个点。
+#[derive(Clone, Copy)]
+enum EtsAxis {
+    /// 固定数值步长。
+    Linear { t0: f64, step: f64 },
+    /// 整日日期按自然月等步进；`day = Some(d)` 为每月同一号，`None` 为各月月末。
+    Months { month0: i64, step: i64, day: Option<u32> },
+}
+
+impl EtsAxis {
+    fn position(&self, t: f64) -> Option<f64> {
+        match *self {
+            EtsAxis::Linear { t0, step } => Some((t - t0) / step),
+            EtsAxis::Months { month0, step, day } => {
+                let (y, m, d) = serial_to_ymd(t.floor())?;
+                if d == 0 {
+                    return None;
+                }
+                let dim = days_in_month(y, m);
+                if dim == 0 {
+                    return None;
+                }
+                let anchor = day.map_or(f64::from(dim), |a| f64::from(a).min(f64::from(dim)));
+                let month = i64::from(y) * 12 + i64::from(m) - 1;
+                let offset = (f64::from(d) - anchor + (t - t.floor())) / f64::from(dim);
+                Some(((month - month0) as f64 + offset) / step as f64)
+            }
+        }
+    }
+}
+
+fn ets_gcd(mut a: i64, mut b: i64) -> i64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a.abs()
+}
+
+/// 由去重排序后的时间戳裁定时间轴：先试等距数值步长，再试整日日期按自然月步进。
+fn ets_axis_detect(times: &[f64]) -> Option<EtsAxis> {
+    if times.len() < 2 {
+        return None;
+    }
+    let mut step = f64::INFINITY;
+    for w in times.windows(2) {
+        let d = w[1] - w[0];
+        if d < step {
+            step = d;
+        }
+    }
+    if step.is_finite() && step > 0.0 {
+        let even = times.windows(2).all(|w| {
+            let r = (w[1] - w[0]) / step;
+            (r - r.round()).abs() <= 1e-6
+        });
+        if even {
+            return Some(EtsAxis::Linear { t0: times[0], step });
+        }
+    }
+    // 整日日期：全在同一个「几号」（或全在月末）
+    let mut months = Vec::with_capacity(times.len());
+    let mut same_day: Option<u32> = None;
+    let mut all_same = true;
+    let mut all_end = true;
+    for &t in times {
+        if t.fract() != 0.0 {
+            return None;
+        }
+        let (y, m, d) = serial_to_ymd(t)?;
+        if d == 0 {
+            return None;
+        }
+        months.push(i64::from(y) * 12 + i64::from(m) - 1);
+        match same_day {
+            None => same_day = Some(d),
+            Some(x) if x != d => all_same = false,
+            _ => {}
+        }
+        if d != days_in_month(y, m) {
+            all_end = false;
+        }
+    }
+    let day = if all_same {
+        same_day
+    } else if all_end {
+        None
+    } else {
+        return None;
+    };
+    let mut g = 0i64;
+    for w in months.windows(2) {
+        let d = w[1] - w[0];
+        if d <= 0 {
+            return None;
+        }
+        g = ets_gcd(g, d);
+    }
+    if g <= 0 {
+        return None;
+    }
+    let (y0, m0, _) = serial_to_ymd(times[0].floor())?;
+    let month0 = i64::from(y0) * 12 + i64::from(m0) - 1;
+    Some(EtsAxis::Months { month0, step: g, day })
+}
+
+/// 补齐到等距网格后的序列。
+struct EtsSeries {
+    y: Vec<f64>,
+    axis: EtsAxis,
+    /// 时间轴步长（自然月轴取首尾平均步长）。
+    step: f64,
+}
+
+impl EtsSeries {
+    /// 目标时间戳相对最后一点的步数（0 = 最后一点，1 = 下一步）；早于末点 #NUM!。
+    fn horizon(&self, t: f64) -> Result<f64, String> {
+        if !t.is_finite() {
+            return Err("#NUM!".into());
+        }
+        let p = self.axis.position(t).ok_or_else(|| "#NUM!".to_string())?;
+        let h = p - (self.y.len() as f64 - 1.0);
+        if !h.is_finite() || h < -1e-9 {
+            return Err("#NUM!".into());
+        }
+        Ok(h.max(0.0))
+    }
+}
+
+/// 区域的逐格（值, 是否真空）序列；标量实参视作单格。
+fn ets_cells(arg: &Arg) -> Vec<(Val, bool)> {
+    match arg {
+        Arg::Scalar(v) => vec![(v.clone(), false)],
+        Arg::Range(r) => r
+            .vals
+            .iter()
+            .cloned()
+            .zip(r.blanks.iter().copied())
+            .collect(),
+    }
+}
+
+/// 重复时间戳归并；Count/CountA 对空组也给 0，其余空组为空缺。
+fn ets_aggregate(kind: EtsAgg, xs: &mut [f64]) -> Option<f64> {
+    let n = xs.len() as f64;
+    match kind {
+        EtsAgg::Count | EtsAgg::CountA => Some(n),
+        _ if xs.is_empty() => None,
+        EtsAgg::Average => Some(xs.iter().sum::<f64>() / n),
+        EtsAgg::Sum => Some(xs.iter().sum()),
+        EtsAgg::Max => xs.iter().copied().reduce(f64::max),
+        EtsAgg::Min => xs.iter().copied().reduce(f64::min),
+        EtsAgg::Median => {
+            xs.sort_by(f64::total_cmp);
+            let k = xs.len() / 2;
+            let hi = xs.get(k).copied()?;
+            if xs.len() % 2 == 1 {
+                Some(hi)
+            } else {
+                let lo = xs.get(k.checked_sub(1)?).copied()?;
+                Some((lo + hi) / 2.0)
+            }
+        }
+    }
+}
+
+/// 缺值点按已知邻点线性插补；两端用最近的已知值；全缺给 0。
+fn ets_interpolate(slots: &[Option<f64>]) -> Vec<f64> {
+    let n = slots.len();
+    let mut out = vec![0.0; n];
+    // 前向：每个位置左侧（含自身）最近的已知点
+    let mut pref: Vec<Option<(usize, f64)>> = vec![None; n];
+    let mut prev: Option<(usize, f64)> = None;
+    for i in 0..n {
+        if let Some(v) = slots[i] {
+            prev = Some((i, v));
+        }
+        pref[i] = prev;
+    }
+    // 后向：右侧最近的已知点
+    let mut next: Option<(usize, f64)> = None;
+    for i in (0..n).rev() {
+        if let Some(v) = slots[i] {
+            out[i] = v;
+            next = Some((i, v));
+            continue;
+        }
+        out[i] = match (pref[i], next) {
+            (Some((a, va)), Some((b, vb))) => va + (vb - va) * (i - a) as f64 / (b - a) as f64,
+            (Some((_, v)), None) | (None, Some((_, v))) => v,
+            (None, None) => 0.0,
+        };
+    }
+    out
+}
+
+/// 把 values/timeline 两列整理成补齐后的等距序列。
+fn ets_build_series(values: &Arg, timeline: &Arg, opts: &EtsOpts) -> Result<EtsSeries, String> {
+    let va = ets_cells(values);
+    let ta = ets_cells(timeline);
+    if va.len() != ta.len() {
+        return Err("#N/A".into());
+    }
+    if va.len() > ETS_MAX_POINTS {
+        return Err("#NUM!".into());
+    }
+    let mut points: Vec<(f64, Option<f64>)> = Vec::with_capacity(va.len());
+    for ((tv, tblk), (vv, vblk)) in ta.iter().zip(va.iter()) {
+        if let Val::Err(e) = tv {
+            return Err(e.clone());
+        }
+        if let Val::Err(e) = vv {
+            return Err(e.clone());
+        }
+        let value = if *vblk {
+            None
+        } else {
+            match vv {
+                Val::Num(x) if x.is_finite() => Some(*x),
+                Val::Num(_) => return Err("#NUM!".into()),
+                _ => return Err("#VALUE!".into()),
+            }
+        };
+        let time = if *tblk {
+            // 时间戳为空的整行忽略；只有时间戳空而值在才算 #VALUE!
+            if value.is_none() {
+                continue;
+            }
+            return Err("#VALUE!".into());
+        } else {
+            match tv {
+                Val::Num(x) if x.is_finite() => *x,
+                _ => return Err("#VALUE!".into()),
+            }
+        };
+        points.push((time, value));
+    }
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut times: Vec<f64> = points.iter().map(|p| p.0).collect();
+    times.dedup();
+    if times.len() < 2 {
+        return Err("#NUM!".into());
+    }
+    let axis = ets_axis_detect(&times).ok_or_else(|| "#NUM!".to_string())?;
+    let first = times[0];
+    let last = *times.last().unwrap_or(&first);
+    let span = axis.position(last).ok_or_else(|| "#NUM!".to_string())?.round();
+    if !(span >= 1.0 && span < ETS_MAX_POINTS as f64) {
+        return Err("#NUM!".into());
+    }
+    let len = span as usize + 1;
+    let mut slots: Vec<Option<f64>> = vec![None; len];
+    // 按网格位置分组归并（points 已按时间排序）
+    let mut group: Vec<f64> = Vec::new();
+    let mut group_at: Option<usize> = None;
+    for (t, v) in &points {
+        let p = axis.position(*t).ok_or_else(|| "#NUM!".to_string())?.round();
+        if !(p >= 0.0 && p < len as f64) {
+            return Err("#NUM!".into());
+        }
+        let p = p as usize;
+        if group_at != Some(p) {
+            if let Some(i) = group_at {
+                slots[i] = ets_aggregate(opts.agg, &mut group);
+            }
+            group.clear();
+            group_at = Some(p);
+        }
+        if let Some(x) = v {
+            group.push(*x);
+        }
+    }
+    if let Some(i) = group_at {
+        slots[i] = ets_aggregate(opts.agg, &mut group);
+    }
+    let known = slots.iter().filter(|s| s.is_some()).count();
+    if known == 0 || (len - known) as f64 > ETS_MAX_MISSING * len as f64 {
+        return Err("#NUM!".into());
+    }
+    let y = if opts.interpolate {
+        ets_interpolate(&slots)
+    } else {
+        slots.iter().map(|s| s.unwrap_or(0.0)).collect()
+    };
+    let step = match axis {
+        EtsAxis::Linear { step, .. } => step,
+        EtsAxis::Months { .. } => (last - first) / span,
+    };
+    Ok(EtsSeries { y, axis, step })
+}
+
+/// 最小二乘直线 (截距, 斜率)；单点斜率 0。
+fn ets_line<I: Iterator<Item = (f64, f64)> + Clone>(points: I) -> (f64, f64) {
+    let (mut n, mut sx, mut sy) = (0.0, 0.0, 0.0);
+    for (x, y) in points.clone() {
+        n += 1.0;
+        sx += x;
+        sy += y;
+    }
+    if n == 0.0 {
+        return (0.0, 0.0);
+    }
+    let (mx, my) = (sx / n, sy / n);
+    let (mut sxy, mut sxx) = (0.0, 0.0);
+    for (x, y) in points {
+        sxy += (x - mx) * (y - my);
+        sxx += (x - mx) * (x - mx);
+    }
+    let b = if sxx > 0.0 { sxy / sxx } else { 0.0 };
+    (my - b * mx, b)
+}
+
+/// 去直线趋势后的残差（x = 0, 1, 2…）。
+fn ets_detrend(y: &[f64]) -> Vec<f64> {
+    let (a, b) = ets_line(y.iter().enumerate().map(|(i, v)| (i as f64, *v)));
+    y.iter().enumerate().map(|(i, v)| v - (a + b * i as f64)).collect()
+}
+
+/// 检测到的季节长度；0 表示无季节性。
+fn ets_detect_season(y: &[f64]) -> usize {
+    let n = y.len();
+    if n < 4 {
+        return 0;
+    }
+    let r = ets_detrend(y);
+    let var: f64 = r.iter().map(|v| v * v).sum();
+    let scale: f64 = y.iter().map(|v| v * v).sum();
+    if !(var.is_finite() && var > 1e-20 * scale.max(f64::MIN_POSITIVE)) {
+        return 0;
+    }
+    let max_lag = (n / 2).min(ETS_MAX_SEASON);
+    let acf_len = max_lag.saturating_add(2).min(n);
+    let mut acf = vec![0.0; acf_len];
+    for (k, slot) in acf.iter_mut().enumerate() {
+        *slot = r.iter().skip(k).zip(r.iter()).map(|(a, b)| a * b).sum::<f64>() / var;
+    }
+    let bound = 2.0 / (n as f64).sqrt();
+    let mut best = 0usize;
+    let mut best_r = bound;
+    for k in 2..=max_lag {
+        let (Some(&prev), Some(&here)) = (acf.get(k - 1), acf.get(k)) else { break };
+        let next = acf.get(k + 1).copied().unwrap_or(f64::NEG_INFINITY);
+        if here > prev && here >= next && here > best_r {
+            best = k;
+            best_r = here;
+        }
+    }
+    best
+}
+
+/// 初始状态：水平、趋势与 m 个季节位（无季节时为空）。
+struct EtsInit {
+    level: f64,
+    trend: f64,
+    season: Vec<f64>,
+}
+
+/// 初始状态（Hyndman et al. 2008 §2.6.1）。
+fn ets_initial(y: &[f64], m: usize) -> EtsInit {
+    let n = y.len();
+    let mut season = vec![0.0; m];
+    if m >= 2 {
+        if n >= 2 * m {
+            // 前几个季节做经典分解：中心移动平均作趋势，季节指数取位置均值
+            let len = n.min(4 * m).max(2 * m).min(n);
+            let w = &y[..len];
+            let mut prefix = vec![0.0; w.len() + 1];
+            for (i, v) in w.iter().enumerate() {
+                prefix[i + 1] = prefix[i] + v;
+            }
+            let h = m / 2;
+            let mut totals = vec![0.0; m];
+            let mut counts = vec![0usize; m];
+            for t in h..w.len().saturating_sub(h) {
+                let ma = if m % 2 == 1 {
+                    (prefix[t + h + 1] - prefix[t - h]) / m as f64
+                } else {
+                    let ends = w[t - h] + w[t + h];
+                    ((prefix[t + h] - prefix[t - h + 1]) + ends / 2.0) / m as f64
+                };
+                totals[t % m] += w[t] - ma;
+                counts[t % m] += 1;
+            }
+            for j in 0..m {
+                season[j] = if counts[j] > 0 { totals[j] / counts[j] as f64 } else { 0.0 };
+            }
+        } else {
+            // 不足两个季节：直线残差按位置归并
+            let r = ets_detrend(y);
+            let mut counts = vec![0usize; m];
+            for (t, v) in r.iter().enumerate() {
+                season[t % m] += v;
+                counts[t % m] += 1;
+            }
+            for j in 0..m {
+                if counts[j] > 0 {
+                    season[j] /= counts[j] as f64;
+                }
+            }
+        }
+        let mean: f64 = season.iter().sum::<f64>() / m as f64;
+        for s in &mut season {
+            *s -= mean;
+        }
+    }
+    let k = n.min(ETS_INIT_POINTS);
+    let adjusted = (0..k).map(|t| {
+        let s = if m >= 2 { season.get(t % m).copied().unwrap_or(0.0) } else { 0.0 };
+        ((t + 1) as f64, y[t] - s)
+    });
+    let (level, trend) = ets_line(adjusted);
+    EtsInit { level, trend, season }
+}
+
+struct EtsState {
+    level: f64,
+    trend: f64,
+    season: Vec<f64>,
+    sse: f64,
+}
+
+/// 跑一遍滤波；给 `errors` 时同时收集一步误差。
+fn ets_filter(y: &[f64], init: &EtsInit, p: [f64; 3], mut errors: Option<&mut Vec<f64>>) -> EtsState {
+    let [alpha, beta, gamma] = p;
+    let m = init.season.len();
+    let (mut l, mut b) = (init.level, init.trend);
+    let mut season = init.season.clone();
+    let mut sse = 0.0;
+    for (t, &v) in y.iter().enumerate() {
+        let s = if m > 0 { season.get(t % m).copied().unwrap_or(0.0) } else { 0.0 };
+        let e = v - (l + b + s);
+        if m > 0 {
+            if let Some(slot) = season.get_mut(t % m) {
+                *slot = s + gamma * e;
+            }
+        }
+        l += b + alpha * e;
+        b += alpha * beta * e;
+        sse += e * e;
+        if let Some(errs) = errors.as_mut() {
+            errs.push(e);
+        }
+    }
+    EtsState { level: l, trend: b, season, sse }
+}
+
+fn ets_clamp(p: [f64; 3], active: usize) -> [f64; 3] {
+    let mut q = [0.0; 3];
+    for (i, v) in q.iter_mut().enumerate() {
+        *v = if i < active { p[i].clamp(0.0, 1.0) } else { 0.0 };
+    }
+    q
+}
+
+/// 在 [0,1] 上最小化一步误差平方和：粗网格定位 + Nelder-Mead 单纯形（盒约束）。
+fn ets_optimise(y: &[f64], init: &EtsInit) -> [f64; 3] {
+    let active = if init.season.is_empty() { 2 } else { 3 };
+    let objective = |p: [f64; 3]| -> f64 {
+        let sse = ets_filter(y, init, ets_clamp(p, active), None).sse;
+        if sse.is_finite() { sse } else { f64::INFINITY }
+    };
+    // 粗网格
+    const GRID: [f64; 5] = [0.05, 0.25, 0.5, 0.75, 0.95];
+    let mut best = ([0.5, 0.1, 0.1], f64::INFINITY);
+    let gs: &[f64] = if active == 3 { &GRID[..] } else { &GRID[..1] };
+    for &a in &GRID {
+        for &b in &GRID {
+            for &g in gs {
+                let p = ets_clamp([a, b, g], active);
+                let v = objective(p);
+                if v < best.1 {
+                    best = (p, v);
+                }
+            }
+        }
+    }
+    // 单纯形：最佳网格点 + 各维 ±0.1
+    let mut simplex: Vec<([f64; 3], f64)> = Vec::with_capacity(active + 1);
+    simplex.push(best);
+    for i in 0..active {
+        let mut p = best.0;
+        p[i] = if p[i] > 0.5 { p[i] - 0.1 } else { p[i] + 0.1 };
+        let p = ets_clamp(p, active);
+        simplex.push((p, objective(p)));
+    }
+    let lerp = |a: [f64; 3], b: [f64; 3], t: f64| -> [f64; 3] {
+        let mut o = [0.0; 3];
+        for i in 0..3 {
+            o[i] = a[i] + t * (b[i] - a[i]);
+        }
+        ets_clamp(o, active)
+    };
+    for _ in 0..ETS_NM_ITERS {
+        simplex.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let lo = simplex[0];
+        let hi = simplex[simplex.len() - 1];
+        let second = simplex[simplex.len() - 2].1;
+        let size = simplex
+            .iter()
+            .map(|s| {
+                s.0.iter()
+                    .zip(lo.0.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max)
+            })
+            .fold(0.0, f64::max);
+        if (hi.1 - lo.1).abs() <= 1e-12 * lo.1.abs() + 1e-300 || size < 1e-7 {
+            break;
+        }
+        let k = (simplex.len() - 1).max(1) as f64;
+        let mut c = [0.0; 3];
+        for s in simplex.iter().take(simplex.len() - 1) {
+            for i in 0..3 {
+                c[i] += s.0[i] / k;
+            }
+        }
+        let reflected = lerp(c, hi.0, -1.0);
+        let fr = objective(reflected);
+        let replace = if fr < lo.1 {
+            let expanded = lerp(c, hi.0, -2.0);
+            let fe = objective(expanded);
+            Some(if fe < fr { (expanded, fe) } else { (reflected, fr) })
+        } else if fr < second {
+            Some((reflected, fr))
+        } else {
+            let contracted = lerp(c, hi.0, 0.5);
+            let fc = objective(contracted);
+            if fc < hi.1 { Some((contracted, fc)) } else { None }
+        };
+        match replace {
+            Some(v) => {
+                if let Some(last) = simplex.last_mut() {
+                    *last = v;
+                }
+            }
+            None => {
+                for s in simplex.iter_mut().skip(1) {
+                    let p = lerp(lo.0, s.0, 0.5);
+                    *s = (p, objective(p));
+                }
+            }
+        }
+    }
+    simplex.sort_by(|a, b| a.1.total_cmp(&b.1));
+    ets_clamp(simplex.first().map_or(best.0, |s| s.0), active)
+}
+
+/// 拟合结果。
+struct EtsFit {
+    alpha: f64,
+    beta: f64,
+    gamma: f64,
+    m: usize,
+    n: usize,
+    state: EtsState,
+    errors: Vec<f64>,
+}
+
+fn ets_fit(y: &[f64], m: usize) -> EtsFit {
+    let m = if m >= 2 { m } else { 0 };
+    let init = ets_initial(y, m);
+    let p = ets_optimise(y, &init);
+    let mut errors = Vec::with_capacity(y.len());
+    let state = ets_filter(y, &init, p, Some(&mut errors));
+    EtsFit { alpha: p[0], beta: p[1], gamma: p[2], m, n: y.len(), state, errors }
+}
+
+impl EtsFit {
+    /// 末点之后 k 步的预测（k 可小数，需插值时由调用方处理）。
+    fn at(&self, k: f64) -> f64 {
+        let s = if self.m > 0 {
+            let idxf = ((self.n as f64 - 1.0) + k).rem_euclid(self.m as f64);
+            let idx = if idxf >= self.m as f64 { 0 } else { idxf as usize };
+            self.state.season.get(idx).copied().unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        self.state.level + k * self.state.trend + s
+    }
+
+    /// h 步（可小数）点预测。
+    fn forecast(&self, h: f64) -> f64 {
+        let lo = h.floor();
+        let a = self.at(lo);
+        if h == lo { a } else { a + (h - lo) * (self.at(lo + 1.0) - a) }
+    }
+
+    /// h 步预测误差的标准差。
+    fn forecast_sd(&self, h: f64) -> f64 {
+        let sigma2 = self.state.sse / self.n.max(1) as f64;
+        let k = h.ceil().max(1.0) - 1.0;
+        let (a, b, g) = (self.alpha, self.alpha * self.beta, self.gamma);
+        let mut sum = k * a * a + a * b * k * (k + 1.0) + b * b * k * (k + 1.0) * (2.0 * k + 1.0) / 6.0;
+        if self.m > 0 {
+            let m = self.m as f64;
+            let q = (k / m).floor();
+            sum += 2.0 * g * (q * a + b * m * q * (q + 1.0) / 2.0) + g * g * q;
+        }
+        (sigma2 * (1.0 + sum)).max(0.0).sqrt()
+    }
+}
+
+struct EtsPrepared {
+    series: EtsSeries,
+    m: usize,
+}
+
+fn ets_prepare(args: &[Arg], values_idx: usize, timeline_idx: usize, opts: EtsOpts) -> Result<EtsPrepared, String> {
+    let (Some(values), Some(timeline)) = (args.get(values_idx), args.get(timeline_idx)) else {
+        return Err("#VALUE!".into());
+    };
+    let series = ets_build_series(values, timeline, &opts)?;
+    let m = match opts.season {
+        EtsSeason::Detect => ets_detect_season(&series.y),
+        EtsSeason::None => 0,
+        EtsSeason::Fixed(m) => m,
+    };
+    Ok(EtsPrepared { series, m })
+}
+
+fn ets_options(
+    args: &[Arg],
+    season_at: Option<usize>,
+    completion_at: usize,
+    agg_at: usize,
+) -> Result<EtsOpts, String> {
+    Ok(EtsOpts {
+        season: match season_at {
+            Some(i) => ets_season_arg(args, i)?,
+            None => EtsSeason::Detect,
+        },
+        interpolate: ets_completion_arg(args, completion_at)?,
+        agg: ets_agg_arg(args, agg_at)?,
+    })
+}
+
+fn ets_val(x: f64) -> Val {
+    if x.is_finite() { Val::Num(x) } else { Val::Err("#NUM!".into()) }
+}
+
+fn ets_forecast(args: &[Arg]) -> Result<Val, String> {
+    let target = ets_num(&args[0].scalar())?;
+    let opts = ets_options(args, Some(3), 4, 5)?;
+    let p = ets_prepare(args, 1, 2, opts)?;
+    let h = p.series.horizon(target)?;
+    Ok(ets_val(ets_fit(&p.series.y, p.m).forecast(h)))
+}
+
+fn ets_confint(args: &[Arg]) -> Result<Val, String> {
+    let target = ets_num(&args[0].scalar())?;
+    let level = match args.get(3) {
+        Some(a) => ets_num(&a.scalar())?,
+        None => 0.95,
+    };
+    if !(level > 0.0 && level < 1.0) {
+        return Err("#NUM!".into());
+    }
+    let opts = ets_options(args, Some(4), 5, 6)?;
+    let p = ets_prepare(args, 1, 2, opts)?;
+    let h = p.series.horizon(target)?;
+    let z = stat_normsinv((1.0 + level) / 2.0);
+    Ok(ets_val(z * ets_fit(&p.series.y, p.m).forecast_sd(h)))
+}
+
+fn ets_seasonality(args: &[Arg]) -> Result<Val, String> {
+    let opts = ets_options(args, None, 2, 3)?;
+    let p = ets_prepare(args, 0, 1, opts)?;
+    Ok(Val::Num(p.m as f64))
+}
+
+fn ets_stat(args: &[Arg]) -> Result<Val, String> {
+    let raw = ets_num(&args[2].scalar())?;
+    let kind = raw.trunc();
+    if !(1.0..9.0).contains(&kind) {
+        return Err("#NUM!".into());
+    }
+    let kind = kind as u8;
+    let opts = ets_options(args, Some(3), 4, 5)?;
+    let p = ets_prepare(args, 0, 1, opts)?;
+    if kind == 8 {
+        return Ok(ets_val(p.series.step));
+    }
+    let y = &p.series.y;
+    let f = ets_fit(y, p.m);
+    let n = f.errors.len().max(1) as f64;
+    let mae = f.errors.iter().map(|e| e.abs()).sum::<f64>() / n;
+    let v = match kind {
+        1 => f.alpha,
+        2 => f.beta,
+        3 => f.gamma,
+        4 => {
+            // MASE：一步误差均值 / 朴素预测（相邻差绝对值）均值
+            let diffs: Vec<f64> = y.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
+            let d = diffs.iter().sum::<f64>() / diffs.len().max(1) as f64;
+            if d == 0.0 {
+                return Err("#DIV/0!".into());
+            }
+            mae / d
+        }
+        5 => {
+            // SMAPE：只统计分母非零的点
+            let mut sum = 0.0;
+            let mut cnt = 0usize;
+            for (v, e) in y.iter().zip(&f.errors) {
+                let denom = (v.abs() + (v - e).abs()) / 2.0;
+                if denom > 0.0 {
+                    sum += e.abs() / denom;
+                    cnt += 1;
+                }
+            }
+            sum / cnt.max(1) as f64
+        }
+        6 => mae,
+        7 => (f.errors.iter().map(|e| e * e).sum::<f64>() / n).sqrt(),
+        _ => return Err("#NUM!".into()),
+    };
+    Ok(ets_val(v))
+}
+
+/// v0.425 入口：FORECAST.ETS 族四枚（参数个数按 Excel 各自的最小/最大实参）。
+fn eval_forecast_ets(name: &str, args: &[Arg]) -> Val {
+    let res = match name {
+        "FORECAST.ETS" => {
+            if args.len() < 3 || args.len() > 6 {
+                Err("#VALUE!".to_string())
+            } else {
+                ets_forecast(args)
+            }
+        }
+        "FORECAST.ETS.CONFINT" => {
+            if args.len() < 3 || args.len() > 7 {
+                Err("#VALUE!".to_string())
+            } else {
+                ets_confint(args)
+            }
+        }
+        "FORECAST.ETS.SEASONALITY" => {
+            if args.len() < 2 || args.len() > 4 {
+                Err("#VALUE!".to_string())
+            } else {
+                ets_seasonality(args)
+            }
+        }
+        "FORECAST.ETS.STAT" => {
+            if args.len() < 3 || args.len() > 6 {
+                Err("#VALUE!".to_string())
+            } else {
+                ets_stat(args)
+            }
+        }
+        _ => Err("#VALUE!".to_string()),
+    };
+    match res {
+        Ok(v) => v,
+        Err(e) => Val::Err(e),
+    }
 }
 
 fn conv_find_unit(name: &str) -> Option<&'static (&'static [&'static str], ConvDim, f64, ConvPre)> {
@@ -13284,7 +14157,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "CONCATENATE", "TRUE", "FALSE", "TINV", "FINV", "GAMMALN.PRECISE", "PRICEMAT", "AMORLINC", "AMORDEGRC", "CONVERT",
         "LENB", "LEFTB", "RIGHTB", "MIDB", "REPLACEB", "FINDB", "SEARCHB", "ECMA.CEILING", "ODDLPRICE", "ODDLYIELD",
         "ASC", "JIS", "DBCS", "BAHTTEXT", "PHONETIC", "USDOLLAR", "EUROCONVERT", "REGEXTEST", "REGEXEXTRACT", "REGEXREPLACE",
-        "INFO", "HYPERLINK", "MDETERM", "FILTERXML", "WEBSERVICE", "CUBEKPIMEMBER", "CUBEMEMBER", "CUBEMEMBERPROPERTY", "CUBERANKEDMEMBER", "CUBESET", "CUBESETCOUNT", "CUBEVALUE"
+        "INFO", "HYPERLINK", "MDETERM", "FILTERXML", "WEBSERVICE", "CUBEKPIMEMBER", "CUBEMEMBER", "CUBEMEMBERPROPERTY", "CUBERANKEDMEMBER", "CUBESET", "CUBESETCOUNT", "CUBEVALUE",
+        "FORECAST.ETS", "FORECAST.ETS.CONFINT", "FORECAST.ETS.SEASONALITY", "FORECAST.ETS.STAT"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -17703,5 +18577,174 @@ mod tests {
         assert_eq!(ev("CUBEMEMBERPROPERTY(\"c\",\"m\",\"p\")"), Val::Err("#N/A".into()));
         assert_eq!(ev("CUBEKPIMEMBER(\"c\",\"k\",1)"), Val::Err("#N/A".into()));
         assert_eq!(ev("CUBESET(\"c\",\"s\",\"cap\",0,\"m\",\"extra\")"), Val::Err("#VALUE!".into()));
+    }
+
+    /// v0.425：FORECAST.ETS 族四枚 —— 直线/季节精确外推、季节检测、月度日期轴、
+    /// 缺值插补与补零、重复时间戳归并、缺值上限、参数与错误口径、统计量与预测区间。
+    #[test]
+    fn eval_forecast_ets_phase23() {
+        fn put(cells: &mut Vec<(u32, u32, Value, Option<String>)>, col: u32, vals: &[f64]) {
+            for (i, v) in vals.iter().enumerate() {
+                cells.push((i as u32, col, json!(v), None));
+            }
+        }
+        let pattern = [4.0, -2.0, 7.0, -9.0];
+        let line_y: Vec<f64> = (1..=20).map(|t| 3.0 + 2.0 * t as f64).collect();
+        let line_t: Vec<f64> = (1..=20).map(|t| t as f64).collect();
+        let seas_y: Vec<f64> = (1..=24).map(|t| 3.0 + 2.0 * t as f64 + pattern[(t - 1) % 4]).collect();
+        let seas_t: Vec<f64> = (1..=24).map(|t| t as f64).collect();
+        let noisy_y: Vec<f64> = (1..=48)
+            .map(|t| 3.0 + 2.0 * t as f64 + pattern[(t - 1) % 4] + ((t * 37 % 11) as f64 - 5.0) * 0.4)
+            .collect();
+        let noisy_t: Vec<f64> = (1..=48).map(|t| t as f64).collect();
+        // 月度日期：2024-01-01 起整月（首日锚定）
+        let mut months_t = Vec::new();
+        let mut months_y = Vec::new();
+        let (mut y, mut m) = (2024i32, 1u32);
+        for i in 0..24 {
+            months_t.push(ymd_to_serial(y, m, 1).unwrap());
+            months_y.push(100.0 + 5.0 * i as f64);
+            m += 1;
+            if m > 12 {
+                m = 1;
+                y += 1;
+            }
+        }
+        // 缺值时间戳：1,2,4,5,6,8,9,10（缺 3 与 7）
+        let gaps_t = [1.0, 2.0, 4.0, 5.0, 6.0, 8.0, 9.0, 10.0];
+        let gaps_y: Vec<f64> = gaps_t.iter().map(|t| 10.0 * t).collect();
+        // 缺值格：时间戳 1..6 齐全，值缺第 4 格
+        let mid_t = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let mid_y = [10.0, 20.0, 30.0, 50.0, 60.0];
+
+        let mut cells: Vec<(u32, u32, Value, Option<String>)> = Vec::new();
+        put(&mut cells, 0, &line_y);
+        put(&mut cells, 1, &line_t);
+        put(&mut cells, 2, &seas_y);
+        put(&mut cells, 3, &seas_t);
+        put(&mut cells, 4, &months_y);
+        put(&mut cells, 5, &months_t);
+        put(&mut cells, 6, &gaps_y);
+        put(&mut cells, 7, &gaps_t);
+        put(&mut cells, 8, &[2.0, 3.0, 5.0, 6.0, 8.0, 10.0]);
+        put(&mut cells, 9, &[1.0, 2.0, 2.0, 3.0, 4.0, 5.0]);
+        put(&mut cells, 10, &[5.0, 5.0, 5.0, 5.0]);
+        put(&mut cells, 11, &[1.0, 2.0, 3.0, 4.0]);
+        put(&mut cells, 12, &noisy_y);
+        put(&mut cells, 13, &noisy_t);
+        // 倒序的季节序列（V/W 列）
+        let mut rev_y = seas_y.clone();
+        let mut rev_t = seas_t.clone();
+        rev_y.reverse();
+        rev_t.reverse();
+        put(&mut cells, 21, &rev_y);
+        put(&mut cells, 22, &rev_t);
+        // 中段缺值格（X/Y 列）：Y 列第 4 行不落盘（真空）
+        put(&mut cells, 23, &mid_t);
+        put(&mut cells, 24, &mid_y[..3]);
+        cells.push((4, 24, json!(mid_y[3]), None));
+        cells.push((5, 24, json!(mid_y[4]), None));
+        // 非等距时间轴（Z/AA 列）
+        put(&mut cells, 25, &[1.0, 2.0, 3.0]);
+        put(&mut cells, 26, &[1.0, 2.0, 4.5]);
+        // 缺值过多（AB/AC 列）
+        put(&mut cells, 27, &[1.0, 2.0, 3.0]);
+        put(&mut cells, 28, &[1.0, 2.0, 20.0]);
+        // 文本时间戳（AD/AE 列）
+        cells.push((0, 29, json!(1), None));
+        cells.push((1, 29, json!("x"), None));
+        put(&mut cells, 30, &[1.0, 2.0]);
+        // 错误值传播（AF/AG 列）：第 2 行是 =NA()
+        cells.push((0, 31, json!(1), None));
+        cells.push((1, 31, json!(null), Some("NA()".into())));
+        put(&mut cells, 32, &[1.0, 2.0]);
+        // 极大跨度（AH/AI 列）
+        put(&mut cells, 33, &[1.0, 2.0, 3.0]);
+        put(&mut cells, 34, &[0.0, 1.0, 1000000000000.0]);
+
+        let s = session(cells);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let close_tol = |a: f64, b: f64, tol: f64| (a - b).abs() < tol;
+
+        // 直线 y=3+2t：点预测、小数步插值、无季节、零区间、步长与 MAE
+        assert!(close_tol(ev("FORECAST.ETS(25,A1:A20,B1:B20)").as_num(), 53.0, 1e-9));
+        assert!(close_tol(ev("FORECAST.ETS(20.5,A1:A20,B1:B20,0)").as_num(), 44.0, 1e-9));
+        assert!(close(ev("FORECAST.ETS.SEASONALITY(A1:A20,B1:B20)").as_num(), 0.0));
+        assert!(close_tol(ev("FORECAST.ETS.CONFINT(25,A1:A20,B1:B20)").as_num(), 0.0, 1e-9));
+        assert!(close(ev("FORECAST.ETS.STAT(A1:A20,B1:B20,8)").as_num(), 1.0));
+        assert!(close_tol(ev("FORECAST.ETS.STAT(A1:A20,B1:B20,6)").as_num(), 0.0, 1e-9));
+        // 参数区：季节固定 0 与省略同值；统计量 1..3 在 [0,1]
+        assert!(close_tol(
+            ev("FORECAST.ETS(25,A1:A20,B1:B20,0)").as_num(),
+            ev("FORECAST.ETS(25,A1:A20,B1:B20)").as_num(), 1e-12));
+        for k in 1..=3 {
+            let v = ev(&format!("FORECAST.ETS.STAT(C1:C24,D1:D24,{k})")).as_num();
+            assert!((0.0..=1.0).contains(&v), "参数 {k} 越界: {v}");
+        }
+
+        // 季节序列：自动检出 4、外推到第 27/28 点（含固定季节参数）、倒序输入同值
+        assert_eq!(ev("FORECAST.ETS.SEASONALITY(C1:C24,D1:D24)").as_num(), 4.0);
+        assert!(close_tol(ev("FORECAST.ETS(27,C1:C24,D1:D24)").as_num(), 64.0, 1e-7));
+        assert!(close_tol(ev("FORECAST.ETS(28,C1:C24,D1:D24,4)").as_num(), 50.0, 1e-7));
+        assert!(close_tol(ev("FORECAST.ETS(27,V1:V24,W1:W24)").as_num(), 64.0, 1e-7));
+
+        // 月度日期轴：2026-01-01（=46023）外推到 220，2026-03-01（=46082）到 230
+        assert_eq!(ymd_to_serial(2026, 1, 1), Some(46023.0));
+        assert_eq!(ymd_to_serial(2026, 3, 1), Some(46082.0));
+        assert!(close_tol(ev("FORECAST.ETS(46023,E1:E24,F1:F24,0)").as_num(), 220.0, 1e-9));
+        assert!(close_tol(ev("FORECAST.ETS(46082,E1:E24,F1:F24,0)").as_num(), 230.0, 1e-9));
+
+        // 缺值时间戳：插补（默认）得 120；data_completion=0 补零后不同
+        assert!(close_tol(ev("FORECAST.ETS(12,G1:G8,H1:H8,0)").as_num(), 120.0, 1e-9));
+        assert_ne!(ev("FORECAST.ETS(12,G1:G8,H1:H8,0,0)"), Val::Num(120.0));
+        // 中段真空格：插补为 40 → 线性继续到 70
+        assert!(close_tol(ev("FORECAST.ETS(7,Y1:Y6,X1:X6,0)").as_num(), 70.0, 1e-9));
+
+        // 重复时间戳：默认取均值（12）；aggregation=7 取和后不同
+        assert!(close_tol(ev("FORECAST.ETS(6,I1:I6,J1:J6,0)").as_num(), 12.0, 1e-9));
+        assert!(close(ev("FORECAST.ETS.STAT(I1:I6,J1:J6,8)").as_num(), 1.0));
+        assert_ne!(ev("FORECAST.ETS(6,I1:I6,J1:J6,0,1,7)"), Val::Num(12.0));
+
+        // 常数序列：朴素预测差为 0 → MASE #DIV/0!
+        assert_eq!(ev("FORECAST.ETS.STAT(K1:K4,L1:L4,4)"), Val::Err("#DIV/0!".into()));
+        assert!(close(ev("FORECAST.ETS.STAT(K1:K4,L1:L4,5)").as_num(), 0.0));
+
+        // 带噪序列：统计量自洽，预测区间随步长/置信度变宽，点预测贴近无噪续值
+        let stat = |k: u32| ev(&format!("FORECAST.ETS.STAT(M1:M48,N1:N48,{k})")).as_num();
+        let (mase, smape, mae, rmse) = (stat(4), stat(5), stat(6), stat(7));
+        assert!(mae > 0.0 && rmse >= mae && mase > 0.0 && smape > 0.0 && smape < 2.0, "{mase} {smape} {mae} {rmse}");
+        let conf = |t: f64, c: f64| ev(&format!("FORECAST.ETS.CONFINT({t},M1:M48,N1:N48,{c})")).as_num();
+        assert!(conf(49.0, 0.95) > 0.0);
+        assert!(conf(60.0, 0.95) > conf(49.0, 0.95), "区间须随步长变宽");
+        assert!(conf(49.0, 0.99) > conf(49.0, 0.95));
+        let f51 = ev("FORECAST.ETS(51,M1:M48,N1:N48)").as_num();
+        assert!((f51 - 112.0).abs() < 3.0, "forecast {f51}");
+
+        // 文档口径错误：目标早于末点 / 尺寸不等 / 步长不恒定 / 参数越界 / 缺值超 30% / 文本 / 错误传播 / 跨度失控
+        assert_eq!(ev("FORECAST.ETS(5,C1:C24,D1:D24)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FORECAST.ETS(13,C1:C24,D1:D23)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("FORECAST.ETS(5,Z1:Z3,AA1:AA3)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FORECAST.ETS(25,A1:A20,B1:B20,8761)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FORECAST.ETS(25,A1:A20,B1:B20,-1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FORECAST.ETS(25,A1:A20,B1:B20,1,2)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FORECAST.ETS(25,A1:A20,B1:B20,1,1,8)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FORECAST.ETS(30,AB1:AB3,AC1:AC3)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FORECAST.ETS(13,AE1:AE2,AD1:AD2)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FORECAST.ETS(13,AF1:AF2,AG1:AG2)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("FORECAST.ETS(1000000000000000,AH1:AH3,AI1:AI3)"), Val::Err("#NUM!".into()));
+        // 公式禁写科学计数法：1e308 写成 1 后跟 308 个 0
+        let huge_target = format!("FORECAST.ETS(1{},A1:A20,B1:B20)", "0".repeat(308));
+        assert_eq!(ev(&huge_target), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FORECAST.ETS.CONFINT(25,A1:A20,B1:B20,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FORECAST.ETS.CONFINT(25,A1:A20,B1:B20,0)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FORECAST.ETS.STAT(A1:A20,B1:B20,9)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FORECAST.ETS.STAT(A1:A20,B1:B20,0)"), Val::Err("#NUM!".into()));
+        // 实参个数：最少/最多
+        assert_eq!(ev("FORECAST.ETS(25,A1:A20)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FORECAST.ETS.SEASONALITY(A1:A20)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FORECAST.ETS.STAT(A1:A20,B1:B20)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FORECAST.ETS.CONFINT(25,A1:A20,B1:B20,0.95,1,1,1,1)"), Val::Err("#VALUE!".into()));
     }
 }
