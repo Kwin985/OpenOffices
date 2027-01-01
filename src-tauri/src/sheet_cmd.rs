@@ -1116,7 +1116,12 @@ impl<'a> Parser<'a> {
                 Ok(scalars.get(if cond { 1 } else { 2 }).cloned().unwrap_or(Val::Num(0.0)))
             }
             "LEN" => Ok(Val::Num(s0().chars().count() as f64)),
-            "CONCAT" | "CONCATENATE" => Ok(Val::Str(scalars.iter().map(|v| v.text()).collect::<Vec<_>>().join(""))),
+            // v0.421：布尔按 Excel 口径文本化为大写 TRUE/FALSE（CONCATENATE 本轮补注册进目录）。
+            "CONCAT" | "CONCATENATE" => Ok(Val::Str(scalars.iter().map(|v| match v {
+                Val::Bool(true) => "TRUE".to_string(),
+                Val::Bool(false) => "FALSE".to_string(),
+                other => other.text(),
+            }).collect::<Vec<_>>().join(""))),
 
             // --- v0.358 数学（标量）---
             "POWER" => Ok(Val::Num(n0().powf(nums.get(1).copied().unwrap_or(0.0)))),
@@ -2130,8 +2135,8 @@ impl<'a> Parser<'a> {
                 let r = sxy / denom;
                 Ok(Val::Num(r * r))
             }
-            // GAMMALN(x)：ln Γ(x)，Lanczos g=7；x<=0 #NUM!。
-            "GAMMALN" => {
+            // GAMMALN(x)/GAMMALN.PRECISE(x)：ln Γ(x)，Lanczos g=7；x<=0 #NUM!。
+            "GAMMALN" | "GAMMALN.PRECISE" => {
                 let x = n0();
                 if x <= 0.0 {
                     return Ok(Val::Err("#NUM!".into()));
@@ -4856,7 +4861,8 @@ impl<'a> Parser<'a> {
                         x * df1 / (x * df1 + df2))))
                 }
             }
-            "F.INV" | "F.INV.RT" => {
+            // v0.421：FINV 是 F.INV.RT（右尾）的兼容旧名。
+            "FINV" | "F.INV" | "F.INV.RT" => {
                 let (Some(p), Some(df1), Some(df2)) = (
                     num_strict(scalars.first()), num_strict(scalars.get(1)), num_strict(scalars.get(2)),
                 ) else { return Ok(Val::Err("#VALUE!".into())); };
@@ -4864,7 +4870,8 @@ impl<'a> Parser<'a> {
                 if p <= 0.0 || p >= 1.0 || df1 < 1.0 || df2 < 1.0 {
                     return Ok(Val::Err("#NUM!".into()));
                 }
-                let v = if name == "F.INV.RT" {
+                let rt = u != "F.INV";
+                let v = if rt {
                     let z = stat_beta_inv_p(df1 / 2.0, df2 / 2.0, p);
                     (df2 / df1) * z / (1.0 - z)
                 } else {
@@ -4873,7 +4880,10 @@ impl<'a> Parser<'a> {
                 };
                 Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) })
             }
-            "T.INV" | "T.INV.2T" => {
+            // v0.421：TINV 是 T.INV.2T（双尾）的兼容旧名。
+            // v0.421 修复 T.INV.2T 语义：双尾逆满足 P(|X|>t)=p（微软口径），此前误用 2p 求
+            // beta 分位，返回了 P(T>t)=p 的单尾值（微软 T.INV.2T(0.546449,60)=0.606533076）。
+            "TINV" | "T.INV" | "T.INV.2T" => {
                 let (Some(p), Some(df)) = (
                     num_strict(scalars.first()), num_strict(scalars.get(1)),
                 ) else { return Ok(Val::Err("#VALUE!".into())); };
@@ -4881,11 +4891,18 @@ impl<'a> Parser<'a> {
                 if p <= 0.0 || p >= 1.0 || df < 1.0 {
                     return Ok(Val::Err("#NUM!".into()));
                 }
-                let tail = if name == "T.INV" && p > 0.5 { 1.0 - p } else { p };
+                if u != "T.INV" {
+                    // 双尾：I_x = P(|X|>t) = p，x = df/(df+t²)。
+                    let z = stat_beta_inv_p(df / 2.0, 0.5, p);
+                    let v = (df * (1.0 / z - 1.0)).sqrt();
+                    return Ok(if v.is_finite() { Val::Num(v) } else { Val::Err("#NUM!".into()) });
+                }
+                // 单尾 T.INV：CDF(t)=p；p>0.5 取 1-p 转 |t|，p<0.5 返回负值。
+                let tail = if p > 0.5 { 1.0 - p } else { p };
                 let z = stat_beta_inv_p(df / 2.0, 0.5, 2.0 * tail);
                 let v = (df * (1.0 / z - 1.0)).sqrt();
                 Ok(if v.is_finite() {
-                    Val::Num(if name == "T.INV" && p < 0.5 { -v } else { v })
+                    Val::Num(if p < 0.5 { -v } else { v })
                 } else { Val::Err("#NUM!".into()) })
             }
             "POISSON.DIST" => {
@@ -5538,7 +5555,14 @@ impl<'a> Parser<'a> {
             // --- v0.419 现代标量：π 三角、含重复组合/排列、总体矩、回归标准误与 URL 编码 ---
             "PERCENTOF" | "SINPI" | "COSPI" | "TANPI" | "COMBINA" | "PERMUTATIONA"
             | "STEYX" | "SKEW.P" | "KURT.P" | "ENCODEURL" => Ok(eval_modern_scalar(&u, &args)),
+            // --- v0.421 兼容收尾：逻辑常量、到期日债券、法式折旧与单位换算 ---
+            "TRUE" | "FALSE" => {
+                if !args.is_empty() { return Ok(Val::Err("#VALUE!".into())); }
+                Ok(Val::Bool(u == "TRUE"))
+            }
+            "PRICEMAT" | "AMORLINC" | "AMORDEGRC" | "CONVERT" => Ok(eval_compat_phase19(&u, &args)),
             // v0.420 统计兼容旧名 BETAINV/CHITEST/FTEST/TTEST/ZTEST 分别由上方 BETA.INV 与统计检验分支复用。
+            // v0.421 兼容旧名 TINV/FINV/GAMMALN.PRECISE 与 CONCATENATE 分别由上方 T.INV.2T/F.INV.RT/GAMMALN/CONCAT 分支复用。
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
         }
     }
@@ -5956,6 +5980,335 @@ fn eval_modern_scalar(name: &str, args: &[Arg]) -> Val {
         }
         _ => Val::Err("#VALUE!".into()),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// v0.421：PRICEMAT（到期日债券价格）、AMORLINC/AMORDEGRC（法式折旧）与 CONVERT（单位换算）
+
+/// v0.421 到期日债券/折旧/换算入口。
+fn eval_compat_phase19(name: &str, args: &[Arg]) -> Val {
+    let num_at = |i: usize| args.get(i).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+    match name {
+        "CONVERT" => eval_convert(args),
+        "PRICEMAT" => {
+            let (settlement, maturity, issue, rate, yld) =
+                (num_at(0), num_at(1), num_at(2), num_at(3), num_at(4));
+            let basis = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
+            if issue < 0.0 || issue >= settlement || settlement >= maturity
+                || rate < 0.0 || yld < 0.0 {
+                return Val::Err("#NUM!".into());
+            }
+            // 应计段 issue→settlement、贴现段 settlement→maturity、全期段 issue→maturity
+            // 各按 finance_day_count 的 (天数, 年分母) 独立取比例。
+            let (ai_days, ai_year) = match finance_day_count(basis, issue, settlement) {
+                Some(v) => v, None => return Val::Err("#NUM!".into()),
+            };
+            let (dsm_days, dsm_year) = match finance_day_count(basis, settlement, maturity) {
+                Some(v) => v, None => return Val::Err("#NUM!".into()),
+            };
+            let (dim_days, dim_year) = match finance_day_count(basis, issue, maturity) {
+                Some(v) => v, None => return Val::Err("#NUM!".into()),
+            };
+            let (ai, dsm, dim) = (ai_days / ai_year, dsm_days / dsm_year, dim_days / dim_year);
+            // 微软公式：到期现金流贴现到结算日，再扣除归卖方的应计利息。
+            let price = (100.0 + dim * rate * 100.0) / (1.0 + dsm * yld) - ai * rate * 100.0;
+            if price.is_finite() { Val::Num(price) } else { Val::Err("#NUM!".into()) }
+        }
+        "AMORLINC" => {
+            let (cost, purchased, first, salvage) = (num_at(0), num_at(1), num_at(2), num_at(3));
+            let period = num_at(4).trunc();
+            let rate = num_at(5);
+            let basis = args.get(6).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
+            if cost < 0.0 || salvage < 0.0 || salvage > cost || period < 0.0
+                || rate <= 0.0 || purchased > first {
+                return Val::Err("#NUM!".into());
+            }
+            let yf = match finance_year_frac(basis, purchased, first) {
+                Some(v) => v, None => return Val::Err("#NUM!".into()),
+            };
+            let full = cost * rate;
+            let limit = cost - salvage;
+            // 首期（period=0）按购入日→首期末比例折算，封顶可折旧总额。
+            if period == 0.0 {
+                return Val::Num((full * yf).min(limit));
+            }
+            // 中间期全额直线折旧，末期补齐到 cost-salvage 为止。
+            let remaining = limit - full * yf - (period - 1.0) * full;
+            Val::Num(full.min(remaining.max(0.0)))
+        }
+        "AMORDEGRC" => {
+            let (cost, purchased, first, salvage) = (num_at(0), num_at(1), num_at(2), num_at(3));
+            let period = num_at(4).trunc();
+            let rate = num_at(5);
+            let basis = args.get(6).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
+            if cost < 0.0 || salvage < 0.0 || salvage > cost || period < 0.0
+                || rate <= 0.0 || purchased > first {
+                return Val::Err("#NUM!".into());
+            }
+            // 微软系数表：寿命（1/rate）3~4 年 1.5、5~6 年 2、>6 年 2.5；0~3 与 4~5 年 #NUM!。
+            let life = 1.0 / rate;
+            let coef = if (3.0..=4.0).contains(&life) {
+                1.5
+            } else if (5.0..=6.0).contains(&life) {
+                2.0
+            } else if life > 6.0 {
+                2.5
+            } else {
+                return Val::Err("#NUM!".into());
+            };
+            let r = rate * coef;
+            let yf = match finance_year_frac(basis, purchased, first) {
+                Some(v) => v, None => return Val::Err("#NUM!".into()),
+            };
+            // 首期按比例折算，返回值四舍五入且不超过可折旧总额。
+            let dep0 = (yf * r * cost).round().min(cost - salvage);
+            if period == 0.0 {
+                return Val::Num(dep0);
+            }
+            // 账面用未舍入值推进（舍入不跨期累积），最后两期对半分摊剩余额。
+            let mut book = cost - yf * r * cost;
+            let mut rest = book - salvage;
+            let mut dep = 0.0;
+            let mut n = 1.0;
+            while n <= period {
+                dep = r * book;
+                rest -= dep;
+                if rest < 0.0 {
+                    let left = period - n;
+                    return Val::Num(if left <= 1.0 { (book * 0.5).round() } else { 0.0 });
+                }
+                book -= dep;
+                n += 1.0;
+            }
+            Val::Num(dep.round())
+        }
+        _ => Val::Err("#VALUE!".into()),
+    }
+}
+
+/// v0.421 CONVERT 的单位维度。
+#[derive(Clone, Copy, PartialEq)]
+enum ConvDim {
+    Mass, Length, Time, Pressure, Force, Energy, Power,
+    Magnetism, Temperature, Volume, Area, Information, Speed,
+}
+
+/// CONVERT 单位如何接受前缀：不接受、SI（面积/体积按幂次方）、SI+二进制。
+#[derive(Clone, Copy, PartialEq)]
+enum ConvPre { No, Si(i32), Bin }
+
+/// CONVERT 单位表：（别名组、维度、以组基准单位计的系数、前缀接受方式）。
+const CONV_UNITS: &[(&[&str], ConvDim, f64, ConvPre)] = &[
+    // 质量（基准 g）
+    (&["g"], ConvDim::Mass, 1.0, ConvPre::Si(1)),
+    (&["sg"], ConvDim::Mass, 14_593.902_937_206_4, ConvPre::No),
+    (&["lbm"], ConvDim::Mass, 453.592_37, ConvPre::No),
+    (&["u"], ConvDim::Mass, 1.660_539_066_6e-24, ConvPre::Si(1)),
+    (&["ozm"], ConvDim::Mass, 28.349_523_125, ConvPre::No),
+    (&["grain"], ConvDim::Mass, 0.064_798_91, ConvPre::No),
+    (&["cwt", "shweight"], ConvDim::Mass, 45_359.237, ConvPre::No),
+    (&["uk_cwt", "lcwt", "hweight"], ConvDim::Mass, 50_802.345_44, ConvPre::No),
+    (&["stone"], ConvDim::Mass, 6_350.293_18, ConvPre::No),
+    (&["ton"], ConvDim::Mass, 907_184.74, ConvPre::No),
+    (&["uk_ton", "LTON", "brton"], ConvDim::Mass, 1_016_046.908_8, ConvPre::No),
+    // 长度（基准 m）
+    (&["m"], ConvDim::Length, 1.0, ConvPre::Si(1)),
+    (&["mi"], ConvDim::Length, 1_609.344, ConvPre::No),
+    (&["Nmi"], ConvDim::Length, 1_852.0, ConvPre::No),
+    (&["in"], ConvDim::Length, 0.025_4, ConvPre::No),
+    (&["ft"], ConvDim::Length, 0.304_8, ConvPre::No),
+    (&["yd"], ConvDim::Length, 0.914_4, ConvPre::No),
+    (&["ang"], ConvDim::Length, 1e-10, ConvPre::Si(1)),
+    (&["ell"], ConvDim::Length, 1.143, ConvPre::No),
+    (&["ly"], ConvDim::Length, 9_460_730_472_580_800.0, ConvPre::Si(1)),
+    (&["parsec", "pc"], ConvDim::Length, 30_856_775_814_913_673.0, ConvPre::Si(1)),
+    (&["Picapt", "Pica"], ConvDim::Length, 0.025_4 / 72.0, ConvPre::No),
+    (&["pica"], ConvDim::Length, 0.025_4 / 6.0, ConvPre::No),
+    (&["survey_mi"], ConvDim::Length, 1_609.347_218_694_437, ConvPre::No),
+    // 时间（基准 s）
+    (&["yr"], ConvDim::Time, 31_557_600.0, ConvPre::No),
+    (&["day", "d"], ConvDim::Time, 86_400.0, ConvPre::No),
+    (&["hr"], ConvDim::Time, 3_600.0, ConvPre::No),
+    (&["mn", "min"], ConvDim::Time, 60.0, ConvPre::No),
+    (&["sec", "s"], ConvDim::Time, 1.0, ConvPre::Si(1)),
+    // 压强（基准 Pa）
+    (&["Pa", "p"], ConvDim::Pressure, 1.0, ConvPre::Si(1)),
+    (&["atm", "at"], ConvDim::Pressure, 101_325.0, ConvPre::Si(1)),
+    (&["mmHg"], ConvDim::Pressure, 133.322_387_415, ConvPre::Si(1)),
+    (&["psi"], ConvDim::Pressure, 6_894.757_293_168_36, ConvPre::No),
+    (&["Torr"], ConvDim::Pressure, 101_325.0 / 760.0, ConvPre::No),
+    // 力（基准 N）
+    (&["N"], ConvDim::Force, 1.0, ConvPre::Si(1)),
+    (&["dyn", "dy"], ConvDim::Force, 1e-5, ConvPre::Si(1)),
+    (&["lbf"], ConvDim::Force, 4.448_221_615_260_5, ConvPre::No),
+    (&["pond"], ConvDim::Force, 0.009_806_65, ConvPre::Si(1)),
+    // 能量（基准 J）
+    (&["J"], ConvDim::Energy, 1.0, ConvPre::Si(1)),
+    (&["e"], ConvDim::Energy, 1e-7, ConvPre::Si(1)),
+    (&["c"], ConvDim::Energy, 4.184, ConvPre::Si(1)),
+    (&["cal"], ConvDim::Energy, 4.186_8, ConvPre::Si(1)),
+    (&["eV", "ev"], ConvDim::Energy, 1.602_176_634e-19, ConvPre::Si(1)),
+    (&["HPh", "hh"], ConvDim::Energy, 2_684_519.537_696_17, ConvPre::No),
+    (&["Wh", "wh"], ConvDim::Energy, 3_600.0, ConvPre::Si(1)),
+    (&["flb"], ConvDim::Energy, 1.355_817_948_331_4, ConvPre::No),
+    (&["BTU", "btu"], ConvDim::Energy, 1_055.055_852_62, ConvPre::No),
+    // 功率（基准 W）
+    (&["W", "w"], ConvDim::Power, 1.0, ConvPre::Si(1)),
+    (&["HP", "h"], ConvDim::Power, 745.699_871_582_270_2, ConvPre::No),
+    (&["PS"], ConvDim::Power, 735.498_75, ConvPre::No),
+    // 磁（基准 T）
+    (&["T"], ConvDim::Magnetism, 1.0, ConvPre::Si(1)),
+    (&["ga"], ConvDim::Magnetism, 1e-4, ConvPre::Si(1)),
+    // 温度（factor 未用，走开尔文换算）
+    (&["C", "cel"], ConvDim::Temperature, 1.0, ConvPre::No),
+    (&["F", "fah"], ConvDim::Temperature, 1.0, ConvPre::No),
+    (&["K", "kel"], ConvDim::Temperature, 1.0, ConvPre::Si(1)),
+    (&["Rank"], ConvDim::Temperature, 1.0, ConvPre::No),
+    (&["Reau"], ConvDim::Temperature, 1.0, ConvPre::No),
+    // 体积（基准 m³）
+    (&["l", "L", "lt"], ConvDim::Volume, 0.001, ConvPre::Si(1)),
+    (&["tsp"], ConvDim::Volume, 0.003_785_411_784 / 768.0, ConvPre::No),
+    (&["tspm"], ConvDim::Volume, 5e-6, ConvPre::No),
+    (&["tbs"], ConvDim::Volume, 0.003_785_411_784 / 256.0, ConvPre::No),
+    (&["oz"], ConvDim::Volume, 0.003_785_411_784 / 128.0, ConvPre::No),
+    (&["cup"], ConvDim::Volume, 0.003_785_411_784 / 16.0, ConvPre::No),
+    (&["pt", "us_pt"], ConvDim::Volume, 0.003_785_411_784 / 8.0, ConvPre::No),
+    (&["uk_pt"], ConvDim::Volume, 0.000_568_261_25, ConvPre::No),
+    (&["qt"], ConvDim::Volume, 0.003_785_411_784 / 4.0, ConvPre::No),
+    (&["uk_qt"], ConvDim::Volume, 0.001_136_522_5, ConvPre::No),
+    (&["gal"], ConvDim::Volume, 0.003_785_411_784, ConvPre::No),
+    (&["uk_gal"], ConvDim::Volume, 0.004_546_09, ConvPre::No),
+    (&["m3"], ConvDim::Volume, 1.0, ConvPre::Si(3)),
+    (&["mi3"], ConvDim::Volume, 1_609.344 * 1_609.344 * 1_609.344, ConvPre::No),
+    (&["Nmi3"], ConvDim::Volume, 1_852.0 * 1_852.0 * 1_852.0, ConvPre::No),
+    (&["yd3"], ConvDim::Volume, 0.914_4 * 0.914_4 * 0.914_4, ConvPre::No),
+    (&["ft3"], ConvDim::Volume, 0.304_8 * 0.304_8 * 0.304_8, ConvPre::No),
+    (&["in3"], ConvDim::Volume, 0.025_4 * 0.025_4 * 0.025_4, ConvPre::No),
+    (&["ang3"], ConvDim::Volume, 1e-30, ConvPre::Si(3)),
+    (&["ly3"], ConvDim::Volume,
+        9_460_730_472_580_800.0 * 9_460_730_472_580_800.0 * 9_460_730_472_580_800.0, ConvPre::No),
+    (&["Picapt3", "Pica3"], ConvDim::Volume,
+        (0.025_4 / 72.0) * (0.025_4 / 72.0) * (0.025_4 / 72.0), ConvPre::No),
+    (&["barrel"], ConvDim::Volume, 0.158_987_294_928, ConvPre::No),
+    (&["bushel"], ConvDim::Volume, 0.035_239_070_166_88, ConvPre::No),
+    (&["MTON"], ConvDim::Volume, 1.132_673_863_68, ConvPre::No),
+    (&["GRT", "regton"], ConvDim::Volume, 2.831_684_659_2, ConvPre::No),
+    // 面积（基准 m²）
+    (&["m2"], ConvDim::Area, 1.0, ConvPre::Si(2)),
+    (&["ha"], ConvDim::Area, 10_000.0, ConvPre::No),
+    (&["ar"], ConvDim::Area, 100.0, ConvPre::Si(1)),
+    (&["ft2"], ConvDim::Area, 0.304_8 * 0.304_8, ConvPre::No),
+    (&["in2"], ConvDim::Area, 0.025_4 * 0.025_4, ConvPre::No),
+    (&["yd2"], ConvDim::Area, 0.914_4 * 0.914_4, ConvPre::No),
+    (&["mi2"], ConvDim::Area, 1_609.344 * 1_609.344, ConvPre::No),
+    (&["Nmi2"], ConvDim::Area, 1_852.0 * 1_852.0, ConvPre::No),
+    (&["ang2"], ConvDim::Area, 1e-20, ConvPre::Si(2)),
+    (&["ly2"], ConvDim::Area,
+        9_460_730_472_580_800.0 * 9_460_730_472_580_800.0, ConvPre::No),
+    (&["Picapt2", "Pica2"], ConvDim::Area, (0.025_4 / 72.0) * (0.025_4 / 72.0), ConvPre::No),
+    (&["uk_acre"], ConvDim::Area, 4_046.856_422_4, ConvPre::No),
+    (&["us_acre"], ConvDim::Area, 4_046.872_609_874_252, ConvPre::No),
+    (&["Morgen"], ConvDim::Area, 2_500.0, ConvPre::No),
+    // 信息（基准 bit）
+    (&["bit"], ConvDim::Information, 1.0, ConvPre::Bin),
+    (&["byte"], ConvDim::Information, 8.0, ConvPre::Bin),
+    // 速度（基准 m/s）
+    (&["m/s", "m/sec"], ConvDim::Speed, 1.0, ConvPre::Si(1)),
+    (&["m/h", "m/hr"], ConvDim::Speed, 1.0 / 3_600.0, ConvPre::Si(1)),
+    (&["mph"], ConvDim::Speed, 1_609.344 / 3_600.0, ConvPre::No),
+    (&["kn"], ConvDim::Speed, 1_852.0 / 3_600.0, ConvPre::No),
+    (&["admkn"], ConvDim::Speed, 6_080.0 * 0.304_8 / 3_600.0, ConvPre::No),
+];
+
+/// CONVERT 的 SI 前缀（顺序影响歧义前缀解析，与 GridCraft 一致）。
+const CONV_SI_PREFIXES: &[(&str, f64)] = &[
+    ("da", 1e1), ("Y", 1e24), ("Z", 1e21), ("E", 1e18), ("P", 1e15), ("T", 1e12),
+    ("G", 1e9), ("M", 1e6), ("k", 1e3), ("h", 1e2), ("e", 1e1), ("d", 1e-1),
+    ("c", 1e-2), ("m", 1e-3), ("u", 1e-6), ("n", 1e-9), ("p", 1e-12), ("f", 1e-15),
+    ("a", 1e-18), ("z", 1e-21), ("y", 1e-24),
+];
+
+/// CONVERT 的二进制前缀。
+const CONV_BIN_PREFIXES: &[(&str, f64)] = &[
+    ("ki", 1_024.0), ("Mi", 1_048_576.0), ("Gi", 1_073_741_824.0),
+    ("Ti", 1_099_511_627_776.0), ("Pi", 1_125_899_906_842_624.0),
+    ("Ei", 1_152_921_504_606_846_976.0), ("Zi", 1_180_591_620_717_411_303_424.0),
+    ("Yi", 1_208_925_819_614_629_174_706_176.0),
+];
+
+fn conv_find_unit(name: &str) -> Option<&'static (&'static [&'static str], ConvDim, f64, ConvPre)> {
+    CONV_UNITS.iter().find(|(names, _, _, _)| names.contains(&name))
+}
+
+/// 解析 CONVERT 单位名 →（维度、系数、前缀乘数、组首名）；精确命中优先于前缀。
+fn conv_resolve(name: &str) -> Option<(ConvDim, f64, f64, &'static str)> {
+    let name = name.replace("^2", "2").replace("^3", "3");
+    if let Some((names, dim, factor, _)) = conv_find_unit(&name) {
+        return Some((*dim, *factor, 1.0, names[0]));
+    }
+    for (p, f) in CONV_BIN_PREFIXES {
+        if let Some(rest) = name.strip_prefix(p) {
+            if let Some((names, dim, factor, ConvPre::Bin)) = conv_find_unit(rest) {
+                return Some((*dim, *factor, *f, names[0]));
+            }
+        }
+    }
+    for (p, f) in CONV_SI_PREFIXES {
+        if let Some(rest) = name.strip_prefix(p) {
+            if let Some((names, dim, factor, pre)) = conv_find_unit(rest) {
+                match pre {
+                    ConvPre::Si(pow) => return Some((*dim, *factor, f.powi(*pow), names[0])),
+                    ConvPre::Bin => return Some((*dim, *factor, *f, names[0])),
+                    ConvPre::No => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+fn conv_to_kelvin(name: &str, x: f64) -> f64 {
+    match name {
+        "C" | "cel" => x + 273.15,
+        "F" | "fah" => (x - 32.0) * 5.0 / 9.0 + 273.15,
+        "Rank" => x * 5.0 / 9.0,
+        "Reau" => x * 1.25 + 273.15,
+        _ => x,
+    }
+}
+
+fn conv_from_kelvin(name: &str, k: f64) -> f64 {
+    match name {
+        "C" | "cel" => k - 273.15,
+        "F" | "fah" => (k - 273.15) * 9.0 / 5.0 + 32.0,
+        "Rank" => k * 9.0 / 5.0,
+        "Reau" => (k - 273.15) / 1.25,
+        _ => k,
+    }
+}
+
+/// v0.421 CONVERT(number, from_unit, to_unit)：未知单位或跨维度 #N/A，温度走开尔文中转。
+fn eval_convert(args: &[Arg]) -> Val {
+    let x = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+    let from = args.get(1).map(|a| a.scalar().text()).unwrap_or_default();
+    let to = args.get(2).map(|a| a.scalar().text()).unwrap_or_default();
+    let (fdim, ffac, fmul, fname) = match conv_resolve(&from) {
+        Some(v) => v, None => return Val::Err("#N/A".into()),
+    };
+    let (tdim, tfac, tmul, tname) = match conv_resolve(&to) {
+        Some(v) => v, None => return Val::Err("#N/A".into()),
+    };
+    if fdim != tdim {
+        return Val::Err("#N/A".into());
+    }
+    if fdim == ConvDim::Temperature {
+        if fname == tname && fmul == tmul {
+            return Val::Num(x);
+        }
+        let k = conv_to_kelvin(fname, x * fmul);
+        return Val::Num(conv_from_kelvin(tname, k) / tmul);
+    }
+    Val::Num(x * ffac * fmul / (tfac * tmul))
 }
 
 /// SUMIF/COUNTIF 的条件判定：支持 > >= < <= <> = 与裸值相等。
@@ -6817,7 +7170,10 @@ fn finance_day_count(basis: i32, settlement: f64, maturity: f64) -> Option<(f64,
             if start_last { sd = 30; }
             if basis == 0 && start_last && ed == 31 { ed = 30; }
             else if ed == 31 { ed = 30; }
-            ((my - sy) as f64 * 360.0 + (mm - sm) as f64 * 30.0 + (ed - sd) as f64)
+            // v0.421：跨月/跨年时 mm<sm、ed<sd 合法（如 2007-11-11→2008-4-13），
+            // 必须用有符号差，否则 u32 下溢 panic。
+            (((my as i64 - sy as i64) * 360 + (mm as i64 - sm as i64) * 30
+                + (ed as i64 - sd as i64)) as f64)
         }
         1 | 2 | 3 => (maturity.floor() - settlement.floor()),
         _ => return None,
@@ -6830,6 +7186,14 @@ fn finance_day_count(basis: i32, settlement: f64, maturity: f64) -> Option<(f64,
         _ => return None,
     };
     Some((days, year_days))
+}
+
+/// v0.421：财务函数的年份比例（起点>=终点按 0 计），供 AMORLINC/AMORDEGRC 首期折算。
+fn finance_year_frac(basis: i32, start: f64, end: f64) -> Option<f64> {
+    if end <= start {
+        return Some(0.0);
+    }
+    finance_day_count(basis, start, end).map(|(days, year_days)| days / year_days)
 }
 
 /// 以原始锚定日/月末标志平移，避免 31 日或月末到期债券逐期回溯时日期漂移。
@@ -11482,7 +11846,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "DGET", "DSUM", "DAVERAGE", "DCOUNT", "DCOUNTA", "DMAX", "DMIN", "SUBTOTAL", "AGGREGATE", "ISOWEEKNUM",
         "STDEVA", "STDEVPA", "VARA", "VARPA", "Z.TEST", "T.TEST", "F.TEST", "CHISQ.TEST", "XMATCH", "WEIBULL.INV",
         "PERCENTOF", "SINPI", "COSPI", "TANPI", "COMBINA", "PERMUTATIONA", "STEYX", "SKEW.P", "KURT.P", "ENCODEURL",
-        "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP", "BETAINV", "CHITEST", "FTEST", "TTEST", "ZTEST"
+        "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP", "BETAINV", "CHITEST", "FTEST", "TTEST", "ZTEST",
+        "CONCATENATE", "TRUE", "FALSE", "TINV", "FINV", "GAMMALN.PRECISE", "PRICEMAT", "AMORLINC", "AMORDEGRC", "CONVERT"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -14931,9 +15296,10 @@ mod tests {
         assert!(close(ev("F.DIST.RT(F.INV.RT(0.05,5,10),5,10)").as_num(), 0.05));
         assert_eq!(ev("F.DIST(-1,5,10,TRUE)"), Val::Err("#NUM!".into()));
 
-        // t 逆分布：单尾按左尾概率，双尾按两侧总概率
+        // t 逆分布：单尾按左尾概率，双尾按两侧总概率（v0.421 修正 T.INV.2T 双尾语义）
         assert!(close(ev("T.DIST(T.INV(0.05,10),10,TRUE)").as_num(), 0.05));
-        assert!(close(ev("2*T.DIST.RT(T.INV.2T(0.05,10),10)").as_num(), 0.1));
+        assert!(close(ev("2*T.DIST.RT(T.INV.2T(0.05,10),10)").as_num(), 0.05));
+        assert!(close(ev("T.INV.2T(0.546449,60)").as_num(), 0.606533076));
         assert!(close(ev("T.INV(0.5,10)").as_num(), 0.0));
         assert_eq!(ev("T.INV.2T(1,10)"), Val::Err("#NUM!".into()));
 
@@ -15506,5 +15872,84 @@ mod tests {
         assert_eq!(ev("FTEST(I1:I5,J1:J5,2)"), Val::Err("#VALUE!".into()));
         assert!(close(ev("CHITEST(H1:H3,H4:H6)").as_num(), (-5.0_f64).exp()));
         assert_eq!(ev("CHITEST(H1:H3,H4:H5)"), Val::Err("#N/A".into()));
+    }
+
+    /// v0.421：兼容旧名（TINV/FINV/GAMMALN.PRECISE/CONCATENATE）、逻辑常量、
+    /// 到期日债券 PRICEMAT、法式折旧 AMORLINC/AMORDEGRC 与单位换算 CONVERT。
+    #[test]
+    fn eval_compat_phase19() {
+        let s = session(vec![]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        // 逻辑常量：无参返回布尔，带参 #VALUE!；裸字面量不受影响。
+        assert_eq!(ev("TRUE()"), Val::Bool(true));
+        assert_eq!(ev("FALSE()"), Val::Bool(false));
+        assert_eq!(ev("TRUE(1)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FALSE(0)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("IF(TRUE(),1,2)"), Val::Num(1.0));
+        assert_eq!(ev("TRUE"), Val::Bool(true));
+
+        // CONCATENATE：目录补注册后与 CONCAT 同义（数字/逻辑按文本转换拼接）。
+        assert_eq!(ev("CONCATENATE(\"a\",1,TRUE)"), Val::Str("a1TRUE".into()));
+        assert_eq!(ev("CONCATENATE(\"x\",\"y\")"), Val::Str("xy".into()));
+
+        // 统计兼容旧名：TINV=双尾 t 反函数、FINV=F 右尾反函数、GAMMALN.PRECISE=GAMMALN。
+        assert_eq!(ev("TINV(0.054644927,10)"), ev("T.INV.2T(0.054644927,10)"));
+        assert!(close(ev("2.0*T.DIST.RT(TINV(0.054644927,10),10)").as_num(), 0.054644927));
+        assert_eq!(ev("FINV(0.4,4,6)"), ev("F.INV.RT(0.4,4,6)"));
+        assert_eq!(ev("TINV(0,10)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("FINV(-0.1,4,6)"), Val::Err("#NUM!".into()));
+        assert!(close(ev("GAMMALN.PRECISE(4)").as_num(), 6.0f64.ln()));
+        assert_eq!(ev("GAMMALN.PRECISE(0)"), Val::Err("#NUM!".into()));
+
+        // PRICEMAT 微软样例（basis 0 省略与显式一致）：到期现金流贴现后扣除应计利息。
+        // 公式精确值 99.9844989，微软文档显示 99.984497（6 位小数显示舍入差 1.9e-6），
+        // 结构性偏差（如日数差一天）量级为 1e-2，故用 2e-6 容差。
+        let pricemat = ev("PRICEMAT(DATE(2008,2,15),DATE(2008,4,13),DATE(2007,11,11),0.061,0.061)").as_num();
+        assert!((pricemat - 99.984497).abs() < 2e-6, "PRICEMAT sample = {pricemat}");
+        let pricemat0 = ev("PRICEMAT(DATE(2008,2,15),DATE(2008,4,13),DATE(2007,11,11),0.061,0.061,0)").as_num();
+        assert!((pricemat0 - pricemat).abs() < 1e-12);
+        assert_eq!(ev("PRICEMAT(DATE(2008,4,13),DATE(2008,2,15),DATE(2007,11,11),0.061,0.061)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("PRICEMAT(DATE(2008,2,15),DATE(2008,4,13),DATE(2008,2,20),0.061,0.061)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("PRICEMAT(DATE(2008,2,15),DATE(2008,4,13),DATE(2007,11,11),-0.06,0.06)"), Val::Err("#NUM!".into()));
+
+        // AMORLINC 微软样例：首期按 134/366 折算、中间满额、末期补齐、超寿命期 0。
+        assert!(close(ev("AMORLINC(2400,DATE(2008,8,19),DATE(2008,12,31),300,0,0.15,1)").as_num(), 360.0 * 134.0 / 366.0));
+        assert!(close(ev("AMORLINC(2400,DATE(2008,8,19),DATE(2008,12,31),300,1,0.15,1)").as_num(), 360.0));
+        assert!(close(ev("AMORLINC(2400,DATE(2008,8,19),DATE(2008,12,31),300,6,0.15,1)").as_num(), 2100.0 - 360.0 * 134.0 / 366.0 - 5.0 * 360.0));
+        assert!(close(ev("AMORLINC(2400,DATE(2008,8,19),DATE(2008,12,31),300,7,0.15,1)").as_num(), 0.0));
+        assert_eq!(ev("AMORLINC(2400,DATE(2008,12,31),DATE(2008,8,19),300,1,0.15,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("AMORLINC(-1,DATE(2008,8,19),DATE(2008,12,31),300,1,0.15,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("AMORLINC(2400,DATE(2008,8,19),DATE(2008,12,31),2500,1,0.15,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("AMORLINC(2400,DATE(2008,8,19),DATE(2008,12,31),300,1,0,1)"), Val::Err("#NUM!".into()));
+
+        // AMORDEGRC 微软样例（寿命 6.67 年 → 系数 2.5，r=0.375）：首期 330、满期 776/485。
+        assert!(close(ev("AMORDEGRC(2400,DATE(2008,8,19),DATE(2008,12,31),300,0,0.15,1)").as_num(), 330.0));
+        assert!(close(ev("AMORDEGRC(2400,DATE(2008,8,19),DATE(2008,12,31),300,1,0.15,1)").as_num(), 776.0));
+        assert!(close(ev("AMORDEGRC(2400,DATE(2008,8,19),DATE(2008,12,31),300,2,0.15,1)").as_num(), 485.0));
+        // 倒数第二期与最后一期对半分摊剩余可折旧额，其后各期为 0。
+        assert!(close(ev("AMORDEGRC(2400,DATE(2008,8,19),DATE(2008,12,31),300,6,0.15,1)").as_num(), 158.0));
+        assert_eq!(ev("AMORDEGRC(2400,DATE(2008,8,19),DATE(2008,12,31),300,7,0.15,1)"), Val::Num(0.0));
+        // 微软系数表：寿命 0~3 与 4~5 年之间 #NUM!；3~4 年 1.5、5~6 年 2 可正常计算。
+        assert_eq!(ev("AMORDEGRC(2400,DATE(2008,8,19),DATE(2008,12,31),300,1,0.5,1)"), Val::Err("#NUM!".into()));
+        assert_eq!(ev("AMORDEGRC(2400,DATE(2008,8,19),DATE(2008,12,31),300,1,2/9,1)"), Val::Err("#NUM!".into()));
+        assert!(ev("AMORDEGRC(2400,DATE(2008,8,19),DATE(2008,12,31),300,1,1/3,1)").as_num().is_finite());
+        assert!(ev("AMORDEGRC(2400,DATE(2008,8,19),DATE(2008,12,31),300,1,1/5.5,1)").as_num().is_finite());
+
+        // CONVERT：质量/长度/时间/面积/信息与温度换算，未知单位与跨维度 #N/A。
+        assert!(close(ev("CONVERT(1,\"lbm\",\"kg\")").as_num(), 0.45359237));
+        assert!(close(ev("CONVERT(100,\"km\",\"mi\")").as_num(), 62.13711922373337));
+        assert!(close(ev("CONVERT(1,\"mi\",\"km\")").as_num(), 1.609344));
+        assert!(close(ev("CONVERT(1,\"day\",\"hr\")").as_num(), 24.0));
+        assert!(close(ev("CONVERT(1,\"km2\",\"ha\")").as_num(), 100.0));
+        assert!(close(ev("CONVERT(0,\"C\",\"F\")").as_num(), 32.0));
+        assert!(close(ev("CONVERT(100,\"C\",\"F\")").as_num(), 212.0));
+        assert!(close(ev("CONVERT(1,\"K\",\"C\")").as_num(), -272.15));
+        assert!(close(ev("CONVERT(64,\"bit\",\"byte\")").as_num(), 8.0));
+        assert_eq!(ev("CONVERT(1,\"m\",\"s\")"), Val::Err("#N/A".into()));
+        assert_eq!(ev("CONVERT(1,\"foo\",\"m\")"), Val::Err("#N/A".into()));
+        assert_eq!(ev("CONVERT(1,\"mi\",\"kmi\")"), Val::Err("#N/A".into()));
     }
 }
