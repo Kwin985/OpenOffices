@@ -2062,6 +2062,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：FILTERXML 的多节点结果因本引擎无动态数组只取首个（GridCraft 为 #VALUE! 桩，此处超出其覆盖）；XPath 不支持 `|`、`..`、`following-sibling` 等轴、算术/字符串函数（`contains`/`count` 等按无效 XPath #VALUE!）；XML 未做 DTD 实体展开与字符编码转换（输入按 UTF-8 字符串），命名空间匹配按 local name 宽松比较；INFO 的 directory/origin 为固定值（不读真实工作目录与滚动位置），numfile 只计当前工作簿；HYPERLINK 不落超链接对象只返回显示值；Cube/WEBSERVICE 为桩，行为对齐 Excel 无连接/无网络与 GridCraft。
 - **守卫**：新增 Rust 单测 `eval_info_matrix_web_phase22` 与 44 条 CLI 增量断言（含独立矩阵夹具），覆盖 2×2/3×3/奇异/标量/非方阵/空格/文本/错误传播、FILTERXML 正反例（菜单样例、属性与条件谓词、last()/position()、通配、text()、实体、CDATA、声明/DOCTYPE、命名空间合法与非法前缀、无效 XML/XPath、无匹配）、INFO 七键与未知键、HYPERLINK 类型口径、WEBSERVICE 与 Cube 参数个数/#N/A；Rust 260 passed+15ig，CLI 1362/1362（1318+44），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 68.3s；docx 保真 129.6s；pptx 111.7s；docx 往返 112.6s、xlsx 95.2s、ODS 165.5s、Rust 7.9s、命令层 187.9s；首轮同机高负载下 tsc spawn error（330.4s）与 docx 保真外层 1800s 超时，单独复跑两红项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 八十、v0.425：FORECAST.ETS 族——AAA 指数平滑、季节检测与预测区间（方向 68）
+
+- **落地**：补 `FORECAST.ETS`/`FORECAST.ETS.CONFINT`/`FORECAST.ETS.SEASONALITY`/`FORECAST.ETS.STAT`，函数 472→476，命令 51 条不变，零新依赖；补齐 GridCraft 差集中最后一组可落地函数（剩余 30 枚动态数组/LAMBDA 族因本引擎无动态数组不做）。
+- **实现**：ETS(A,A,A) 状态空间模型（加性误差/趋势/季节，分量形式 `ŷ_t = l_{t−1}+b_{t−1}+s_{t−m}`、`l_t = l_{t−1}+b_{t−1}+αe_t`、`b_t = b_{t−1}+αβe_t`、`s_t = s_{t−m}+γe_t`）：初始状态按 Hyndman 2008 §2.6.1（经典分解中心移动平均求季节指数，不足两季用直线残差按位置归并；前 10 个去季节值直线拟合得水平/趋势）；α/β/γ∈[0,1] 5³ 粗网格 + Nelder-Mead 单纯形（盒约束、400 迭代、1e−12/1e−7 停机）最小化一步误差平方和。时间轴：等距数值步长或整日日期自然月步进（同日/月末锚定、gcd 定步长）；重复时间戳按 aggregation（0/1 均值、2 COUNT、3 COUNTA、4 MAX、5 MEDIAN、6 MIN、7 SUM）归并；缺值点默认线性插补、data_completion=0 补零，缺值超 30% 或跨度 ≥200000 点 #NUM!，尺寸不等 #N/A。季节检测：去趋势自相关最高局部峰（>2/√n，滞后 ≤ min(n/2, 8760)），seasonality 0 关闭/1 或缺省自动/2~8760 固定。CONFINT 半宽 z·σ_h（σ_h² = SSE/n·(1+Σ(α+αβj+γ·[j mod m=0])²)，level 缺省 0.95）；STAT：1~3 α/β/γ、4 MASE（朴素均值 0 时 #DIV/0!）、5 SMAPE、6 MAE、7 RMSE、8 步长。
+- **诚实边界**：Excel 未公开优化器，噪声序列的拟合参数与预测末位可与 Excel 不同（无噪直线/精确周期序列两边精确：直线第 25 点 53、季节第 27 点 64）；仅加性 AAA，无阻尼趋势/乘性季节/异常值处理；仅 1900 日期系统；月度轴要求整日日期；去趋势自相关为 O(n·min(n/2, 8760)) 直接求和未做 FFT（与 GridCraft 同口径）；MASE 只按单序列朴素基准。
+- **守卫**：新增 Rust 单测 `eval_forecast_ets_phase23` 与 35 条 CLI 增量断言（独立 ETS 夹具：直线 1..20、季节 24 点、月度日期 2024-01~2025-12、缺值/中段空格、重复时间戳、带噪 48 点、倒序输入）；Rust **261 passed+15ig**，CLI **1397/1397（1362+35）**，check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 73.2s；docx 保真 117.9s；pptx 117.4s；docx 往返 118.0s、xlsx 82.5s、ODS 92.9s、Rust 5.4s、命令层 181.1s；首轮同机高负载下干净树 tsc spawn error（333.1s），单独复跑 `pnpm check:clean` 通过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 七十二、v0.417：数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数（方向 60）
 
 - **落地**：补 `DGET`/`DSUM`/`DAVERAGE`/`DCOUNT`/`DCOUNTA`/`DMAX`/`DMIN`、`SUBTOTAL`、`AGGREGATE`、`ISOWEEKNUM`，函数 390→400，命令 51 条不变。

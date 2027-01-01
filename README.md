@@ -11055,6 +11055,17 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.425 —— 对标 GridCraft 方向 68：FORECAST.ETS 族（AAA 指数平滑、季节检测与预测区间）（本轮不占版本号）
+
+本轮补 4 枚时间序列预测函数，函数 472 → 476（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`，零新依赖。补齐 GridCraft 函数差集中最后一组可落地函数（其余 30 枚为动态数组/LAMBDA 族，本引擎无动态数组按既定口径不做）。
+
+- **模型**：`FORECAST.ETS`/`FORECAST.ETS.CONFINT`/`FORECAST.ETS.SEASONALITY`/`FORECAST.ETS.STAT` 共性为 ETS(A,A,A) 状态空间模型（加性误差/趋势/季节，Hyndman/Koehler/Ord/Snyder 2008 分量形式）：`ŷ_t = l_{t−1} + b_{t−1} + s_{t−m}`、`e_t = y_t − ŷ_t`、`l_t = l_{t−1} + b_{t−1} + α·e_t`、`b_t = b_{t−1} + α·β·e_t`、`s_t = s_{t−m} + γ·e_t`。初始状态按书 §2.6.1 启发式：季节指数取前几个季节的经典分解（中心移动平均；不足两季时用直线残差按位置归并），水平/趋势由前 10 个去季节值直线拟合。α、β、γ∈[0,1] 先 5³ 粗网格再 Nelder-Mead 单纯形（盒约束、400 次迭代、收敛阈值 1e−12/1e−7），目标为一步向前误差平方和；无季节时只有 α/β 两维。
+- **时间轴与数据整理**：values/timeline 长度不等 #N/A；长度超 200000 点或补齐后跨度 ≥200000 #NUM!；等距数值步长（允许 ≤30% 缺值，超过 #NUM!）或整日日期按自然月步进（全在同一「几号」或全在月末，步长取月份差的 gcd）；重复时间戳按 aggregation 归并（0/1 均值、2 COUNT、3 COUNTA、4 MAX、5 MEDIAN、6 MIN、7 SUM）；缺值点默认按已知邻点线性插补、data_completion=0 补零；时间戳与值同为真空的整行忽略，文本时间戳/值 #VALUE!，单元格错误沿错误码传播；目标早于末点 #NUM!，介于两步之间按小数步线性插值，结果非有限 #NUM!。
+- **季节检测**：线性去趋势后的自相关，取 2/√n 白噪声阈值之上的最高局部峰（滞后 ≤ min(n/2, 8760)）；seasonality 缺省或 1 自动检测、0 关闭、2~8760 固定，其余 #NUM!。
+- **四枚口径**：`FORECAST.ETS` 返回 h 步点预测；`FORECAST.ETS.CONFINT` 返回半宽 `z_{(1+level)/2}·σ_h`，其中 σ_h² = (SSE/n)·(1 + Σ_{j=1}^{h−1}(α + αβj + γ·[j mod m=0])²)，level 缺省 0.95、须在 (0,1) 内否则 #NUM!；`FORECAST.ETS.SEASONALITY` 返回检测到的季节长度（无季节为 0）；`FORECAST.ETS.STAT` 按 statistic_type 返回 1 α、2 β、3 γ、4 MASE（一步误差均值 / 相邻差绝对值均值，均值 0 时 #DIV/0!）、5 SMAPE（只计分母非零点）、6 MAE、7 RMSE、8 时间轴步长，类型须在 1~8 否则 #NUM!。四枚各按最小/最大实参校验，越界 #VALUE!。
+- **诚实边界**：Excel 未公开其优化器，噪声数据上拟合参数与预测末位可与 Excel 不同（无噪直线/精确周期序列两边都给精确值：直线第 25 点外推 53、季节序列第 27 点 64 精确）；只做加性 AAA，无阻尼趋势、乘性季节与自动异常值处理；只支持 1900 日期系统（本引擎无 1904 系统）；月度轴要求整日日期，带小数的序列走数值步长（非等距则 #NUM!）；季节检测为 O(n·min(n/2, 8760)) 直接互相关，未做 FFT（与 GridCraft 同口径）；MASE 只按单序列朴素基准计算，不涉及交叉验证模式。
+- **守卫**：新增 Rust 单测 `eval_forecast_ets_phase23` 与 35 条 CLI 增量断言（独立 ETS 夹具：直线/季节/月度日期/缺值插补/重复时间戳/带噪序列/倒序输入）；`cargo test --lib` **261 passed + 15 ignored**；`test-sheet-cli.mjs` **1397/1397（1362+35）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 73.2s、docx 保真 117.9s、pptx 117.4s、docx 往返 118.0s、xlsx 82.5s、ODS 92.9s、Rust 5.4s、命令层 181.1s；首轮同机高负载下干净树 tsc spawn error（333.1s），单独复跑 `pnpm check:clean` 通过后重跑门禁全绿；五本账复位均通过）。函数目录 472→476，五本账 md5 未动，版本四枚仍 0.356.0。
+
 ## 发行说明：v0.424 —— 对标 GridCraft 方向 67：信息/矩阵/XML XPath 与 Cube 族（本轮不占版本号）
 
 本轮补 12 枚函数，函数 460 → 472（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
