@@ -2048,6 +2048,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：字节模型不含日语环境特判（ja 下 `\`/`€` 计 2 字节）与半角片假名按 CP932 计 1 字节的细分；SEARCH 族与既有 SEARCH 一致不含通配符；REPLACEB 越界守卫按 LO 口径，比字符版 REPLACE 严格；ODDLPRICE/ODDLYIELD 无效日期与 PRICEMAT 同按 #NUM!（微软文档写 #VALUE!，沿本项目债券族既有口径）。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_text_bytes_oddl_phase20` 与 37 条 CLI 增量断言，覆盖 B 族半字节空格惯例、字节窗不完整字符跳过、百科样例 FINDB("爱好者","电脑爱好者")=5、ECMA.CEILING 与 CEILING 双向同义及微软样例、ODDL 双官方样例与日期顺序/参数边界；Rust 258 passed+15ig，CLI 1255/1255（1218+37），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 48.8s；docx 保真 78.0s；pptx 87.1s；docx 往返 79.5s、xlsx 114.4s、ODS 69.1s、Rust 4.9s、命令层 128.2s；首轮同机高负载下 tsc spawn error（306.9s）与 docx 保真外层 1800s 超时（脚本本体 16.4s 已完成且 md5 与基线一致），单独复跑两红项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 七十八、v0.423：全半角转换、泰文泰铢、注音、欧元换算与正则族（方向 66）
+
+- **落地**：补 `ASC`/`JIS`/`DBCS`/`BAHTTEXT`/`PHONETIC`/`USDOLLAR`/`EUROCONVERT`/`REGEXTEST`/`REGEXEXTRACT`/`REGEXREPLACE`，函数 450→460，命令 51 条不变。
+- **实现**：ASC/JIS/DBCS 按真实 Unicode 映射（GridCraft 是恒等桩）：全角拉丁/符号 U+FF01–FF5E ↔ ASCII ±0xFEE0、全角空格 ↔ 半角空格、片假名与 CJK 标点（、。「」・ー）查表互转，濁音/半濁音拆成基底假名+゛/゜（ヴ=ｳﾞ、ヶ→ｹ），半角+记号序列合并回全角，全半角往返无损。BAHTTEXT 泰文拼写：六位一组追加ล้าน（10^12=หนึ่งล้านล้าน）、十位 1 省略หนึ่ง、2 用ยี่สิบ、组尾 1 且高位有值读เอ็ด，四舍五入到萨当（半数远离零），整铢收尾ถ้วน、负数前缀ลบ、零读ศูนย์บาทถ้วน（微软样例 1234 位级一致）。PHONETIC 无 furigana 存储，按 Excel 无注音口径返回文本、区域按行优先拼接。USDOLLAR=DOLLAR 固定美元格式（$ 前缀、负数括号）。EUROCONVERT 21 币不可撤销固定汇率（含 CYP/MTL/EEK/LVL/LTL/SKK/HRK），源→欧元→目标；full_precision=TRUE 跳过目标币显示位舍入；三角精度 ≥3 仅对双非欧转换的中间欧元值舍 n 位有效数字（微软口径；GridCraft 只判源币侧）。REGEX 族经 regex crate（RE2）：case_sensitivity 0=区分（默认）/1=不区分、其它 #VALUE!；REGEXTEST 返回布尔；REGEXEXTRACT return_mode 0=首个匹配、1=全部、2=首个匹配捕获组（多匹配/多捕获组因无动态数组返回 #VALUE!，单元素数组按标量，无匹配 #N/A）；REGEXREPLACE occurrence 0/缺省替换全部、正 n 第 n 个、负数从末尾数、实例不存在返回原文本，replacement 支持 $n 引用（微软样例 SoniaBrown→"Brown, Sonia"）。
+- **诚实边界**：正则引擎为 RE2，不支持 PCRE2 的反向引用与环视断言（模式编译失败返回 #VALUE!）；EXTRACT 数组返回模式只保留标量子集；ASC/JIS 未做 ja 环境特判（`\`/`€` 在 ja 下有全角映射）；PHONETIC 数字单元格返回数字文本（与 GridCraft 同口径）；BAHTTEXT 数字文本参数按 Excel 口径强转、非数字文本 #VALUE!。regex 1.13 由传递依赖提为直接依赖，Cargo.lock 版本 1.13.2 不变、仅 +1 行依赖清单。
+- **守卫**：新增 Rust 单测 `eval_text_locale_phase21` 与 63 条 CLI 增量断言，覆盖微软 ASC/JIS 样例（ＥＸＣＥＬ/全角空格）、濁音拆合往返无损、BAHTTEXT 微软样例与ล้าน分组/萨当舍入、EUROCONVERT 显示位/三角精度/非欧币错误码、REGEX 三枚的微软样例/大小写开关/occurrence 正负/非法模式；Rust 259 passed+15ig，CLI 1318/1318（1255+63），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 52.9s；docx 保真 64.9s；pptx 67.3s；docx 往返 68.3s、xlsx 55.3s、ODS 57.3s、Rust 4.6s、命令层 108.3s；首轮同机高负载下 tsc spawn error（314.4s）与 docx 保真/ODS 往返双 1800s 外层超时，单独复跑三红项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 七十二、v0.417：数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数（方向 60）
 
 - **落地**：补 `DGET`/`DSUM`/`DAVERAGE`/`DCOUNT`/`DCOUNTA`/`DMAX`/`DMIN`、`SUBTOTAL`、`AGGREGATE`、`ISOWEEKNUM`，函数 390→400，命令 51 条不变。

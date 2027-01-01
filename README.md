@@ -11055,6 +11055,19 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.423 —— 对标 GridCraft 方向 66：全半角转换、泰文泰铢、注音、欧元换算与正则族（本轮不占版本号）
+
+本轮补 10 枚函数，函数 450 → 460（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **全半角转换**：`ASC`/`JIS`/`DBCS` 按真实 Unicode 映射实现（GridCraft 是恒等桩）：ASC 全角拉丁/符号（U+FF01–FF5E）走 −0xFEE0 平移、全角空格→半角空格、片假名与 CJK 标点（、。「」・ー）查表转半角，濁音/半濁音拆成基底假名+゛/゜（ヴ=ｳﾞ、ヶ→ｹ）；JIS/DBCS 反向，半角+゛゜序列合并为濁音/半濁音全角；全半角往返无损（微软样例 ASC("ＥＸＣＥＬ")="EXCEL"、ASC("　")=" "）。
+- **泰文泰铢**：`BAHTTEXT` 泰文拼写：六位一组追加ล้าน（10^12 读หนึ่งล้านล้าน）、十位 1 省略หนึ่ง、2 用ยี่สิบ、组尾 1 且高位有值读เอ็ด；四舍五入到萨当（半数远离零），整铢收尾ถ้วน、负数前缀ลบ、零读ศูนย์บาทถ้วน；微软样例 BAHTTEXT(1234) 位级一致；非数字文本 #VALUE!（数字文本按 Excel 口径强转）。
+- **注音**：`PHONETIC` 本引擎不存储 furigana 数据，按 Excel 无注音口径返回单元格文本本身，区域引用按行优先拼接、错误沿错误码传播。
+- **固定美元**：`USDOLLAR` 与 DOLLAR 同格式（$ 前缀、负数括号、千分位），并入既有 FIXED/DOLLAR 分支。
+- **欧元换算**：`EUROCONVERT` 21 币不可撤销固定汇率（含 2004~2011 年加入欧元区的 CYP/MTL/EEK/LVL/LTL/SKK/HRK），源→欧元→目标；full_precision=TRUE 跳过目标币显示位舍入；三角精度 ≥3 时仅对双非欧转换的中间欧元值舍 n 位有效数字（微软口径：需要三角转换时才舍入；GridCraft 只判源币侧）。
+- **正则族**：`REGEXTEST`/`REGEXEXTRACT`/`REGEXREPLACE` 经 regex crate（RE2，覆盖 Excel 文档 PCRE2 风格列出的全部令牌；无反向引用/环视）：case_sensitivity 0=区分（默认）/1=不区分、其它 #VALUE!；REGEXTEST 返回布尔；EXTRACT return_mode 0=首个匹配、1=全部、2=首个匹配捕获组（多匹配/多捕获组因无动态数组返回 #VALUE!，单元素数组按标量，无匹配 #N/A）；REPLACE occurrence 0/缺省替换全部、正 n 第 n 个、负数从末尾数、实例不存在返回原文本，replacement 支持 $n 捕获组引用（微软样例 SoniaBrown→"Brown, Sonia"）。
+- **依赖**：regex 1.13 由传递依赖提为直接依赖（Excel 正则函数用 RE2/PCRE2 风格语法，std 无等价物；Cargo.lock 版本 1.13.2 不变、仅 +1 行依赖清单，零新增供应链面）。
+- **守卫**：新增 Rust 单测 `eval_text_locale_phase21`；`cargo test --lib` **259 passed + 15 ignored**；`test-sheet-cli.mjs` **1318/1318（1255+63）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 52.9s；docx 保真 64.9s；pptx 67.3s；docx 往返 68.3s、xlsx 55.3s、ODS 57.3s、Rust 4.6s、命令层 108.3s，五本账复位均通过；首轮在同机高负载下 tsc spawn error（314.4s）与 docx 保真/ODS 往返双 1800s 外层超时（docx 保真脚本本体已完成且 md5 与基线一致），单独复跑三红项全过后重跑门禁全绿）。函数目录 450→460，五本账 md5 未动，版本四枚仍 0.356.0。
+
 ## 发行说明：v0.422 —— 对标 GridCraft 方向 65：B 族字节文本、ECMA.CEILING 与末期付息债券（本轮不占版本号）
 
 本轮补 10 枚函数，函数 440 → 450（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
