@@ -2033,6 +2033,14 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：数据库字段不存在 #VALUE!，匹配记录不足或总体分母为零报 #DIV/0!，错误格沿原错误码传播；统计旧名继承新版错误语义（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 长度不符 #N/A、CHITEST 维度不符 #N/A、BETAINV 非法概率与形状 #NUM!）。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18` 与 30 条 CLI 增量断言，覆盖条件乘积、样本/总体方差与标准差、单记录与无命中边界、旧名与新版等价及错误码；Rust 256 passed+15ig，CLI 1182/1182（1152+30），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 七十六、v0.421：兼容旧名、逻辑常量、到期日债券、法式折旧与单位换算（方向 64）
+
+- **落地**：补 `CONCATENATE`/`TRUE`/`FALSE`/`TINV`/`FINV`/`GAMMALN.PRECISE`/`PRICEMAT`/`AMORLINC`/`AMORDEGRC`/`CONVERT`，函数 430→440，命令 51 条不变。
+- **实现**：`TINV`/`FINV`/`GAMMALN.PRECISE` 在分发处归一复用 `T.INV.2T`/`F.INV.RT`/`GAMMALN`；`CONCATENATE` 与 CONCAT 同分支并补注册目录，布尔按 Excel 口径文本化为大写 TRUE/FALSE。`PRICEMAT` 用「到期现金流贴现到结算日 − 应计利息」，三段（issue→settlement、settlement→maturity、issue→maturity）各按 basis 独立取 (天数, 年分母)。`AMORLINC` 首期按年比例折算、末期补齐；`AMORDEGRC` 按微软系数表（寿命 3~4 年 1.5、5~6 年 2、>6 年 2.5，0~3 与 4~5 年 #NUM!），返回值逐期 round 而账面不累积，最后两期对半分摊。`CONVERT` 十三维 70 余单位 + SI/二进制前缀（精确命中优先于前缀，前缀顺序与 GridCraft 一致），温度经开尔文中转、K 支持 SI 前缀。
+- **既有缺陷修复**：`T.INV.2T` 修正双尾语义为 P(|X|>t)=p（此前误用 2p 求 beta 分位返回单尾 t，微软样例 T.INV.2T(0.546449,60)=0.606533076 对齐），v0.408 的往返断言 0.1→0.05 同步修正；`finance_day_count` 30/360 分支跨月/跨年 `mm−sm`、`ed−sd` u32 下溢 panic（v0.414 引入，PRICEMAT 必然触发）改 i64 有符号差。
+- **诚实边界**：TRUE/FALSE 带参 #VALUE!；PRICEMAT 的 settlement≥maturity、issue≥settlement、rate/yld<0 报 #NUM!，微软样例显示值 99.984497 与公式精确值差 1.9e-6 属文档 6 位小数舍入，守卫容差 2e-6；AMORDEGRC 超过寿命后各期返回 0；CONVERT 未知单位/跨维度/非前缀单位 #N/A，微软 CONVERT 的 COM/流体等冷门单位不在表内。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_compat_phase19` 与 36 条 CLI 增量断言，覆盖微软 AMORLINC/AMORDEGRC/PRICEMAT/T.INV.2T 样例、AMORDEGRC 末期对半与寿命 #NUM! 边界、CONVERT 质量/长度/温度/信息/跨维度错误及 TINV/FINV/GAMMALN.PRECISE 与新版等价；Rust 257 passed+15ig，CLI 1218/1218（1182+36），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 70.2s；docx 保真 73.1s；pptx 71.1s；docx 往返 70.5s、xlsx 74.6s、ODS 62.2s、Rust 16.0s、命令层 137.4s；首轮同机高负载下 tsc spawn error 与 docx 两账 1800s 超时，单独复跑三项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 七十二、v0.417：数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数（方向 60）
 
 - **落地**：补 `DGET`/`DSUM`/`DAVERAGE`/`DCOUNT`/`DCOUNTA`/`DMAX`/`DMIN`、`SUBTOTAL`、`AGGREGATE`、`ISOWEEKNUM`，函数 390→400，命令 51 条不变。

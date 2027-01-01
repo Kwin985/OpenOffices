@@ -11055,6 +11055,18 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.421 —— 对标 GridCraft 方向 64：兼容旧名、逻辑常量、到期日债券、法式折旧与单位换算（本轮不占版本号）
+
+本轮补 10 枚函数，函数 430 → 440（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **兼容旧名**：`TINV` 归一双尾 `T.INV.2T`、`FINV` 归一 `F.INV.RT`、`GAMMALN.PRECISE` 归一 `GAMMALN`（x≤0 仍 #NUM!）；`CONCATENATE` 补注册进函数目录（实现与 CONCAT 同分支），布尔参数按 Excel 口径文本化为大写 TRUE/FALSE。
+- **逻辑常量**：`TRUE()`/`FALSE()` 无参返回布尔，带参 #VALUE!；裸字面量 TRUE/FALSE 的解析特判不受影响。
+- **到期日债券**：`PRICEMAT` 按「到期现金流贴现到结算日再扣除应计利息」实现，三段日数各按 basis 独立取（天数, 年分母）；微软样例 99.984497（公式精确值 99.9844989，文档显示为 6 位小数舍入，守卫用 2e-6 容差）；settlement≥maturity、issue≥settlement、rate/yld<0 均 #NUM!。
+- **法式折旧**：`AMORLINC` 首期按购入日→首期末年比例折算、中间期全额直线、末期补齐到 cost−salvage；`AMORDEGRC` 按微软系数表（寿命 3~4 年 1.5、5~6 年 2、>6 年 2.5，寿命 0~3 与 4~5 年之间 #NUM!），返回值逐期四舍五入但账面用未舍入值推进、最后两期对半分摊剩余额。
+- **单位换算**：`CONVERT` 覆盖质量/长度/时间/压强/力/能量/功率/磁/温度/体积/面积/信息/速度十三维共 70 余单位与 SI/二进制前缀，未知单位或跨维度 #N/A，温度经开尔文中转并支持 K 的 SI 前缀。
+- **既有缺陷修复**：`T.INV.2T` 此前把双尾概率当单尾用（beta 分位取 2p，返回了 P(T>t)=p 的单尾 t），按微软口径修正为 P(|X|>t)=p（T.INV.2T(0.546449,60)=0.606533076 对齐微软样例），受影响的 v0.408 往返断言同步修正；`finance_day_count` 的 30/360 分支跨月/跨年时 `mm−sm`/`ed−sd` u32 下溢 panic（v0.414 引入，被既有测试日期形态掩盖，PRICEMAT 的 issue→maturity 段必然触发），改有符号 i64 计算。
+- **守卫**：新增 Rust 单测 `eval_compat_phase19`；`cargo test --lib` **257 passed + 15 ignored**；`test-sheet-cli.mjs` **1218/1218（1182+36）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 70.2s；docx 保真 73.1s；pptx 71.1s；docx 往返 70.5s、xlsx 74.6s、ODS 62.2s、Rust 16.0s、命令层 137.4s，五本账复位均通过；首轮在同机高负载下 tsc spawn error 与 docx 两账 1800s 超时，单独复跑三项全过后重跑门禁全绿）。函数目录 430→440，五本账 md5 未动，版本四枚仍 0.356.0。
+
 ## 发行说明：v0.416 —— 对标 GridCraft 方向 59：统计兼容族与 A 系列口径（本轮不占版本号）
 
 本轮补 10 枚统计函数，函数 380 → 390（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
