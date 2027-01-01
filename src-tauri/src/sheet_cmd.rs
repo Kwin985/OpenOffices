@@ -5631,6 +5631,14 @@ impl<'a> Parser<'a> {
             // --- v0.423 文本本地化与正则：全半角、泰文泰铢、注音、欧元固定汇率与 REGEX 族 ---
             "ASC" | "JIS" | "DBCS" | "BAHTTEXT" | "PHONETIC" | "EUROCONVERT"
             | "REGEXTEST" | "REGEXEXTRACT" | "REGEXREPLACE" => Ok(eval_text_locale_phase21(&u, &args)),
+            // --- v0.424 信息/矩阵/Web 与 Cube 族：INFO、HYPERLINK、MDETERM、FILTERXML（XPath 子集）、
+            // WEBSERVICE（无网络 #VALUE! 桩）与 7 枚 Cube（无 OLAP 连接 #N/A）---
+            "INFO" | "HYPERLINK" | "MDETERM" | "FILTERXML" | "WEBSERVICE"
+            | "CUBEKPIMEMBER" | "CUBEMEMBER" | "CUBEMEMBERPROPERTY" | "CUBERANKEDMEMBER"
+            | "CUBESET" | "CUBESETCOUNT" | "CUBEVALUE" => {
+                let sheets = self.book.map(|b| b.sheets.len()).unwrap_or(1);
+                Ok(eval_info_matrix_web_phase22(&u, &args, sheets))
+            }
             // v0.420 统计兼容旧名 BETAINV/CHITEST/FTEST/TTEST/ZTEST 分别由上方 BETA.INV 与统计检验分支复用。
             // v0.421 兼容旧名 TINV/FINV/GAMMALN.PRECISE 与 CONCATENATE 分别由上方 T.INV.2T/F.INV.RT/GAMMALN/CONCAT 分支复用。
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
@@ -6871,6 +6879,795 @@ fn eval_regex_family(name: &str, args: &[Arg]) -> Val {
             Val::Str(out)
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// v0.424：INFO / HYPERLINK / MDETERM / FILTERXML（XPath 子集）/ WEBSERVICE 桩 / Cube 族 #N/A
+// ---------------------------------------------------------------------------------------------
+
+/// Excel 文本化：布尔按大写 TRUE/FALSE，其余沿用 Val::text（HYPERLINK 链接文本等）。
+fn excel_scalar_text(v: &Val) -> String {
+    match v {
+        Val::Bool(true) => "TRUE".into(),
+        Val::Bool(false) => "FALSE".into(),
+        other => other.text(),
+    }
+}
+
+fn os_version_text() -> String {
+    if cfg!(target_os = "windows") {
+        "Windows (32-bit) NT 10.00".into()
+    } else if cfg!(target_os = "macos") {
+        "macOS".into()
+    } else {
+        "Linux".into()
+    }
+}
+
+/// v0.424 入口：环境信息、超链接显示文本、矩阵行列式、XML XPath 提取、Web/Cube 桩。
+fn eval_info_matrix_web_phase22(name: &str, args: &[Arg], sheet_count: usize) -> Val {
+    match name {
+        "INFO" => {
+            if args.len() != 1 { return Val::Err("#VALUE!".into()); }
+            let key = match args[0].scalar() {
+                Val::Err(e) => return Val::Err(e),
+                v => v.text().trim().to_ascii_lowercase(),
+            };
+            match key.as_str() {
+                "directory" => Val::Str("/".into()),
+                "numfile" => Val::Num(sheet_count.max(1) as f64),
+                "origin" => Val::Str("$A$1".into()),
+                "osversion" => Val::Str(os_version_text()),
+                "recalc" => Val::Str("Automatic".into()),
+                "release" => Val::Str("16.0".into()),
+                "system" => Val::Str(if cfg!(target_os = "macos") { "mac".into() } else { "pcdos".into() }),
+                _ => Val::Err("#VALUE!".into()),
+            }
+        }
+        "HYPERLINK" => {
+            if args.is_empty() || args.len() > 2 { return Val::Err("#VALUE!".into()); }
+            let link = match args[0].scalar() {
+                Val::Err(e) => return Val::Err(e),
+                v => excel_scalar_text(&v),
+            };
+            // 提供了 friendly_name 时显示该值本身（保留数字/逻辑类型）；否则显示链接文本。
+            match args.get(1) {
+                Some(a) => match a.scalar() {
+                    Val::Err(e) => Val::Err(e),
+                    v => v,
+                },
+                None => Val::Str(link),
+            }
+        }
+        "MDETERM" => {
+            if args.len() != 1 { return Val::Err("#VALUE!".into()); }
+            eval_mdeterm(&args[0])
+        }
+        "FILTERXML" => {
+            if args.len() != 2 { return Val::Err("#VALUE!".into()); }
+            let xml = match args[0].scalar() { Val::Err(e) => return Val::Err(e), v => v.text() };
+            let xpath = match args[1].scalar() { Val::Err(e) => return Val::Err(e), v => v.text() };
+            match filter_xml(&xml, &xpath) {
+                None => Val::Err("#VALUE!".into()),
+                Some(text) => xml_number_or_text(&text),
+            }
+        }
+        "WEBSERVICE" => {
+            // 表格引擎不发起网络请求（与 Excel for Mac / GridCraft 一致返回 #VALUE!）
+            if args.len() != 1 { return Val::Err("#VALUE!".into()); }
+            match args[0].scalar() {
+                Val::Err(e) => Val::Err(e),
+                _ => Val::Err("#VALUE!".into()),
+            }
+        }
+        // Cube 族：无 OLAP 连接时 Excel 返回 #N/A；参数个数不符按 #VALUE!。
+        "CUBEKPIMEMBER" => cube_stub(args, 3, 4),
+        "CUBEMEMBER" => cube_stub(args, 2, 3),
+        "CUBEMEMBERPROPERTY" => cube_stub(args, 3, 3),
+        "CUBERANKEDMEMBER" => cube_stub(args, 3, 4),
+        "CUBESET" => cube_stub(args, 2, 5),
+        "CUBESETCOUNT" => cube_stub(args, 1, 1),
+        "CUBEVALUE" => {
+            if args.is_empty() { Val::Err("#VALUE!".into()) } else { Val::Err("#N/A".into()) }
+        }
+        _ => Val::Err("#VALUE!".into()),
+    }
+}
+
+/// Cube 函数参数个数校验 + 无连接 #N/A。
+fn cube_stub(args: &[Arg], min: usize, max: usize) -> Val {
+    if args.len() < min || args.len() > max { Val::Err("#VALUE!".into()) } else { Val::Err("#N/A".into()) }
+}
+
+/// FILTERXML 节点文本：纯数值文本转数值（便于直接参与 SUM 等计算），其余保留原文本。
+fn xml_number_or_text(text: &str) -> Val {
+    let t = text.trim();
+    if !t.is_empty() {
+        let lower = t.to_ascii_lowercase();
+        if !matches!(lower.as_str(), "nan" | "inf" | "+inf" | "-inf" | "infinity" | "-infinity" | "+infinity") {
+            if let Ok(n) = t.parse::<f64>() {
+                if n.is_finite() { return Val::Num(n); }
+            }
+        }
+    }
+    Val::Str(text.to_string())
+}
+
+/// MDETERM：方阵行列式（部分主元高斯消元）。空单元格、文本、逻辑值 #VALUE!，错误传播；
+/// 结果按 15 位有效数字归一整除浮点尾差（0.9999999999999998 → 1）。
+fn eval_mdeterm(arg: &Arg) -> Val {
+    let (rows, cols, vals, blanks) = match arg {
+        Arg::Scalar(v) => (1usize, 1usize, vec![v.clone()], vec![false]),
+        Arg::Range(r) => (r.rows, r.cols, r.vals.clone(), r.blanks.clone()),
+    };
+    if rows == 0 || rows != cols { return Val::Err("#VALUE!".into()); }
+    if rows > 512 { return Val::Err("#NUM!".into()); }
+    let mut m = Vec::with_capacity(rows * cols);
+    for i in 0..rows * cols {
+        if let Some(Val::Err(e)) = vals.get(i) { return Val::Err(e.clone()); }
+        if blanks.get(i).copied().unwrap_or(false) { return Val::Err("#VALUE!".into()); }
+        match vals.get(i) {
+            Some(Val::Num(n)) if n.is_finite() => m.push(*n),
+            Some(Val::Num(_)) => return Val::Err("#NUM!".into()),
+            _ => return Val::Err("#VALUE!".into()),
+        }
+    }
+    let det = matrix_determinant(rows, &mut m);
+    if !det.is_finite() { return Val::Err("#NUM!".into()); }
+    if det == 0.0 { return Val::Num(0.0); }
+    let mag = det.abs().log10().floor() as i32 + 1;
+    Val::Num(if mag.abs() <= 290 { round_sig(det, 15) } else { det })
+}
+
+fn matrix_determinant(n: usize, m: &mut [f64]) -> f64 {
+    let mut det = 1.0;
+    for col in 0..n {
+        let mut piv = col;
+        let mut best = 0.0;
+        for row in col..n {
+            let v = m[row * n + col].abs();
+            if v > best { best = v; piv = row; }
+        }
+        if best == 0.0 { return 0.0; }
+        if piv != col {
+            for k in 0..n { m.swap(piv * n + k, col * n + k); }
+            det = -det;
+        }
+        let p = m[col * n + col];
+        det *= p;
+        for row in col + 1..n {
+            let f = m[row * n + col] / p;
+            if f != 0.0 {
+                for k in col..n { m[row * n + k] -= f * m[col * n + k]; }
+            }
+        }
+    }
+    det
+}
+
+// ---------------------------------------------------------------------------------------------
+// FILTERXML：纯 Rust 的轻量 XML 解析 + XPath 1.0 常用子集
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug)]
+enum XmlNode {
+    Elem(XmlElem),
+    Text(String),
+}
+
+#[derive(Debug)]
+struct XmlElem {
+    name: String,
+    attrs: Vec<(String, String)>,
+    content: Vec<XmlNode>,
+}
+
+const XML_MAX_DEPTH: usize = 128;
+const XML_MAX_NODES: usize = 100_000;
+
+fn xml_is_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+fn xml_local(name: &str) -> &str {
+    match name.rfind(':') {
+        Some(i) => &name[i + 1..],
+        None => name,
+    }
+}
+
+fn xml_prefix_of(name: &str) -> Option<&str> {
+    name.find(':').map(|i| &name[..i])
+}
+
+fn xml_name_ok(name: &str) -> bool {
+    if name.is_empty() || name.starts_with(':') || name.ends_with(':') || name.contains("::") {
+        return false;
+    }
+    let first = name.chars().next().unwrap_or(' ');
+    let start = |c: char| c.is_alphabetic() || c == '_' || c == ':';
+    if !start(first) { return false; }
+    name.chars().all(|c| start(c) || c.is_ascii_digit() || c == '-' || c == '.')
+}
+
+fn xml_unescape(s: &str) -> Option<String> {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '&' {
+            out.push(c);
+            continue;
+        }
+        let mut ent = String::new();
+        let mut closed = false;
+        for ch in chars.by_ref() {
+            if ch == ';' { closed = true; break; }
+            if ch.is_whitespace() || ch == '&' || ch == '<' || ent.len() > 12 { return None; }
+            ent.push(ch);
+        }
+        if !closed || ent.is_empty() { return None; }
+        let decoded = match ent.as_str() {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ if ent.starts_with("#x") || ent.starts_with("#X") => {
+                u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)
+            }
+            _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
+            _ => None,
+        };
+        out.push(decoded?);
+    }
+    Some(out)
+}
+
+struct XmlReader {
+    chars: Vec<char>,
+    pos: usize,
+    nodes: usize,
+}
+
+impl XmlReader {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+    fn eof(&self) -> bool {
+        self.pos >= self.chars.len()
+    }
+    fn starts_with(&self, s: &str) -> bool {
+        let mut i = self.pos;
+        for c in s.chars() {
+            if self.chars.get(i) != Some(&c) { return false; }
+            i += 1;
+        }
+        true
+    }
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(c) if xml_is_ws(c)) {
+            self.pos += 1;
+        }
+    }
+    fn skip_until(&mut self, end: &str) -> bool {
+        let end_chars: Vec<char> = end.chars().collect();
+        while self.pos + end_chars.len() <= self.chars.len() {
+            if self.chars[self.pos..self.pos + end_chars.len()] == end_chars[..] {
+                self.pos += end_chars.len();
+                return true;
+            }
+            self.pos += 1;
+        }
+        self.pos = self.chars.len();
+        false
+    }
+    fn skip_comment(&mut self) -> Result<(), ()> {
+        self.pos += 4; // "<!--"
+        if self.skip_until("-->") { Ok(()) } else { Err(()) }
+    }
+    fn skip_pi(&mut self) -> Result<(), ()> {
+        self.pos += 2; // "<?"
+        if self.skip_until("?>") { Ok(()) } else { Err(()) }
+    }
+    fn skip_doctype(&mut self) -> Result<(), ()> {
+        self.pos += 9; // "<!DOCTYPE"
+        let mut depth = 0i32;
+        let mut quote: Option<char> = None;
+        while self.pos < self.chars.len() {
+            let ch = self.chars[self.pos];
+            self.pos += 1;
+            if let Some(q) = quote {
+                if ch == q { quote = None; }
+                continue;
+            }
+            match ch {
+                '"' | '\'' => quote = Some(ch),
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                '>' if depth <= 0 => return Ok(()),
+                _ => {}
+            }
+        }
+        Err(())
+    }
+    fn skip_prolog(&mut self) -> Result<(), ()> {
+        loop {
+            self.skip_ws();
+            if self.starts_with("<?") {
+                self.skip_pi()?;
+            } else if self.starts_with("<!--") {
+                self.skip_comment()?;
+            } else if self.starts_with("<!DOCTYPE") {
+                self.skip_doctype()?;
+            } else {
+                return Ok(());
+            }
+        }
+    }
+    fn read_name(&mut self) -> Result<String, ()> {
+        let mut s = String::new();
+        while let Some(c) = self.peek() {
+            if xml_is_ws(c) || matches!(c, '/' | '>' | '<' | '=' | '"' | '\'' | '?' | '!') { break; }
+            s.push(c);
+            self.pos += 1;
+        }
+        if !xml_name_ok(&s) { return Err(()); }
+        Ok(s)
+    }
+    fn parse_element(&mut self, scope: &mut Vec<(String, String)>, depth: usize) -> Result<XmlElem, ()> {
+        if depth > XML_MAX_DEPTH { return Err(()); }
+        self.nodes += 1;
+        if self.nodes > XML_MAX_NODES { return Err(()); }
+        if self.peek() != Some('<') { return Err(()); }
+        self.pos += 1;
+        let name = self.read_name()?;
+        let mut attrs: Vec<(String, String)> = Vec::new();
+        let self_closing;
+        loop {
+            self.skip_ws();
+            if self.starts_with("/>") { self.pos += 2; self_closing = true; break; }
+            if self.peek() == Some('>') { self.pos += 1; self_closing = false; break; }
+            if self.eof() { return Err(()); }
+            let aname = self.read_name()?;
+            self.skip_ws();
+            if self.peek() != Some('=') { return Err(()); }
+            self.pos += 1;
+            self.skip_ws();
+            let quote = match self.peek() {
+                Some(q @ ('"' | '\'')) => { self.pos += 1; q }
+                _ => return Err(()),
+            };
+            let mut raw = String::new();
+            let mut closed = false;
+            while let Some(c) = self.peek() {
+                self.pos += 1;
+                if c == quote { closed = true; break; }
+                if c == '<' { return Err(()); }
+                raw.push(c);
+            }
+            if !closed { return Err(()); }
+            if attrs.iter().any(|(k, _)| *k == aname) { return Err(()); }
+            let value = xml_unescape(&raw).ok_or(())?;
+            attrs.push((aname, value));
+        }
+        let mark = scope.len();
+        for (k, v) in &attrs {
+            if let Some(prefix) = k.strip_prefix("xmlns:") {
+                if !xml_name_ok(prefix) { scope.truncate(mark); return Err(()); }
+                scope.push((prefix.to_string(), v.clone()));
+            }
+        }
+        let prefix_ok = |p: &str, scope: &[(String, String)]| p == "xml" || scope.iter().any(|(k, _)| k == p);
+        if let Some(p) = xml_prefix_of(&name) {
+            if !prefix_ok(p, scope) { scope.truncate(mark); return Err(()); }
+        }
+        for (k, _) in &attrs {
+            if k == "xmlns" || k.starts_with("xmlns:") { continue; }
+            if let Some(p) = xml_prefix_of(k) {
+                if !prefix_ok(p, scope) { scope.truncate(mark); return Err(()); }
+            }
+        }
+        let mut content: Vec<XmlNode> = Vec::new();
+        if !self_closing {
+            loop {
+                if self.eof() { scope.truncate(mark); return Err(()); }
+                if self.starts_with("</") {
+                    self.pos += 2;
+                    let close_name = match self.read_name() {
+                        Ok(n) => n,
+                        Err(e) => { scope.truncate(mark); return Err(e); }
+                    };
+                    self.skip_ws();
+                    if self.peek() != Some('>') { scope.truncate(mark); return Err(()); }
+                    self.pos += 1;
+                    if close_name != name { scope.truncate(mark); return Err(()); }
+                    break;
+                } else if self.starts_with("<!--") {
+                    if self.skip_comment().is_err() { scope.truncate(mark); return Err(()); }
+                } else if self.starts_with("<![CDATA[") {
+                    self.pos += 9;
+                    let mut raw = String::new();
+                    let mut closed = false;
+                    while !self.eof() {
+                        if self.starts_with("]]>") { self.pos += 3; closed = true; break; }
+                        if let Some(c) = self.peek() { raw.push(c); self.pos += 1; }
+                    }
+                    if !closed { scope.truncate(mark); return Err(()); }
+                    content.push(XmlNode::Text(raw));
+                } else if self.starts_with("<?") {
+                    if self.skip_pi().is_err() { scope.truncate(mark); return Err(()); }
+                } else if self.peek() == Some('<') {
+                    match self.parse_element(scope, depth + 1) {
+                        Ok(child) => content.push(XmlNode::Elem(child)),
+                        Err(e) => { scope.truncate(mark); return Err(e); }
+                    }
+                } else {
+                    let mut raw = String::new();
+                    while let Some(c) = self.peek() {
+                        if c == '<' { break; }
+                        raw.push(c);
+                        self.pos += 1;
+                    }
+                    if raw.is_empty() { scope.truncate(mark); return Err(()); }
+                    match xml_unescape(&raw) {
+                        Some(t) => content.push(XmlNode::Text(t)),
+                        None => { scope.truncate(mark); return Err(()); }
+                    }
+                }
+            }
+        }
+        scope.truncate(mark);
+        Ok(XmlElem { name, attrs, content })
+    }
+}
+
+/// 解析整份 XML 文档（单根、良构校验）：返回根元素。
+fn parse_xml(input: &str) -> Result<XmlElem, ()> {
+    let body = input.trim_start_matches('\u{feff}');
+    let mut r = XmlReader { chars: body.chars().collect(), pos: 0, nodes: 0 };
+    r.skip_prolog()?;
+    if r.eof() { return Err(()); }
+    let mut scope: Vec<(String, String)> = Vec::new();
+    let root = r.parse_element(&mut scope, 0)?;
+    loop {
+        r.skip_ws();
+        if r.eof() { break; }
+        if r.starts_with("<!--") { r.skip_comment()?; }
+        else if r.starts_with("<?") { r.skip_pi()?; }
+        else { return Err(()); }
+    }
+    Ok(root)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum XAxis {
+    Child,
+    Descendant,
+}
+
+#[derive(Debug, Clone)]
+enum XTest {
+    Name(String),
+    AnyElement,
+    SelfNode,
+    TextNode,
+    Attribute(String),
+}
+
+#[derive(Debug, Clone)]
+enum XPred {
+    /// `[n]`：位置等于 n（1 基）
+    Position(usize),
+    /// `[last()]` / `[last()-k]`：位置等于 len − k
+    LastOffset(usize),
+    /// `[position()=n]`
+    PosEq(usize),
+    /// `[@attr]`
+    AttrExists(String),
+    /// `[@attr='v']`
+    AttrEq(String, String),
+    /// `[child='v']`
+    ChildEq(String, String),
+}
+
+/// 解析 XPath 字符串字面量（单引号或双引号），返回内容与剩余片段。
+fn xpath_quoted(s: &str) -> Result<(String, &str), ()> {
+    let s = s.trim_start();
+    let q = s.chars().next().ok_or(())?;
+    if q != '"' && q != '\'' { return Err(()); }
+    let rest = &s[q.len_utf8()..];
+    let end = rest.find(q).ok_or(())?;
+    Ok((rest[..end].to_string(), &rest[end + q.len_utf8()..]))
+}
+
+fn xpath_pred(raw: &str) -> Result<XPred, ()> {
+    let s = raw.trim();
+    if s.is_empty() { return Err(()); }
+    if s.chars().all(|c| c.is_ascii_digit()) {
+        let n: usize = s.parse().map_err(|_| ())?;
+        if n == 0 { return Err(()); }
+        return Ok(XPred::Position(n));
+    }
+    if let Some(rest) = s.strip_prefix('@') {
+        let (name_part, value_part) = match rest.find('=') {
+            Some(i) => (&rest[..i], Some(&rest[i + 1..])),
+            None => (rest, None),
+        };
+        let aname = name_part.trim();
+        if !xml_name_ok(aname) { return Err(()); }
+        return match value_part {
+            None => Ok(XPred::AttrExists(aname.to_string())),
+            Some(v) => {
+                let (val, tail) = xpath_quoted(v)?;
+                if !tail.trim().is_empty() { return Err(()); }
+                Ok(XPred::AttrEq(aname.to_string(), val))
+            }
+        };
+    }
+    let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact == "last()" {
+        return Ok(XPred::LastOffset(0));
+    }
+    if let Some(rest) = compact.strip_prefix("position()=") {
+        if let Some(k) = rest.strip_prefix("last()-") {
+            let off: usize = k.parse().map_err(|_| ())?;
+            return Ok(XPred::LastOffset(off));
+        }
+        if rest == "last()" { return Ok(XPred::LastOffset(0)); }
+        let n: usize = rest.parse().map_err(|_| ())?;
+        if n == 0 { return Err(()); }
+        return Ok(XPred::PosEq(n));
+    }
+    if let Some(k) = compact.strip_prefix("last()-") {
+        let off: usize = k.parse().map_err(|_| ())?;
+        return Ok(XPred::LastOffset(off));
+    }
+    if let Some(i) = s.find('=') {
+        let cname = s[..i].trim();
+        if !xml_name_ok(cname) { return Err(()); }
+        let (val, tail) = xpath_quoted(&s[i + 1..])?;
+        if !tail.trim().is_empty() { return Err(()); }
+        return Ok(XPred::ChildEq(cname.to_string(), val));
+    }
+    Err(())
+}
+
+type XStep = (XAxis, XTest, Vec<XPred>);
+
+/// 解析 XPath 常用子集：`/`、`//`、元素名、`*`、`.`、`text()`、`@attr` 与谓词
+/// `[n]`、`[last()]`、`[last()-k]`、`[position()=n]`、`[@a]`、`[@a='v']`、`[child='v']`。
+fn xpath_steps(s: &str) -> Result<Vec<XStep>, ()> {
+    let chars: Vec<char> = s.trim().chars().collect();
+    let n = chars.len();
+    if n == 0 { return Err(()); }
+    let mut i = 0usize;
+    let mut steps: Vec<XStep> = Vec::new();
+    let mut axis = XAxis::Child;
+    if chars[0] == '/' {
+        if n > 1 && chars[1] == '/' { axis = XAxis::Descendant; i = 2; } else { i = 1; }
+        if i >= n { return Err(()); }
+    }
+    loop {
+        while i < n && xml_is_ws(chars[i]) { i += 1; }
+        if i >= n { return Err(()); }
+        let test = if chars[i] == '@' {
+            i += 1;
+            let start = i;
+            while i < n && !xml_is_ws(chars[i]) && !matches!(chars[i], '[' | ']' | '/' | '@' | '*') { i += 1; }
+            let name: String = chars[start..i].iter().collect();
+            if !xml_name_ok(&name) { return Err(()); }
+            XTest::Attribute(name)
+        } else if chars[i] == '*' {
+            i += 1;
+            XTest::AnyElement
+        } else if chars[i] == '.' {
+            if i + 1 < n && chars[i + 1] == '.' { return Err(()); }
+            i += 1;
+            XTest::SelfNode
+        } else if chars[i..].starts_with(&['t', 'e', 'x', 't', '(', ')']) {
+            i += 6;
+            XTest::TextNode
+        } else {
+            let start = i;
+            while i < n && !xml_is_ws(chars[i]) && !matches!(chars[i], '[' | ']' | '/' | '@' | '*') { i += 1; }
+            let name: String = chars[start..i].iter().collect();
+            if !xml_name_ok(&name) { return Err(()); }
+            XTest::Name(name)
+        };
+        let mut preds: Vec<XPred> = Vec::new();
+        loop {
+            while i < n && xml_is_ws(chars[i]) { i += 1; }
+            if i >= n || chars[i] != '[' { break; }
+            let start = i + 1;
+            let mut j = start;
+            let mut quote: Option<char> = None;
+            let mut depth = 1usize;
+            while j < n {
+                let c = chars[j];
+                if let Some(q) = quote {
+                    if c == q { quote = None; }
+                } else if c == '\'' || c == '"' {
+                    quote = Some(c);
+                } else if c == '[' {
+                    depth += 1;
+                } else if c == ']' {
+                    depth -= 1;
+                    if depth == 0 { break; }
+                }
+                j += 1;
+            }
+            if j >= n { return Err(()); }
+            let raw: String = chars[start..j].iter().collect();
+            preds.push(xpath_pred(&raw)?);
+            i = j + 1;
+        }
+        steps.push((axis, test, preds));
+        while i < n && xml_is_ws(chars[i]) { i += 1; }
+        if i >= n { break; }
+        if chars[i] != '/' { return Err(()); }
+        if i + 1 < n && chars[i + 1] == '/' { axis = XAxis::Descendant; i += 2; } else { axis = XAxis::Child; i += 1; }
+        if i >= n { return Err(()); }
+    }
+    for (idx, (_, test, _)) in steps.iter().enumerate() {
+        let last = idx + 1 == steps.len();
+        if !last && matches!(test, XTest::TextNode | XTest::Attribute(_)) {
+            return Err(());
+        }
+    }
+    Ok(steps)
+}
+
+fn xpred_ok(p: &XPred, e: &XmlElem, pos: usize, len: usize) -> bool {
+    match p {
+        XPred::Position(k) | XPred::PosEq(k) => pos == *k,
+        XPred::LastOffset(k) => len >= *k && pos == len - *k,
+        XPred::AttrExists(a) => e.attrs.iter().any(|(k, _)| xml_local(k) == xml_local(a)),
+        XPred::AttrEq(a, v) => e.attrs.iter().any(|(k, val)| xml_local(k) == xml_local(a) && val == v),
+        XPred::ChildEq(name, v) => e.content.iter().any(|c| match c {
+            XmlNode::Elem(ch) if xml_local(&ch.name) == xml_local(name) => xml_string_value(ch) == *v,
+            _ => false,
+        }),
+    }
+}
+
+fn xml_string_value(e: &XmlElem) -> String {
+    let mut out = String::new();
+    for c in &e.content {
+        match c {
+            XmlNode::Text(t) => out.push_str(t),
+            XmlNode::Elem(ch) => out.push_str(&xml_string_value(ch)),
+        }
+    }
+    out
+}
+
+fn xml_descendants_or_self<'a>(e: &'a XmlElem, out: &mut Vec<&'a XmlElem>) {
+    out.push(e);
+    for c in &e.content {
+        if let XmlNode::Elem(ch) = c {
+            xml_descendants_or_self(ch, out);
+        }
+    }
+}
+
+fn xml_child_matches<'a>(e: &'a XmlElem, test: &XTest) -> Vec<&'a XmlElem> {
+    let mut out = Vec::new();
+    for c in &e.content {
+        if let XmlNode::Elem(ch) = c {
+            let ok = match test {
+                XTest::Name(n) => xml_local(&ch.name) == xml_local(n),
+                XTest::AnyElement => true,
+                _ => false,
+            };
+            if ok { out.push(ch); }
+        }
+    }
+    out
+}
+
+fn filter_xml_apply_preds<'a>(group: Vec<&'a XmlElem>, preds: &[XPred]) -> Vec<&'a XmlElem> {
+    let mut cur = group;
+    for p in preds {
+        let len = cur.len();
+        cur = cur.into_iter().enumerate()
+            .filter(|(i, e)| xpred_ok(p, e, i + 1, len))
+            .map(|(_, e)| e)
+            .collect();
+    }
+    cur
+}
+
+/// FILTERXML 核心：解析 XML 与 XPath 子集，返回首个匹配节点的文本（或属性值）；
+/// 无效 XML/XPath、无匹配均返回 None（调用方转 #VALUE!）。
+/// 本引擎无动态数组，多节点结果按遗留数组公式的隐式交集只取第一个。
+fn filter_xml(xml: &str, xpath: &str) -> Option<String> {
+    let root = parse_xml(xml).ok()?;
+    let steps = xpath_steps(xpath).ok()?;
+    let doc = XmlElem { name: "#document".to_string(), attrs: Vec::new(), content: vec![XmlNode::Elem(root)] };
+    let mut nodes: Vec<&XmlElem> = vec![&doc];
+    let last = steps.len() - 1;
+    for (idx, (axis, test, preds)) in steps.iter().enumerate() {
+        match test {
+            XTest::Attribute(name) => {
+                if idx != last { return None; }
+                let mut out: Vec<String> = Vec::new();
+                for n in &nodes {
+                    let mut expanded: Vec<&XmlElem> = Vec::new();
+                    match axis {
+                        XAxis::Child => expanded.push(*n),
+                        XAxis::Descendant => xml_descendants_or_self(n, &mut expanded),
+                    }
+                    for e in expanded {
+                        let mut g: Vec<String> = e.attrs.iter()
+                            .filter(|(k, _)| xml_local(k) == xml_local(name))
+                            .map(|(_, v)| v.clone())
+                            .collect();
+                        for p in preds {
+                            let len = g.len();
+                            g = g.into_iter().enumerate()
+                                .filter(|(i, _)| match p {
+                                    XPred::Position(k) | XPred::PosEq(k) => i + 1 == *k,
+                                    XPred::LastOffset(k) => len >= *k && i + 1 == len - *k,
+                                    _ => false,
+                                })
+                                .map(|(_, v)| v)
+                                .collect();
+                        }
+                        out.extend(g);
+                    }
+                }
+                return out.into_iter().next();
+            }
+            XTest::TextNode => {
+                if idx != last { return None; }
+                for n in &nodes {
+                    let mut expanded: Vec<&XmlElem> = Vec::new();
+                    match axis {
+                        XAxis::Child => expanded.push(*n),
+                        XAxis::Descendant => xml_descendants_or_self(n, &mut expanded),
+                    }
+                    for e in expanded {
+                        for c in &e.content {
+                            if let XmlNode::Text(t) = c {
+                                if !t.is_empty() { return Some(t.clone()); }
+                            }
+                        }
+                    }
+                }
+                return None;
+            }
+            _ => {}
+        }
+        let mut next: Vec<&XmlElem> = Vec::new();
+        for n in &nodes {
+            match axis {
+                XAxis::Child => {
+                    if matches!(test, XTest::SelfNode) {
+                        next.extend(filter_xml_apply_preds(vec![*n], preds));
+                    } else {
+                        next.extend(filter_xml_apply_preds(xml_child_matches(n, test), preds));
+                    }
+                }
+                XAxis::Descendant => {
+                    let mut expanded: Vec<&XmlElem> = Vec::new();
+                    xml_descendants_or_self(n, &mut expanded);
+                    if matches!(test, XTest::SelfNode) {
+                        next.extend(filter_xml_apply_preds(expanded, preds));
+                    } else {
+                        for e in expanded {
+                            let g = xml_child_matches(e, test);
+                            if !g.is_empty() {
+                                next.extend(filter_xml_apply_preds(g, preds));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        nodes = next;
+        if nodes.is_empty() { return None; }
+    }
+    nodes.first().map(|e| xml_string_value(e))
 }
 
 fn conv_find_unit(name: &str) -> Option<&'static (&'static [&'static str], ConvDim, f64, ConvPre)> {
@@ -12486,7 +13283,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP", "BETAINV", "CHITEST", "FTEST", "TTEST", "ZTEST",
         "CONCATENATE", "TRUE", "FALSE", "TINV", "FINV", "GAMMALN.PRECISE", "PRICEMAT", "AMORLINC", "AMORDEGRC", "CONVERT",
         "LENB", "LEFTB", "RIGHTB", "MIDB", "REPLACEB", "FINDB", "SEARCHB", "ECMA.CEILING", "ODDLPRICE", "ODDLYIELD",
-        "ASC", "JIS", "DBCS", "BAHTTEXT", "PHONETIC", "USDOLLAR", "EUROCONVERT", "REGEXTEST", "REGEXEXTRACT", "REGEXREPLACE"
+        "ASC", "JIS", "DBCS", "BAHTTEXT", "PHONETIC", "USDOLLAR", "EUROCONVERT", "REGEXTEST", "REGEXEXTRACT", "REGEXREPLACE",
+        "INFO", "HYPERLINK", "MDETERM", "FILTERXML", "WEBSERVICE", "CUBEKPIMEMBER", "CUBEMEMBER", "CUBEMEMBERPROPERTY", "CUBERANKEDMEMBER", "CUBESET", "CUBESETCOUNT", "CUBEVALUE"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -16772,5 +17570,138 @@ mod tests {
         assert_eq!(ev("REGEXREPLACE(\"a-b-c\",\"-\",\"+\",9)"), Val::Str("a-b-c".into()));
         assert_eq!(ev("REGEXREPLACE(\"ABC\",\"b\",\"x\",0,1)"), Val::Str("AxC".into()));
         assert_eq!(ev("REGEXREPLACE(\"ABC\",\"b\",\"x\")"), Val::Str("ABC".into()));
+    }
+
+    /// v0.424：INFO / HYPERLINK / MDETERM / FILTERXML / WEBSERVICE 桩与 Cube 族 #N/A 桩。
+    #[test]
+    fn eval_info_matrix_web_phase22() {
+        let s = session(vec![
+            // 2x2：det = -2
+            (0, 0, json!(1), None), (0, 1, json!(2), None),
+            (1, 0, json!(3), None), (1, 1, json!(4), None),
+            // 3x3：det = -3
+            (4, 0, json!(1), None), (4, 1, json!(2), None), (4, 2, json!(3), None),
+            (5, 0, json!(4), None), (5, 1, json!(5), None), (5, 2, json!(6), None),
+            (6, 0, json!(7), None), (6, 1, json!(8), None), (6, 2, json!(10), None),
+            // 奇异 2x2
+            (0, 4, json!(1), None), (0, 5, json!(2), None),
+            (1, 4, json!(2), None), (1, 5, json!(4), None),
+            // 含空格的 2x2（E5 缺失）
+            (4, 4, json!(1), None), (4, 5, json!(2), None),
+            (5, 5, json!(4), None),
+            // 含文本的 2x2
+            (0, 7, json!("a"), None), (0, 8, json!(2), None),
+            (1, 7, json!(3), None), (1, 8, json!(4), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        // INFO：七类键与未知键
+        assert_eq!(ev("INFO(\"recalc\")"), Val::Str("Automatic".into()));
+        assert_eq!(ev("INFO(\"release\")"), Val::Str("16.0".into()));
+        assert_eq!(ev("INFO(\"directory\")"), Val::Str("/".into()));
+        assert_eq!(ev("INFO(\"origin\")"), Val::Str("$A$1".into()));
+        assert_eq!(ev("INFO(\"numfile\")"), Val::Num(1.0));
+        assert_eq!(ev("INFO(\"system\")"), Val::Str(if cfg!(target_os = "macos") { "mac".into() } else { "pcdos".into() }));
+        assert!(matches!(ev("INFO(\"OSVERSION\")"), Val::Str(v) if !v.is_empty()));
+        assert_eq!(ev("INFO(\"bogus\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("INFO(\"memavail\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("INFO()"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("INFO(NA())"), Val::Err("#N/A".into()));
+
+        // HYPERLINK：无 friendly_name 显示链接文本（布尔大写），有则显示该值本身
+        assert_eq!(ev("HYPERLINK(\"http://x.com\")"), Val::Str("http://x.com".into()));
+        assert_eq!(ev("HYPERLINK(\"http://x.com\",\"Click\")"), Val::Str("Click".into()));
+        assert_eq!(ev("HYPERLINK(\"http://x.com\",5)"), Val::Num(5.0));
+        assert_eq!(ev("HYPERLINK(1)"), Val::Str("1".into()));
+        assert_eq!(ev("HYPERLINK(1.5)"), Val::Str("1.5".into()));
+        assert_eq!(ev("HYPERLINK(TRUE)"), Val::Str("TRUE".into()));
+        assert_eq!(ev("HYPERLINK(NA())"), Val::Err("#N/A".into()));
+        assert_eq!(ev("HYPERLINK(\"u\",NA())"), Val::Err("#N/A".into()));
+        assert_eq!(ev("HYPERLINK()"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("HYPERLINK(\"a\",\"b\",\"c\")"), Val::Err("#VALUE!".into()));
+
+        // MDETERM：2x2、3x3、奇异、标量与 1x1
+        assert!(close(ev("MDETERM(A1:B2)").as_num(), -2.0));
+        assert!(close(ev("MDETERM(A5:C7)").as_num(), -3.0));
+        assert!(close(ev("MDETERM(E1:F2)").as_num(), 0.0));
+        assert_eq!(ev("MDETERM(A1)"), Val::Num(1.0));
+        assert_eq!(ev("MDETERM(5)"), Val::Num(5.0));
+        // 错误路径：非方阵 / 空格 / 文本 / 错误传播 / 多余参数
+        assert_eq!(ev("MDETERM(A1:B3)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("MDETERM(E5:F6)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("MDETERM(H1:I2)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("MDETERM(NA())"), Val::Err("#N/A".into()));
+        assert_eq!(ev("MDETERM(TRUE)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("MDETERM(A1:B2,1)"), Val::Err("#VALUE!".into()));
+
+        // FILTERXML：元素路径、位置谓词、属性、条件谓词、通配与 text()
+        let menu = "<breakfast_menu><food><name>Belgian Waffles</name><price>5.95</price><calories>650</calories></food><food><name>Strawberry Belgian Waffles</name><price>7.95</price></food></breakfast_menu>";
+        let q = |x: &str, p: &str| ev(&format!("FILTERXML(\"{x}\",\"{p}\")"));
+        assert_eq!(q(menu, "//food/name"), Val::Str("Belgian Waffles".into()));
+        assert!(close(q(menu, "//food[1]/price").as_num(), 5.95));
+        assert_eq!(q(menu, "//food[2]/name"), Val::Str("Strawberry Belgian Waffles".into()));
+        assert!(close(q(menu, "//food[last()]/price").as_num(), 7.95));
+        assert!(close(q(menu, "/breakfast_menu/food/calories").as_num(), 650.0));
+        assert_eq!(q(menu, "//food[position()=2]/name"), Val::Str("Strawberry Belgian Waffles".into()));
+
+        let rss = "<rss><channel><rc title='Alpha' timestamp='2024-01-01'/><rc title='Beta' timestamp='2024-01-02'/></channel></rss>";
+        assert_eq!(q(rss, "//rc/@title"), Val::Str("Alpha".into()));
+        assert_eq!(q(rss, "//rc[@title='Beta']/@timestamp"), Val::Str("2024-01-02".into()));
+        assert_eq!(q(rss, "//rc[2]/@title"), Val::Str("Beta".into()));
+        assert_eq!(q(rss, "//rc[@title]/@title"), Val::Str("Alpha".into()));
+
+        let books = "<books><book><title>Go</title><price>10</price></book><book><title>Rust</title><price>20</price></book></books>";
+        assert!(close(q(books, "//book[title='Rust']/price").as_num(), 20.0));
+        assert_eq!(q(books, "//book[1]/title"), Val::Str("Go".into()));
+        assert_eq!(q(books, "//* /title"), Val::Str("Go".into()));
+
+        // 文本节点、实体、CDATA、声明/注释/DOCTYPE、命名空间
+        assert_eq!(q("<a>hi</a>", "//a/text()"), Val::Str("hi".into()));
+        assert_eq!(q("<a>hi</a>", "a"), Val::Str("hi".into()));
+        assert_eq!(q("<a>x &amp; y &lt;z&gt; &#65;&#x42;</a>", "//a"), Val::Str("x & y <z> AB".into()));
+        assert_eq!(q("<a><![CDATA[<raw>&]]></a>", "//a"), Val::Str("<raw>&".into()));
+        assert_eq!(q("<?xml version='1.0'?><!-- c --><a>ok</a>", "//a"), Val::Str("ok".into()));
+        assert_eq!(q("<!DOCTYPE a [<!ENTITY x 'y'>]><a>ok</a>", "//a"), Val::Str("ok".into()));
+        assert!(close(q("<r xmlns:p='urn:x'><p:a>1</p:a></r>", "//p:a").as_num(), 1.0));
+        assert!(close(q("<r xmlns:p='urn:x'><p:a>1</p:a></r>", "//a").as_num(), 1.0));
+        assert_eq!(q("<a><b>1</b><c>2</c></a>", "//a/*"), Val::Num(1.0));
+        // 数字文本转数值，普通文本保留字符串
+        assert!(close(q("<a><n> 12 </n></a>", "//n").as_num(), 12.0));
+        assert_eq!(q("<a><t>true</t></a>", "//t"), Val::Str("true".into()));
+
+        // 无效 XML / 无效命名空间前缀 / 无效或不支持的 XPath / 无匹配 → #VALUE!
+        assert_eq!(q("<a><b></a>", "//a"), Val::Err("#VALUE!".into()));
+        assert_eq!(q("<a>", "//a"), Val::Err("#VALUE!".into()));
+        assert_eq!(q("<a/><b/>", "//a"), Val::Err("#VALUE!".into()));
+        assert_eq!(q("not xml", "//a"), Val::Err("#VALUE!".into()));
+        assert_eq!(q("", "//a"), Val::Err("#VALUE!".into()));
+        assert_eq!(q("<a>&bogus;</a>", "//a"), Val::Err("#VALUE!".into()));
+        assert_eq!(q("<p:a>1</p:a>", "//a"), Val::Err("#VALUE!".into()));
+        assert_eq!(q("<a>1</a>", "//b"), Val::Err("#VALUE!".into()));
+        assert_eq!(q(menu, "//food[9]"), Val::Err("#VALUE!".into()));
+        assert_eq!(q(menu, ""), Val::Err("#VALUE!".into()));
+        assert_eq!(q(menu, "//food["), Val::Err("#VALUE!".into()));
+        assert_eq!(q(menu, "//food[contains(name,'x')]"), Val::Err("#VALUE!".into()));
+        assert_eq!(q(menu, "//food/@x/y"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FILTERXML(NA(),\"//a\")"), Val::Err("#N/A".into()));
+        assert_eq!(ev("FILTERXML(\"<a/>\")"), Val::Err("#VALUE!".into()));
+
+        // WEBSERVICE 与 Cube 族：无网络 / 无 OLAP 连接桩
+        assert_eq!(ev("WEBSERVICE(\"http://example.com\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("WEBSERVICE(NA())"), Val::Err("#N/A".into()));
+        assert_eq!(ev("WEBSERVICE()"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("CUBEMEMBER(\"conn\",\"[Dim].[All]\")"), Val::Err("#N/A".into()));
+        assert_eq!(ev("CUBEMEMBER(\"conn\",\"[Dim].[All]\",\"cap\")"), Val::Err("#N/A".into()));
+        assert_eq!(ev("CUBEMEMBER(\"conn\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("CUBEVALUE(\"conn\")"), Val::Err("#N/A".into()));
+        assert_eq!(ev("CUBEVALUE()"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("CUBESET(\"conn\",\"set\")"), Val::Err("#N/A".into()));
+        assert_eq!(ev("CUBESETCOUNT(\"s\")"), Val::Err("#N/A".into()));
+        assert_eq!(ev("CUBERANKEDMEMBER(\"c\",\"s\",1)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("CUBEMEMBERPROPERTY(\"c\",\"m\",\"p\")"), Val::Err("#N/A".into()));
+        assert_eq!(ev("CUBEKPIMEMBER(\"c\",\"k\",1)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("CUBESET(\"c\",\"s\",\"cap\",0,\"m\",\"extra\")"), Val::Err("#VALUE!".into()));
     }
 }
