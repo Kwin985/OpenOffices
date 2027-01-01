@@ -11055,6 +11055,15 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.422 —— 对标 GridCraft 方向 65：B 族字节文本、ECMA.CEILING 与末期付息债券（本轮不占版本号）
+
+本轮补 10 枚函数，函数 440 → 450（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。
+
+- **B 族字节文本**：`LENB`/`LEFTB`/`RIGHTB`/`MIDB`/`REPLACEB`/`FINDB`/`SEARCHB` 七枚按真实 DBCS 字节语义实现（GridCraft 只是字符版别名）：字节模型取 CJK 相关区段 2 字节、其余 1 字节（区段表与 LibreOffice scriptList 一致：谚文字母、CJK 部首→谚文音节、CJK 兼容表意、CJK 兼容形式、半角及全角形式、CJK 扩展 B→兼容表意补充、CJK 笔画）；双字节字符只被请求半个字节时按 Excel/LO 惯例以一个半角空格呈现；MIDB 字节窗内只保留完整字符（与 LO 同构：先 LeftB(start+count−1) 再对前缀 RightB 回退）；REPLACEB 按字节窗替换，起点越界或窗口越过末字节 #VALUE!（LO 守卫）；FINDB 按字节返回 1 基位置、区分大小写、无通配符，SEARCHB 不区分大小写（与既有 SEARCH 同口径，不含通配符）。
+- **ECMA.CEILING**：ECMA-376 语义的 CEILING，与 CEILING 完全同义（负数+正 significance 朝零、负数+负 significance 远离零，微软 CEILING 样例口径）。
+- **末期付息债券**：`ODDLPRICE`/`ODDLYIELD` 按微软公式实现（与 LibreOffice 同构，经官方样例核对：ODDLPRICE(2008-2-7,2008-6-15,2007-10-15,3.75%,4.05%,100,2,0)=99.8782860147213 位级一致；ODDLYIELD(2008-4-20,2008-6-15,2007-12-24,3.75%,99.875,100,2,0)=0.045192235629169，文档显示 0.04519）。DCi/Ai/DSCi 分别是末期→到期、末期→结算、结算→到期三段年化比例 × 付息频率；日期条件 maturity > settlement > last_interest，rate<0、yld<0（价格）/pr≤0（收益率）、清偿≤0、频率非 1/2/4 均 #NUM!。
+- **守卫**：新增 Rust 单测 `eval_text_bytes_oddl_phase20`；`cargo test --lib` **258 passed + 15 ignored**；`test-sheet-cli.mjs` **1255/1255（1218+37）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 48.8s；docx 保真 78.0s；pptx 87.1s；docx 往返 79.5s、xlsx 114.4s、ODS 69.1s、Rust 4.9s、命令层 128.2s，五本账复位均通过；首轮在同机高负载下 tsc spawn error（306.9s）与 docx 保真外层 1800s 超时（脚本本体 16.4s 已完成且 md5 与基线一致），单独复跑两红项全过后重跑门禁全绿）。函数目录 440→450，五本账 md5 未动，版本四枚仍 0.356.0。
+
 ## 发行说明：v0.421 —— 对标 GridCraft 方向 64：兼容旧名、逻辑常量、到期日债券、法式折旧与单位换算（本轮不占版本号）
 
 本轮补 10 枚函数，函数 430 → 440（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`。

@@ -2041,6 +2041,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：TRUE/FALSE 带参 #VALUE!；PRICEMAT 的 settlement≥maturity、issue≥settlement、rate/yld<0 报 #NUM!，微软样例显示值 99.984497 与公式精确值差 1.9e-6 属文档 6 位小数舍入，守卫容差 2e-6；AMORDEGRC 超过寿命后各期返回 0；CONVERT 未知单位/跨维度/非前缀单位 #N/A，微软 CONVERT 的 COM/流体等冷门单位不在表内。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_compat_phase19` 与 36 条 CLI 增量断言，覆盖微软 AMORLINC/AMORDEGRC/PRICEMAT/T.INV.2T 样例、AMORDEGRC 末期对半与寿命 #NUM! 边界、CONVERT 质量/长度/温度/信息/跨维度错误及 TINV/FINV/GAMMALN.PRECISE 与新版等价；Rust 257 passed+15ig，CLI 1218/1218（1182+36），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 70.2s；docx 保真 73.1s；pptx 71.1s；docx 往返 70.5s、xlsx 74.6s、ODS 62.2s、Rust 16.0s、命令层 137.4s；首轮同机高负载下 tsc spawn error 与 docx 两账 1800s 超时，单独复跑三项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 七十七、v0.422：B 族字节文本、ECMA.CEILING 与末期付息债券（方向 65）
+
+- **落地**：补 `LENB`/`LEFTB`/`RIGHTB`/`MIDB`/`REPLACEB`/`FINDB`/`SEARCHB`/`ECMA.CEILING`/`ODDLPRICE`/`ODDLYIELD`，函数 440→450，命令 51 条不变。
+- **实现**：B 族按真实 DBCS 字节语义（GridCraft 只是字符版别名）：字节宽度取 CJK 相关区段 2 字节/其余 1 字节（区段表与 LibreOffice scriptList 一致），双字节字符只被请求半个字节时以半角空格呈现；MIDB 与 LO 同构（先 LeftB(start+count−1) 再对前缀 RightB 回退）；REPLACEB=LeftB(old,pos−1)&new&RightB(old,lenB−pos−count+1)，起点越界/窗口越过末字节 #VALUE!；FINDB/SEARCHB 按字节返回 1 基位置（FINDB 区分大小写、无通配符，SEARCHB 不区分大小写）。`ECMA.CEILING` 与 CEILING 完全同义（ECMA-376 口径：负数+正 significance 朝零、负数+负 significance 远离零）。`ODDLPRICE`/`ODDLYIELD` 按微软公式（DCi/Ai/DSCi 三段年化比例 × 频率，与 LibreOffice 同构）：官方样例 ODDLPRICE=99.8782860147213 位级一致、ODDLYIELD=0.045192235629169（文档显示 0.04519）。
+- **诚实边界**：字节模型不含日语环境特判（ja 下 `\`/`€` 计 2 字节）与半角片假名按 CP932 计 1 字节的细分；SEARCH 族与既有 SEARCH 一致不含通配符；REPLACEB 越界守卫按 LO 口径，比字符版 REPLACE 严格；ODDLPRICE/ODDLYIELD 无效日期与 PRICEMAT 同按 #NUM!（微软文档写 #VALUE!，沿本项目债券族既有口径）。零新依赖。
+- **守卫**：新增 Rust 单测 `eval_text_bytes_oddl_phase20` 与 37 条 CLI 增量断言，覆盖 B 族半字节空格惯例、字节窗不完整字符跳过、百科样例 FINDB("爱好者","电脑爱好者")=5、ECMA.CEILING 与 CEILING 双向同义及微软样例、ODDL 双官方样例与日期顺序/参数边界；Rust 258 passed+15ig，CLI 1255/1255（1218+37），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 48.8s；docx 保真 78.0s；pptx 87.1s；docx 往返 79.5s、xlsx 114.4s、ODS 69.1s、Rust 4.9s、命令层 128.2s；首轮同机高负载下 tsc spawn error（306.9s）与 docx 保真外层 1800s 超时（脚本本体 16.4s 已完成且 md5 与基线一致），单独复跑两红项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
+
 ## 七十二、v0.417：数据库函数、SUBTOTAL/AGGREGATE 与 ISO 周数（方向 60）
 
 - **落地**：补 `DGET`/`DSUM`/`DAVERAGE`/`DCOUNT`/`DCOUNTA`/`DMAX`/`DMIN`、`SUBTOTAL`、`AGGREGATE`、`ISOWEEKNUM`，函数 390→400，命令 51 条不变。
