@@ -11055,6 +11055,19 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.429 —— 对标 GridCraft 方向 72：查找引用族语义对齐 Excel / GridCraft（本轮不占版本号）
+
+本轮不加函数名（482 枚不变），集中修正查找函数族与 Excel / GridCraft 的口径分歧：默认匹配模式、类型序、近似二分、精确通配符与大小写、降序查找。
+
+- **VLOOKUP / HLOOKUP 默认近似（既有口径偏差）**：第 4 参 `range_lookup` 省略时按 Excel / GridCraft 的 `TRUE`（升序近似）而非原来的 `FALSE`（精确）；索引小数向零截断（2.7→2），`<1` 或 NaN 报 `#VALUE!`，超列/行数报 `#REF!`；查找值为错误时直接传播。旧断言 `VLOOKUP("Durian",A1:C3,2)` 按精确语义锁了 `#N/A` 的「自洽假绿」，同步修正为显式 `FALSE` 报 `#N/A`、省略时取末行 30。
+- **统一查找序 `val_cmp`**：改为 Excel 类型序（数字 < 文本 < 逻辑 < 错误），文本不区分大小写，数字精确比较（不做 1e-9 容差，以对齐 Excel 365 对 `0.30000000000000004 > 0.3` 的二分敏感行为）；仅 SWITCH 等 `=` 语义继续用带容差的 `lookup_eq`（同时补文本不区分大小写）。
+- **Excel 近似二分 `bsearch_lookup`**：VLOOKUP/HLOOKUP/LOOKUP/MATCH(match_type ±1) 共用——跳过与查找值异类型的项（故 `LOOKUP(999999999999, range)` 能取到末个数字），命中相等时取连续相等段末格（重复键取最后）。此前 MATCH 近似用 `v.text() <= lookup.text()` 字符串比较，数字 9 vs 10 会判错。
+- **MATCH 补齐降序近似**：`match_type > 0` 升序近似、`= 0` 精确（支持通配符、不区分大小写）、`< 0` 降序近似；二维区域返回 `#N/A`（对齐 GridCraft `vector()`）。
+- **LOOKUP 组形式与三参向量**：三参在升序查找向量（二维取首列）上二分，结果向量一维取同位、二维取首列同位，一维结果长度不等报 `#N/A`；两参数组形式宽表首行取键返末行、否则首列取键返末列。
+- **精确匹配与 XLOOKUP / XMATCH**：统一 `lookup_equal_exact`（数字精确、文本不区分大小写、逻辑相等、异类型不匹配）+ `find_lookup_exact`；`match_mode=2` 走 `*`/`?`/`~` 通配符且仅匹配文本格；XLOOKUP 补 `match_mode` / `search_mode` 合法性校验（与 XMATCH 一致）。
+- **诚实边界**：`RangeVal` 的真空格在求值器里是 `Val::Num(0.0)`，近似二分尚无法按 Excel 跳过空白格；XLOOKUP/XMATCH 的二分 search_mode ±2 仍走线性扫描（有序数据结果等价）。
+- **守卫**：新增 Rust 单测 `eval_lookup_semantics_phase27` 与 24 条 CLI 增量断言（含新夹具 makeSearchXlsx）；修正旧断言中 VLOOKUP 默认近似的 `#N/A` 期望；`cargo test --lib` **265 passed + 15 ignored**；`test-sheet-cli.mjs` **1530/1530（1505+25）**；check-all --skip-slow ****13/13 全绿**（干净树 tsc/vite 65.9s、docx 保真 113.2s、pptx 保真 154.7s、docx/xlsx/ODS 往返 136.0/98.2/112.6s、Rust 18.3s、命令层 247.3s；首轮同机高负载下干净树 tsc spawn error 330.6s 与 docx 保真外层 1800s 超时，单独复跑两红项全过后重跑门禁全绿，五本账复位均通过）**。函数目录 482 不变，五本账 md5 未动，版本仍 0.356.0。
+
 ## 发行说明：v0.428 —— 对标 GridCraft 方向 71：条件统计口径、SUBTOTAL/AGGREGATE 语义修正与 CELL 格式四键（本轮不占版本号）
 
 本轮不加函数名（482 枚不变），做三条行为深化线：条件统计对齐 Excel 口径、修复 v0.417 引入的 SUBTOTAL 代码错位（真·既有缺陷）、CELL 格式四键接真实数字格式。

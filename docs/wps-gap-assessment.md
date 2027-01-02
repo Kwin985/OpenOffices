@@ -2062,6 +2062,14 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：FILTERXML 的多节点结果因本引擎无动态数组只取首个（GridCraft 为 #VALUE! 桩，此处超出其覆盖）；XPath 不支持 `|`、`..`、`following-sibling` 等轴、算术/字符串函数（`contains`/`count` 等按无效 XPath #VALUE!）；XML 未做 DTD 实体展开与字符编码转换（输入按 UTF-8 字符串），命名空间匹配按 local name 宽松比较；INFO 的 directory/origin 为固定值（不读真实工作目录与滚动位置），numfile 只计当前工作簿；HYPERLINK 不落超链接对象只返回显示值；Cube/WEBSERVICE 为桩，行为对齐 Excel 无连接/无网络与 GridCraft。
 - **守卫**：新增 Rust 单测 `eval_info_matrix_web_phase22` 与 44 条 CLI 增量断言（含独立矩阵夹具），覆盖 2×2/3×3/奇异/标量/非方阵/空格/文本/错误传播、FILTERXML 正反例（菜单样例、属性与条件谓词、last()/position()、通配、text()、实体、CDATA、声明/DOCTYPE、命名空间合法与非法前缀、无效 XML/XPath、无匹配）、INFO 七键与未知键、HYPERLINK 类型口径、WEBSERVICE 与 Cube 参数个数/#N/A；Rust 260 passed+15ig，CLI 1362/1362（1318+44），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 68.3s；docx 保真 129.6s；pptx 111.7s；docx 往返 112.6s、xlsx 95.2s、ODS 165.5s、Rust 7.9s、命令层 187.9s；首轮同机高负载下 tsc spawn error（330.4s）与 docx 保真外层 1800s 超时，单独复跑两红项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 八十四、v0.429：查找引用族语义对齐 Excel / GridCraft（方向 72）
+
+- **落地**：不新增函数名（482 枚不变），对标 GridCraft `lookup.rs` 与 Excel 365 观察口径，集中修正 VLOOKUP/HLOOKUP/LOOKUP/MATCH/XLOOKUP/XMATCH/SWITCH 的匹配语义。
+- **实现**：VLOOKUP/HLOOKUP 第 4 参默认 `TRUE`（近似升序）、索引向零截断、错误查找值传播；`val_cmp` 统一为 Excel 类型序（数字 < 文本 < 逻辑 < 错误）、文本不区分大小写、数字精确比（不做 1e-9 容差）；`bsearch_lookup` 近似二分（跳过异类型、重复键取末格）；`lookup_equal_exact`/`find_lookup_exact` 精确口径（通配符 `* ? ~` + 不区分大小写 + 异类型不匹配）；MATCH 补 `match_type < 0` 降序近似；LOOKUP 补两参数组形式（宽表首行/高表首列）与三参二维结果向量；XLOOKUP 补 match_mode/search_mode 校验；`lookup_eq` 文本不区分大小写（SWITCH 保留容差）。
+- **假绿教训**：v0.361 起 VLOOKUP 省略第 4 参按精确处理且断言按此自洽（`"Durian"` 期望 `#N/A`），Excel/GridCraft 默认实为近似（应返回末行 30）——实现与断言同时偏离官方口径，属自洽假绿；同步修正断言为显式 `FALSE` 报 `#N/A`、省略参取近似。
+- **诚实边界**：真空格在求值器里是 `Val::Num(0.0)`，近似二分尚不能按 Excel 跳过空白格；XLOOKUP/XMATCH 的二分 search_mode ±2 仍走线性扫描（有序数据结果等价）。
+- **守卫**：新增 Rust 单测 `eval_lookup_semantics_phase27` 与 24 条 CLI 增量断言（新夹具 makeSearchXlsx）；cargo test --lib **265 passed+15ig**，CLI **1530/1530（1505+25）**，check-all --skip-slow ****13/13 全绿**（干净树 tsc/vite 65.9s、docx 保真 113.2s、pptx 154.7s、docx/xlsx/ODS 往返 136.0/98.2/112.6s、Rust 18.3s、命令层 247.3s；首轮高负载 tsc spawn error 与 docx 保真外层 1800s 超时，单独复跑全过后重跑门禁全绿）**；五本账 md5 未动，版本仍 0.356.0。
+
 ## 八十三、v0.428：条件统计口径、SUBTOTAL/AGGREGATE 语义修正与 CELL 格式四键（方向 71）
 
 - **落地**：不新增函数名（482 枚不变），三条行为深化——条件统计对齐 Excel 口径（通配符/不区分大小写/逻辑值/字典序/blank）；修复 v0.417 引入的 SUBTOTAL 代码 9/10 错位（真·既有缺陷）；CELL format/color/parentheses/prefix 四键接真实数字格式与对齐。
