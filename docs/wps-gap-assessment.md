@@ -2062,6 +2062,14 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：FILTERXML 的多节点结果因本引擎无动态数组只取首个（GridCraft 为 #VALUE! 桩，此处超出其覆盖）；XPath 不支持 `|`、`..`、`following-sibling` 等轴、算术/字符串函数（`contains`/`count` 等按无效 XPath #VALUE!）；XML 未做 DTD 实体展开与字符编码转换（输入按 UTF-8 字符串），命名空间匹配按 local name 宽松比较；INFO 的 directory/origin 为固定值（不读真实工作目录与滚动位置），numfile 只计当前工作簿；HYPERLINK 不落超链接对象只返回显示值；Cube/WEBSERVICE 为桩，行为对齐 Excel 无连接/无网络与 GridCraft。
 - **守卫**：新增 Rust 单测 `eval_info_matrix_web_phase22` 与 44 条 CLI 增量断言（含独立矩阵夹具），覆盖 2×2/3×3/奇异/标量/非方阵/空格/文本/错误传播、FILTERXML 正反例（菜单样例、属性与条件谓词、last()/position()、通配、text()、实体、CDATA、声明/DOCTYPE、命名空间合法与非法前缀、无效 XML/XPath、无匹配）、INFO 七键与未知键、HYPERLINK 类型口径、WEBSERVICE 与 Cube 参数个数/#N/A；Rust 260 passed+15ig，CLI 1362/1362（1318+44），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 68.3s；docx 保真 129.6s；pptx 111.7s；docx 往返 112.6s、xlsx 95.2s、ODS 165.5s、Rust 7.9s、命令层 187.9s；首轮同机高负载下 tsc spawn error（330.4s）与 docx 保真外层 1800s 超时，单独复跑两红项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 八十一、v0.426：引用族与随机数——INDIRECT/OFFSET/AREAS/CELL/RAND/RANDBETWEEN（方向 69）
+
+- **落地**：补 `INDIRECT`/`OFFSET`/`AREAS`/`CELL`/`RAND`/`RANDBETWEEN`，函数 476→482，命令 51 条不变，零新依赖；GridCraft 名单中不依赖动态数组的函数至此全部补齐（其余 30 枚动态数组/LAMBDA 族按既定口径不做）。
+- **实现**：求值器引入公式所在格上下文 `at`（ROW/COLUMN 无参、CELL 缺省引用、R1C1 相对坐标靠它）与「整枚实参的引用型调用」通道——INDIRECT/OFFSET 作为整枚实参收成 Arg::Range 引用（ISREF/ISFORMULA/FORMULATEXT/ROWS/COLUMNS 穿透），算术场景按标量；INDIRECT 支持 A1（$、单引号表名、跨表）与 R1C1 绝对/相对，OFFSET 负偏移+缺省尺寸+越界/上限校验，CELL 十一键（格式类按常规格式默认值 G/""/1/0/0），RAND 系 splitmix64 无依赖伪随机。
+- **诚实边界**：CELL 不细分日期/货币格式码；INDIRECT 不支持外簿与整列引用（Excel 口径同为 #REF!）；RAND 系为进程内确定性序列；引用型调用仅识别 INDIRECT/OFFSET 两种整枚形态。
+- **守卫**：新增 Rust 单测 `eval_ref_random_phase24` 与 61 条 CLI 增量断言（eval 子命令加第 5 参格坐标）；cargo test --lib **262 passed+15ig**，CLI **1458/1458**，check-all --skip-slow **13/13 全绿**；五本账 md5 未动，版本仍 0.356.0。
+- **夹具坑**：手写 xlsx 模板缺 `xl/styles.xml` 时读侧整表公式丢失（formulas 挂在 `read_xlsx_styles` 样式解析链上），测试夹具补最小样式表；OOXML `<f>` 不带等号、读入统一补 `=`。
+
 ## 八十、v0.425：FORECAST.ETS 族——AAA 指数平滑、季节检测与预测区间（方向 68）
 
 - **落地**：补 `FORECAST.ETS`/`FORECAST.ETS.CONFINT`/`FORECAST.ETS.SEASONALITY`/`FORECAST.ETS.STAT`，函数 472→476，命令 51 条不变，零新依赖；补齐 GridCraft 差集中最后一组可落地函数（剩余 30 枚动态数组/LAMBDA 族因本引擎无动态数组不做）。

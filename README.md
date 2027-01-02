@@ -11055,6 +11055,20 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.426 —— 对标 GridCraft 方向 69：引用族与随机数（本轮不占版本号）
+
+本轮补 6 枚引用/随机函数，函数 476 → 482（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`，零新依赖。GridCraft 名单中不依赖动态数组的函数至此全部补齐（其余 30 枚动态数组/LAMBDA 族按既定口径不做）。
+
+- **求值器升级（引用语义）**：公式求值带上「所在格」上下文 `at`（0 基行/列，经 eval_opt 传入 Parser，CLI `eval` 子命令新增第 5 参「公式所在格 A1」）；`ROW()`/`COLUMN()` 无参、`CELL` 缺省引用、`INDIRECT` 的 R1C1 相对坐标都靠它定位，无上下文（纯文本求值）时如实 #VALUE!。新增「整枚实参的引用型调用」通道：`INDIRECT(...)`/`OFFSET(...)` 作为**整枚实参**时收成 `Arg::Range` 引用（ISREF 能认出、ISFORMULA/FORMULATEXT 穿透到公式格文本、ROWS/COLUMNS/ROW/COLUMN 直接取区域几何），`INDIRECT("A1")+1` 等算术场景仍按标量求值（ISREF 判 false）。
+- **INDIRECT(ref_text,[a1])**：A1 式容 `$`、单引号表名（`''` 转义）与跨表 `表名!A1:B2`；a1=FALSE 走 R1C1（绝对 R3C2、相对 R[-1]C[1]）；空串、缺表、整列 `A:A`、外簿 `[Book1]Sheet1!A1`、越界与物化超 REF_MAX_CELLS 一律 #REF!；实参 2 枚封顶。
+- **OFFSET(reference,rows,cols,[height],[width])**：rows/cols 可负、文本数值按 Excel 宽松口径解析；height/width 缺省沿用原区域，非正 #REF!；落点越出工作表或物化格数超上限 #REF!；首参必须是引用，否则 #VALUE!。
+- **AREAS(ref)**：单表引擎恒 1；非引用 #VALUE!。
+- **CELL(info_type,[ref])**：address/col/row/contents/type/width/format/prefix/protect/color/parentheses/filename 十一键；type 按 l（标签文本）/v（数值与公式）/b（真空）；width 由列宽像素换算 (px−5)/7 四舍五入（缺省 64px→8）；格式类按 Excel 对「常规格式普通格」的默认值（format=G、prefix=""、protect=1、color=0、parentheses=0），filename 无文件名上下文返回空串；未建模键 #VALUE!。
+- **RAND/RANDBETWEEN**：splitmix64 + 全局原子计数实现的无依赖伪随机（同一公式两次求值不同）；RANDBETWEEN 上闭区间、参数取整后落界内，下界>上界 #NUM!，非数值 #VALUE!，错误传播。
+- **诚实边界**：CELL 未建模日期/货币等格式码细分（format/width 按常规格式默认值）；INDIRECT 不支持外簿与整列引用（与 Excel #REF! 口径一致）；RAND 系是进程内确定性序列（非密码学随机）；引用型调用仅识别 INDIRECT/OFFSET 两种整枚形态。
+- **守卫**：新增 Rust 单测 `eval_ref_random_phase24` 与 61 条 CLI 增量断言；`cargo test --lib` **262 passed + 15 ignored**；`test-sheet-cli.mjs` **1458/1458（1397+61）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 385.7s、docx 保真 227.2s、pptx 149.7s、docx 往返 173.4s、xlsx 往返 81.3s、ODS 55.6s、Rust 4.3s、命令层 121.2s，五本账复位均通过）。函数目录 476→482，五本账 md5 未动，版本仍 0.356.0。
+- **测试夹具修正**：makeLookupXlsx 手写模板补最小 `xl/styles.xml`——读侧公式表挂在样式解析链上（`read_xlsx_styles` 缺 styles.xml 时整表不解析，公式全丢），此前 ISFORMULA/FORMULATEXT 经 INDIRECT 的失败是夹具缺样式表所致；OOXML `<f>` 不带等号、读入统一补 `=`，FORMULATEXT 期望值同步修正为 `=1/0`。
+
 ## 发行说明：v0.425 —— 对标 GridCraft 方向 68：FORECAST.ETS 族（AAA 指数平滑、季节检测与预测区间）（本轮不占版本号）
 
 本轮补 4 枚时间序列预测函数，函数 472 → 476（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`，零新依赖。补齐 GridCraft 函数差集中最后一组可落地函数（其余 30 枚为动态数组/LAMBDA 族，本引擎无动态数组按既定口径不做）。
