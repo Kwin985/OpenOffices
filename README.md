@@ -11055,6 +11055,17 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.433 —— 对标 GridCraft 方向 76：文本族索引、通配符与多分隔符口径对齐 Excel（本轮不占版本号）
+
+本轮不加函数名（482 枚不变），对齐 GridCraft `text.rs` 与 Excel 文本族长期被宽松夹取的边界：负索引静默归零、SEARCH 无通配符、TRIM 折叠全部 Unicode 空白、TEXTBEFORE/TEXTAFTER 只认单分隔符。
+
+- **严格位置/长度参数 `text_index_arg`**：错误值原样传播、Bool 与文本数字可转、NaN/非数 `#VALUE!`；`LEFT` / `RIGHT` 长度 `<0`、`MID` 起点 `<1` 或长度 `<0`、`REPLACE` 起点 `<1` 或长度 `<0`、`FIND`/`SEARCH` 起点 `<1` 或 `>len+1`、`SUBSTITUTE` 给定实例 `<1` 均报 `#VALUE!`（不再静默夹取或退化为全换）。`FIND("","abc",2)=2` 仍按起点返回。
+- **SEARCH 通配符**：新增 `wildcard_find_at`（倒序 DP，`*` 任意串、`?` 任意单字符、`~` 转义、大小写不敏感、1:1 字符折叠保位），`FIND` 仍区分大小写且把 `*`/`?` 当字面字符。
+- **TRIM 只折 ASCII 空格**：`split(' ')` 过滤空段，保留制表符、换行与 NBSP（对齐微软 TRIM 与 GridCraft）。
+- **TEXTBEFORE / TEXTAFTER 扩展**：支持以区域传入多分隔符（`text_instances_multi`：同一位置最长优先、负实例自右扫描），`match_end=1` 按扫描方向把文本端算作一次匹配，补第 6 参 `if_not_found`（缺省仍 `#N/A`）。
+- **诚实边界**：分隔符数组通过区域引用传入（公式解析器尚不支持 `{"a","b"}` 数组常量）；`wildcard_find_at` 按字符 DP，模式极长时未设 GridCraft 的 `MAX_MATCH_WORK` 上限。
+- **守卫**：新增 Rust 单测 `eval_text_index_phase31` 与 29 条 CLI 增量断言（新夹具 makeTextIndexXlsx）；`cargo test --lib` **269 passed + 15 ignored**；`test-sheet-cli.mjs` **1638/1638（1609+29）**；check-all --skip-slow **13/13 一次全绿**（干净树 tsc/vite 86.0s、docx 保真 247.5s、pptx 66.2s、docx/xlsx/ODS 往返 69.8/58.5/59.3s、Rust 4.0s、命令层 143.5s）。函数目录 482 不变，五本账 md5 未动，版本仍 0.356.0。
+
 ## 发行说明：v0.432 —— 对标 GridCraft 方向 75：逻辑族条件求值与错误传播对齐 Excel（本轮不占版本号）
 
 本轮不加函数名（482 枚不变），修复逻辑族长期沿用的宽松 `Val::truthy` 口径——错误被静默当假、任意非空文本被当真、省略分支返回 0，均与 Excel / GridCraft 相悖。

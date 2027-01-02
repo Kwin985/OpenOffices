@@ -2062,6 +2062,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：FILTERXML 的多节点结果因本引擎无动态数组只取首个（GridCraft 为 #VALUE! 桩，此处超出其覆盖）；XPath 不支持 `|`、`..`、`following-sibling` 等轴、算术/字符串函数（`contains`/`count` 等按无效 XPath #VALUE!）；XML 未做 DTD 实体展开与字符编码转换（输入按 UTF-8 字符串），命名空间匹配按 local name 宽松比较；INFO 的 directory/origin 为固定值（不读真实工作目录与滚动位置），numfile 只计当前工作簿；HYPERLINK 不落超链接对象只返回显示值；Cube/WEBSERVICE 为桩，行为对齐 Excel 无连接/无网络与 GridCraft。
 - **守卫**：新增 Rust 单测 `eval_info_matrix_web_phase22` 与 44 条 CLI 增量断言（含独立矩阵夹具），覆盖 2×2/3×3/奇异/标量/非方阵/空格/文本/错误传播、FILTERXML 正反例（菜单样例、属性与条件谓词、last()/position()、通配、text()、实体、CDATA、声明/DOCTYPE、命名空间合法与非法前缀、无效 XML/XPath、无匹配）、INFO 七键与未知键、HYPERLINK 类型口径、WEBSERVICE 与 Cube 参数个数/#N/A；Rust 260 passed+15ig，CLI 1362/1362（1318+44），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 68.3s；docx 保真 129.6s；pptx 111.7s；docx 往返 112.6s、xlsx 95.2s、ODS 165.5s、Rust 7.9s、命令层 187.9s；首轮同机高负载下 tsc spawn error（330.4s）与 docx 保真外层 1800s 超时，单独复跑两红项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 八十八、v0.433：文本族索引、通配符与多分隔符口径对齐 Excel（方向 76）
+
+- **落地**：不新增函数名（482 枚不变），对齐 GridCraft `text.rs` 与微软文本函数口径，修正负索引静默夹取、SEARCH 缺通配符、TRIM 折叠全部 Unicode 空白、TEXTBEFORE/TEXTAFTER 仅单分隔符等差距。
+- **实现**：新增 `text_index_arg`（错误传播、Bool/文本数字可转、NaN/非数 `#VALUE!`）、`wildcard_find_at`（SEARCH 的 `*`/`?`/`~` 倒序 DP、逐字符 1:1 折叠保位）、`text_instances_multi`（多分隔符同位置最长优先、正/反向非重叠扫描）与 `fold_char`；`LEFT`/`RIGHT`/`MID`/`REPLACE`/`FIND`/`SEARCH`/`SUBSTITUTE` 全接线；`TRIM` 改 `split(' ')` 只折 ASCII 空格；`TEXTBEFORE`/`TEXTAFTER` 支持区域多分隔符、按扫描方向处理的 `match_end=1`、第 6 参 `if_not_found`，移除旧单分隔符 `text_instances`。
+- **诚实边界**：分隔符数组借区域引用传入（公式解析器不支持 `{"a","b"}` 数组常量）；`wildcard_find_at` 未设 GridCraft 的 `MAX_MATCH_WORK` 上限；`SUBSTITUTE` / `FIND` 仍按字节 `str::replace` / `char` 切片处理，UTF-16 代理对边界未细分。
+- **守卫**：新增 Rust 单测 `eval_text_index_phase31` 与 29 条 CLI 增量断言（新夹具 makeTextIndexXlsx）；cargo test --lib **269 passed+15ig**，CLI **1638/1638（1609+29）**，check-all --skip-slow **13/13 一次全绿**（干净树 tsc/vite 86.0s、docx 保真 247.5s、pptx 66.2s、docx/xlsx/ODS 往返 69.8/58.5/59.3s、Rust 4.0s、命令层 143.5s）；五本账 md5 未动，版本仍 0.356.0。
+
 ## 八十七、v0.432：逻辑族条件求值与错误传播对齐 Excel（方向 75）
 
 - **落地**：不新增函数名（482 枚不变），修复逻辑族长期共用的宽松 `Val::truthy` 口径——此前 `Val::Err` 被静默当假、任意非空文本被当真、IF 省略分支返回 0；对齐 GridCraft `info.rs`（`if_fn`/`ifs`/`logicals`/`switch`/`choose`）与微软 AND/IF 文档。
