@@ -1703,44 +1703,78 @@ impl<'a> Parser<'a> {
             // --- v0.358 文本（标量）---
             "UPPER" => Ok(Val::Str(s0().to_uppercase())),
             "LOWER" => Ok(Val::Str(s0().to_lowercase())),
-            "TRIM" => Ok(Val::Str(s0().split_whitespace().collect::<Vec<_>>().join(" "))),
+            // v0.433：TRIM 只折叠 ASCII 空格 0x20（保留制表符/换行等，对齐 Excel / GridCraft）
+            "TRIM" => Ok(Val::Str(s0().split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "))),
             "LEFT" => {
-                let n = nums.get(1).copied().unwrap_or(1.0).max(0.0) as usize;
-                Ok(Val::Str(s0().chars().take(n).collect()))
+                let n = match text_index_arg(scalars.get(1), 1.0) {
+                    Ok(n) => n,
+                    Err(e) => return Ok(e),
+                };
+                if n < 0.0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                Ok(Val::Str(s0().chars().take(n.trunc() as usize).collect()))
             }
             "RIGHT" => {
-                let n = nums.get(1).copied().unwrap_or(1.0).max(0.0) as usize;
+                let n = match text_index_arg(scalars.get(1), 1.0) {
+                    Ok(n) => n,
+                    Err(e) => return Ok(e),
+                };
+                if n < 0.0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
                 let s = s0();
                 let len = s.chars().count();
-                Ok(Val::Str(s.chars().skip(len.saturating_sub(n)).collect()))
+                Ok(Val::Str(s.chars().skip(len.saturating_sub(n.trunc() as usize)).collect()))
             }
             "MID" => {
-                // Excel MID 起点 1 基；这里按字符计
-                let start = nums.get(1).copied().unwrap_or(1.0).max(1.0) as usize - 1;
-                let len = nums.get(2).copied().unwrap_or(0.0).max(0.0) as usize;
-                Ok(Val::Str(s0().chars().skip(start).take(len).collect()))
+                // Excel MID 起点 1 基按字符计；起点 <1 或长度 <0 报 #VALUE!
+                let start = match text_index_arg(scalars.get(1), 1.0) {
+                    Ok(n) => n,
+                    Err(e) => return Ok(e),
+                };
+                let len = match text_index_arg(scalars.get(2), 0.0) {
+                    Ok(n) => n,
+                    Err(e) => return Ok(e),
+                };
+                if start < 1.0 || len < 0.0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                Ok(Val::Str(s0().chars().skip(start.trunc() as usize - 1)
+                    .take(len.trunc() as usize).collect()))
             }
 
-            // --- v0.364 文本（查找/替换/拼接）---
-            // FIND(needle, haystack, [start])：区分大小写，1 基位置，找不到 #VALUE!
+            // --- v0.364 文本（查找/替换/拼接）；v0.433 严格起点校验 + SEARCH 通配符 ---
+            // FIND(needle, haystack, [start])：区分大小写、无通配符；SEARCH 不区分大小写且支持 * ? ~。
             "FIND" | "SEARCH" => {
                 let needle = scalars.first().map(|v| v.text()).unwrap_or_default();
                 let hay = scalars.get(1).map(|v| v.text()).unwrap_or_default();
-                let start = scalars.get(2).map(|v| v.as_num()).unwrap_or(1.0).max(1.0) as usize;
-                // 跳过 start-1 个字符再找，偏移量按字符回算成 1 基
-                let tail: String = hay.chars().skip(start - 1).collect();
+                let start = match text_index_arg(scalars.get(2), 1.0) {
+                    Ok(n) => n,
+                    Err(e) => return Ok(e),
+                };
+                let hc: Vec<char> = hay.chars().collect();
+                let nc: Vec<char> = needle.chars().collect();
+                if start < 1.0 || start > hc.len().max(1) as f64 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let st = start as usize - 1;
                 let found = if u == "FIND" {
-                    tail.find(&needle)
+                    if nc.is_empty() {
+                        Some(st)
+                    } else {
+                        (st..=hc.len()).find(|&i| i + nc.len() <= hc.len() && hc[i..i + nc.len()] == nc[..])
+                    }
                 } else {
-                    // SEARCH 不区分大小写：两边同时小写化再找（ASCII 场景成立，已记边界）
-                    tail.to_lowercase().find(&needle.to_lowercase())
+                    wildcard_find_at(&hc, &nc, st)
                 };
                 Ok(match found {
-                    Some(byte_off) => Val::Num((start - 1 + tail[..byte_off].chars().count() + 1) as f64),
+                    Some(p) => Val::Num((p + 1) as f64),
                     None => Val::Err("#VALUE!".into()),
                 })
             }
-            // SUBSTITUTE(text, old, new, [instance])：给 instance 只换第 N 个，否则全换
+            // SUBSTITUTE(text, old, new, [instance])：给 instance 只换第 N 个，否则全换；
+            // 给了 instance 却 <1 或非数报 #VALUE!（不再静默退化为全换）。
             "SUBSTITUTE" => {
                 let text = scalars.first().map(|v| v.text()).unwrap_or_default();
                 let old = scalars.get(1).map(|v| v.text()).unwrap_or_default();
@@ -1748,13 +1782,19 @@ impl<'a> Parser<'a> {
                 if old.is_empty() {
                     return Ok(Val::Str(text));
                 }
-                let instance = scalars.get(3).map(|v| v.as_num()).filter(|n| *n >= 1.0);
+                let instance = match scalars.get(3) {
+                    None => None,
+                    Some(v) => match text_index_arg(Some(v), 0.0) {
+                        Ok(n) if n >= 1.0 => Some(n.trunc() as usize),
+                        Err(e) => return Ok(e),
+                        _ => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
                 let out = match instance {
                     None => text.replace(&old, &new),
-                    Some(n) => {
+                    Some(target) => {
                         // 只替换第 n 个匹配：逐个扫描替换
                         let mut count = 0usize;
-                        let target = n as usize;
                         let mut result = String::new();
                         let mut rest = text.as_str();
                         loop {
@@ -1777,14 +1817,24 @@ impl<'a> Parser<'a> {
                 };
                 Ok(Val::Str(out))
             }
-            // REPLACE(old_text, start_num, num_chars, new_text)：1 基起点按字符替换
+            // REPLACE(old_text, start_num, num_chars, new_text)：1 基起点按字符替换；
+            // 起点 <1 或替换长度 <0 报 #VALUE!（起点越过末字符仍把新文本附到末尾）。
             "REPLACE" => {
                 let text = scalars.first().map(|v| v.text()).unwrap_or_default();
-                let start = scalars.get(1).map(|v| v.as_num()).unwrap_or(1.0).max(1.0) as usize;
-                let nchars = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0).max(0.0) as usize;
+                let start = match text_index_arg(scalars.get(1), 1.0) {
+                    Ok(n) => n,
+                    Err(e) => return Ok(e),
+                };
+                let nchars = match text_index_arg(scalars.get(2), 0.0) {
+                    Ok(n) => n,
+                    Err(e) => return Ok(e),
+                };
+                if start < 1.0 || nchars < 0.0 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
                 let new = scalars.get(3).map(|v| v.text()).unwrap_or_default();
-                let head: String = text.chars().take(start - 1).collect();
-                let tail: String = text.chars().skip(start - 1 + nchars).collect();
+                let head: String = text.chars().take(start.trunc() as usize - 1).collect();
+                let tail: String = text.chars().skip(start.trunc() as usize - 1 + nchars.trunc() as usize).collect();
                 Ok(Val::Str(format!("{head}{new}{tail}")))
             }
 
@@ -4244,47 +4294,53 @@ impl<'a> Parser<'a> {
             // TEXTBEFORE/TEXTAFTER(text, delimiter, [instance_num], [match_mode], [match_end])：
             // instance 缺省 1、正数从头数、负数从尾数、0 或越界 #N/A（0 另报 #VALUE!）；
             // match_mode 0 区分大小写 / 1 不区分；match_end 1 时把文本末尾也算一次分隔符；空分隔符 #VALUE!。
+            // TEXTBEFORE/TEXTAFTER(text, delimiter, [instance_num], [match_mode], [match_end], [if_not_found])：
+            // v0.433 支持多分隔符（区域）、match_end 按扫描方向置端、if_not_found。
             "TEXTBEFORE" | "TEXTAFTER" => {
                 let text = s0();
-                let delim = match scalars.get(1) {
-                    Some(v) => v.text(),
-                    None => return Ok(Val::Err("#VALUE!".into())),
+                let delims: Vec<Vec<char>> = match args.get(1) {
+                    Some(Arg::Range(r)) => r.vals.iter().map(|v| v.text().chars().collect())
+                        .filter(|d: &Vec<char>| !d.is_empty()).collect(),
+                    Some(a) => {
+                        let s = a.scalar().text();
+                        if s.is_empty() { Vec::new() } else { vec![s.chars().collect()] }
+                    }
+                    None => Vec::new(),
                 };
-                if delim.is_empty() {
+                if delims.is_empty() {
                     return Ok(Val::Err("#VALUE!".into()));
                 }
-                let inst = match scalars.get(2) {
-                    None => 1.0,
-                    Some(v) => match num_strict(Some(v)) {
-                        Some(x) => x.trunc(),
-                        None => return Ok(Val::Err("#VALUE!".into())),
-                    },
+                let inst = match text_index_arg(scalars.get(2), 1.0) {
+                    Ok(x) => x.trunc(),
+                    Err(e) => return Ok(e),
                 };
-                if !inst.is_finite() || inst == 0.0 {
+                if inst == 0.0 || !inst.is_finite() {
                     return Ok(Val::Err("#VALUE!".into()));
                 }
-                let mode = match scalars.get(3) {
-                    None => 0.0,
-                    Some(v) => match num_strict(Some(v)) {
-                        Some(x) => x.trunc(),
-                        None => return Ok(Val::Err("#VALUE!".into())),
-                    },
+                let mode = match text_index_arg(scalars.get(3), 0.0) {
+                    Ok(x) => x.trunc(),
+                    Err(e) => return Ok(e),
                 };
-                let mend = match scalars.get(4) {
-                    None => 0.0,
-                    Some(v) => match num_strict(Some(v)) {
-                        Some(x) => x.trunc(),
-                        None => return Ok(Val::Err("#VALUE!".into())),
-                    },
+                let mend = match text_index_arg(scalars.get(4), 0.0) {
+                    Ok(x) => x.trunc(),
+                    Err(e) => return Ok(e),
                 };
                 if (mode != 0.0 && mode != 1.0) || (mend != 0.0 && mend != 1.0) {
                     return Ok(Val::Err("#VALUE!".into()));
                 }
                 let hay: Vec<char> = text.chars().collect();
-                let needle: Vec<char> = delim.chars().collect();
-                let mut insts = text_instances(&hay, &needle, mode == 1.0);
+                if inst.abs() > hay.len().max(1) as f64 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                let mut insts = text_instances_multi(&hay, &delims, mode == 1.0, inst < 0.0);
                 if mend == 1.0 {
-                    insts.push((hay.len(), hay.len()));
+                    if inst > 0.0 {
+                        if insts.last().is_none_or(|x| x.0 != hay.len()) {
+                            insts.push((hay.len(), hay.len()));
+                        }
+                    } else if insts.first().is_none_or(|x| x.0 != 0) {
+                        insts.insert(0, (0, 0));
+                    }
                 }
                 let idx = if inst > 0.0 {
                     inst as i64 - 1
@@ -4292,7 +4348,10 @@ impl<'a> Parser<'a> {
                     insts.len() as i64 + inst as i64
                 };
                 if idx < 0 || idx as usize >= insts.len() {
-                    return Ok(Val::Err("#N/A".into()));
+                    return Ok(match args.get(5) {
+                        Some(a) => a.scalar(),
+                        None => Val::Err("#N/A".into()),
+                    });
                 }
                 let (st, en) = insts[idx as usize];
                 let picked: String = if u == "TEXTBEFORE" {
@@ -12150,26 +12209,118 @@ fn math_snap_int(q: f64) -> f64 {
 }
 
 /// 在字符序列里找子串的全部不重叠出现位置（char 下标），`ci` 为大小写不敏感。
-fn text_instances(hay: &[char], needle: &[char], ci: bool) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    if needle.is_empty() || needle.len() > hay.len() {
-        return out;
+// v0.433（方向76）：文本族索引/分隔符口径对齐 Excel / GridCraft。
+/// 文本位置与长度参数的严格数值转换：错误原样传播，文本数字与逻辑可转，其余 #VALUE!。
+fn text_index_arg(v: Option<&Val>, default: f64) -> Result<f64, Val> {
+    let n = match v {
+        None => default,
+        Some(Val::Err(e)) => return Err(Val::Err(e.clone())),
+        Some(Val::Num(n)) => *n,
+        Some(Val::Bool(b)) => if *b { 1.0 } else { 0.0 },
+        Some(Val::Str(s)) => match value_parse_number(s.trim()) {
+            Some(n) => n,
+            None => return Err(Val::Err("#VALUE!".into())),
+        },
+    };
+    if !n.is_finite() {
+        return Err(Val::Err("#VALUE!".into()));
     }
-    let mut i = 0;
-    while i + needle.len() <= hay.len() {
-        let hit = (0..needle.len()).all(|k| {
-            let (a, b) = (hay[i + k], needle[k]);
-            if ci {
-                a.to_lowercase().eq(b.to_lowercase())
+    Ok(n)
+}
+
+/// 逐字符大小写折叠（1:1 保位，避免 to_lowercase 展开多字符造成下标错位）。
+fn fold_char(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+/// SEARCH 通配符匹配：从 hay[start..] 找首个匹配 pat 的位置（0 基字符下标）。
+/// `*` 任意串、`?` 任意单字符、`~` 转义，大小写不敏感；倒序 DP，O(n·m) 无递归栈风险。
+fn wildcard_find_at(hay: &[char], pat: &[char], start: usize) -> Option<usize> {
+    let n = hay.len();
+    let m = pat.len();
+    if m == 0 {
+        return Some(start.min(n));
+    }
+    // dp[j] 表示从当前位置起 pat[j..] 能匹配该处后缀的某个前缀（SEARCH 不要求吞尽整串）。
+    // 末尾 i=n 的初值：仅由 '*' 组成的剩余模式可匹配空前缀。
+    let mut dp = vec![false; m + 1];
+    let mut next = vec![false; m + 1];
+    dp[m] = true;
+    for j in (0..m).rev() {
+        dp[j] = pat[j] == '*' && dp[j + 1];
+    }
+    let mut ans = None;
+    for i in (0..=n).rev() {
+        next[m] = true;
+        for j in (0..m).rev() {
+            let (advance, ch_ok) = if j + 1 < m && pat[j] == '~' {
+                (j + 2, i < n && fold_char(hay[i]) == fold_char(pat[j + 1]))
             } else {
-                a == b
+                (j + 1, i < n && (pat[j] == '?' || fold_char(hay[i]) == fold_char(pat[j])))
+            };
+            // `*` 匹配零字符退出到 pat[j+1..]（同轮 next[j+1] 已算好）；
+            // 消耗 hay[i] 后仍需 pat[j..] 匹配 hay[i+1..]（上一轮 dp[j]）。
+            let star = pat[j] == '*' && (next[j + 1] || (i < n && dp[j]));
+            next[j] = star || (ch_ok && dp[advance]);
+        }
+        // 倒序扫描，最后一次命中的 i 即最小起点。
+        if i >= start && next[0] {
+            ans = Some(i);
+        }
+        std::mem::swap(&mut dp, &mut next);
+    }
+    ans
+}
+
+/// 多分隔符的非重叠匹配（返回升序 (start, end) 字符下标）；同一位置优先最长分隔符。
+/// from_end=true 时自右向左扫描（供负 instance 使用）。空分隔符列表返回空。
+fn text_instances_multi(hay: &[char], delims: &[Vec<char>], ci: bool, from_end: bool) -> Vec<(usize, usize)> {
+    let mut ds: Vec<Vec<char>> = delims
+        .iter()
+        .filter(|d| !d.is_empty())
+        .map(|d| if ci { d.iter().copied().map(fold_char).collect() } else { d.clone() })
+        .collect();
+    ds.sort_unstable();
+    ds.dedup();
+    if ds.is_empty() {
+        return Vec::new();
+    }
+    let h: Vec<char> = if ci { hay.iter().copied().map(fold_char).collect() } else { hay.to_vec() };
+    let longest_at = |pos: usize, before: bool| -> Option<usize> {
+        ds.iter()
+            .filter(|d| {
+                if before {
+                    pos >= d.len() && &h[pos - d.len()..pos] == d.as_slice()
+                } else {
+                    pos + d.len() <= h.len() && &h[pos..pos + d.len()] == d.as_slice()
+                }
+            })
+            .map(Vec::len)
+            .max()
+    };
+    let mut out = Vec::new();
+    if from_end {
+        let mut j = h.len();
+        while j > 0 {
+            match longest_at(j, true) {
+                Some(l) => {
+                    out.push((j - l, j));
+                    j -= l;
+                }
+                None => j -= 1,
             }
-        });
-        if hit {
-            out.push((i, i + needle.len()));
-            i += needle.len();
-        } else {
-            i += 1;
+        }
+        out.reverse();
+    } else {
+        let mut i = 0;
+        while i < h.len() {
+            match longest_at(i, false) {
+                Some(l) => {
+                    out.push((i, i + l));
+                    i += l;
+                }
+                None => i += 1,
+            }
         }
     }
     out
@@ -20703,5 +20854,58 @@ mod tests {
         assert_eq!(ev("CHOOSE(1/0,\"a\",\"b\")"), Val::Err("#DIV/0!".into()));
         assert_eq!(ev("IFERROR(1/0,9)"), Val::Num(9.0));
         assert_eq!(ev("IFNA(1/0,9)"), Val::Err("#DIV/0!".into()));
+    }
+
+    #[test]
+    fn eval_text_index_phase31() {
+        let ch = |s: &str| s.chars().collect::<Vec<char>>();
+        // ---- wildcard_find_at 纯函数 ----
+        assert_eq!(wildcard_find_at(&ch("Banana"), &ch("a*a"), 0), Some(1));
+        assert_eq!(wildcard_find_at(&ch("Banana"), &ch("B?n"), 0), Some(0));
+        assert_eq!(wildcard_find_at(&ch("a*b"), &ch("a~*b"), 0), Some(0));
+        assert_eq!(wildcard_find_at(&ch("abc"), &ch("*z"), 0), None);
+        assert_eq!(wildcard_find_at(&ch("abc"), &[], 2), Some(2));
+        assert_eq!(wildcard_find_at(&ch("a1b1c"), &ch("?1*"), 1), Some(2));
+        assert_eq!(wildcard_find_at(&ch("a1b2"), &ch("?1*"), 1), None);
+        // ---- text_instances_multi：多分隔符、最长优先、负向扫描 ----
+        assert_eq!(text_instances_multi(&ch("a-b_c"), &[ch("-"), ch("_")], false, false), vec![(1, 2), (3, 4)]);
+        assert_eq!(text_instances_multi(&ch("a--b"), &[ch("-"), ch("--")], false, false), vec![(1, 3)]);
+        assert_eq!(text_instances_multi(&ch("A-B"), &[ch("-")], true, false), vec![(1, 2)]);
+        assert_eq!(text_instances_multi(&ch("a-b_c"), &[ch("-"), ch("_")], false, true), vec![(1, 2), (3, 4)]);
+        assert_eq!(text_instances_multi(&ch("abc"), &[], false, false), Vec::<(usize, usize)>::new());
+        // ---- text_index_arg 纯函数 ----
+        assert_eq!(text_index_arg(Some(&Val::Num(2.7)), 1.0), Ok(2.7));
+        assert_eq!(text_index_arg(Some(&Val::Bool(true)), 0.0), Ok(1.0));
+        assert_eq!(text_index_arg(Some(&Val::Str("3".into())), 0.0), Ok(3.0));
+        assert_eq!(text_index_arg(Some(&Val::Str("bad".into())), 0.0), Err(Val::Err("#VALUE!".into())));
+        assert_eq!(text_index_arg(Some(&Val::Err("#DIV/0!".into())), 0.0), Err(Val::Err("#DIV/0!".into())));
+        // ---- session 全链 ----
+        let book = wb(vec![(0, 0, json!("-"), None), (1, 0, json!("_"), None)]);
+        let ev = |f: &str| eval_in_book(f, &book, "Sheet1", &mut HashSet::new()).unwrap();
+        assert_eq!(ev("LEFT(\"Hello\",-1)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("LEFT(\"Hello\",\"bad\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("LEFT(\"Hello\",TRUE)"), Val::Str("H".into()));
+        assert_eq!(ev("RIGHT(\"Hello\",-1)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("MID(\"Hello\",0,2)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("MID(\"Hello\",1,-1)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("REPLACE(\"Hello\",0,2,\"X\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("REPLACE(\"Hello\",1,-1,\"X\")"), Val::Err("#VALUE!".into()));
+        let trim_tab = format!("TRIM(\"  a\t b  \")");
+        assert_eq!(ev(&trim_tab), Val::Str("a\t b".into()));
+        assert_eq!(ev("FIND(\"a\",\"Banana\",0)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FIND(\"a\",\"Banana\",7)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("FIND(\"\",\"abc\",2)").as_num(), 2.0);
+        assert_eq!(ev("SEARCH(\"a*a\",\"Banana\")").as_num(), 2.0);
+        assert_eq!(ev("SEARCH(\"b?n\",\"Banana\")").as_num(), 1.0);
+        assert_eq!(ev("SEARCH(\"~*\",\"a*b\")").as_num(), 2.0);
+        assert_eq!(ev("FIND(\"*\",\"a*b\")").as_num(), 2.0);
+        assert_eq!(ev("SUBSTITUTE(\"a-a-a\",\"a\",\"b\",0)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("SUBSTITUTE(\"a-a-a\",\"a\",\"b\",-1)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("SUBSTITUTE(\"a-a-a\",\"a\",\"b\",2.9)"), Val::Str("a-b-a".into()));
+        assert_eq!(ev("SUBSTITUTE(\"a-a-a\",\"a\",\"b\",1/0)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("TEXTAFTER(\"a-b_c\",A1:A2,1)"), Val::Str("b_c".into()));
+        assert_eq!(ev("TEXTBEFORE(\"c_b-a\",A1:A2,-1)"), Val::Str("c_b".into()));
+        assert_eq!(ev("TEXTBEFORE(\"x\",\"-\",1,0,0,\"none\")"), Val::Str("none".into()));
+        assert_eq!(ev("TEXTBEFORE(\"abc\",\"-\",1,0,1)"), Val::Str("abc".into()));
     }
 }

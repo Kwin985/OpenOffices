@@ -204,6 +204,29 @@ async function makeLogicXlsx() {
   return path
 }
 
+// v0.433：文本族索引/分隔符夹具。A1="-", A2="_", B1="  a\t b  "（含真实 tab）。
+async function makeTextIndexXlsx() {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const z = new JSZip()
+  z.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`)
+  z.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  z.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+  z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  z.file('xl/styles.xml', `<?xml version="1.0"?><styleSheet xmlns="${NS}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`)
+  const sc = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`
+  const row = (r, inner) => `<row r="${r}">${inner}</row>`
+  const cells = [
+    row(1, sc('A1', '-') + sc('B1', '  a&#9; b  ')),
+    row(2, sc('A2', '_')),
+  ].join('')
+  z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>${cells}</sheetData></worksheet>`)
+  const dir = mkdtempSync(join(tmpdir(), 'sheetcli-textindex-'))
+  const path = join(dir, 'booktextindex.xlsx')
+  writeFileSync(path, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+  return path
+}
+
 // v0.429：查找引用族 Excel/GridCraft 语义夹具。
 // A1:A5=2/10/10/30/50，B1:B5=a..e；C1:C5 降序 50..10；D1:E3 文本键表；
 // F1:F3=0.3/0.30000000000000004/0.4；G1:G5=100..500；H1:J2 横表。
@@ -2027,6 +2050,39 @@ if (binExists) {
   check('CHOOSE 索引错误传播 #DIV/0!', evalLg('=CHOOSE(1/0,"a","b")')?.error === '#DIV/0!')
   check('IFERROR 兜住除零 =9', evalLg('=IFERROR(1/0,9)') === 9)
   check('IFNA 非 #N/A 原样透传', evalLg('=IFNA(1/0,9)')?.error === '#DIV/0!')
+
+  // --- v0.433 方向76：文本族索引/分隔符口径对齐 Excel ---
+  const fTi = await makeTextIndexXlsx()
+  const evalTi = (f) => JSON.parse(run(['eval', fTi, 'Sheet1', f]).stdout || '{}').result
+  check('LEFT 负长度 #VALUE!', evalTi('=LEFT("Hello",-1)')?.error === '#VALUE!')
+  check('LEFT 文本长度 #VALUE!', evalTi('=LEFT("Hello","bad")')?.error === '#VALUE!')
+  check('LEFT 逻辑长度 =H', evalTi('=LEFT("Hello",TRUE)') === 'H')
+  check('RIGHT 负长度 #VALUE!', evalTi('=RIGHT("Hello",-1)')?.error === '#VALUE!')
+  check('MID 起点 0 #VALUE!', evalTi('=MID("Hello",0,2)')?.error === '#VALUE!')
+  check('MID 负长度 #VALUE!', evalTi('=MID("Hello",1,-1)')?.error === '#VALUE!')
+  check('REPLACE 起点 0 #VALUE!', evalTi('=REPLACE("Hello",0,2,"X")')?.error === '#VALUE!')
+  check('REPLACE 负长度 #VALUE!', evalTi('=REPLACE("Hello",1,-1,"X")')?.error === '#VALUE!')
+  check('TRIM 只折 ASCII 空格保留 tab', evalTi('=TRIM(B1)') === 'a\t b')
+  check('TRIM 多空格折叠 =a b', evalTi('=TRIM("  a   b  ")') === 'a b')
+  check('FIND 起点 0 #VALUE!', evalTi('=FIND("a","Banana",0)')?.error === '#VALUE!')
+  check('FIND 起点越界 #VALUE!', evalTi('=FIND("a","Banana",7)')?.error === '#VALUE!')
+  check('FIND 空查找串按起点 =2', evalTi('=FIND("","abc",2)') === 2)
+  check('FIND 星号按字面 =2', evalTi('=FIND("*","a*b")') === 2)
+  check('SEARCH 通配符 * =2', evalTi('=SEARCH("a*a","Banana")') === 2)
+  check('SEARCH 通配符 ? =1', evalTi('=SEARCH("b?n","Banana")') === 1)
+  check('SEARCH 转义 ~* =2', evalTi('=SEARCH("~*","a*b")') === 2)
+  check('SEARCH 通配符无命中 #VALUE!', evalTi('=SEARCH("*z","abc")')?.error === '#VALUE!')
+  check('SUBSTITUTE 实例 0 #VALUE!', evalTi('=SUBSTITUTE("a-a-a","a","b",0)')?.error === '#VALUE!')
+  check('SUBSTITUTE 实例负 #VALUE!', evalTi('=SUBSTITUTE("a-a-a","a","b",-1)')?.error === '#VALUE!')
+  check('SUBSTITUTE 实例截断 =a-b-a', evalTi('=SUBSTITUTE("a-a-a","a","b",2.9)') === 'a-b-a')
+  check('SUBSTITUTE 实例错误传播', evalTi('=SUBSTITUTE("a-a-a","a","b",1/0)')?.error === '#DIV/0!')
+  check('TEXTAFTER 多分隔符区域 =b_c', evalTi('=TEXTAFTER("a-b_c",A1:A2,1)') === 'b_c')
+  check('TEXTBEFORE 多分隔符负实例 =c_b', evalTi('=TEXTBEFORE("c_b-a",A1:A2,-1)') === 'c_b')
+  check('TEXTBEFORE if_not_found 文本', evalTi('=TEXTBEFORE("x","-",1,0,0,"none")') === 'none')
+  check('TEXTAFTER if_not_found 数字', evalTi('=TEXTAFTER("x","-",1,0,0,42)') === 42)
+  check('TEXTBEFORE match_end=1 =abc', evalTi('=TEXTBEFORE("abc","-",1,0,1)') === 'abc')
+  check('TEXTBEFORE 实例 0 #VALUE!', evalTi('=TEXTBEFORE("a-b-c","-",0)')?.error === '#VALUE!')
+  check('TEXTAFTER 未命中无兜底 #N/A', evalTi('=TEXTAFTER("abc","-",1,0,0)')?.error === '#N/A')
 
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()
