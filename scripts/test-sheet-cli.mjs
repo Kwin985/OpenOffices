@@ -175,6 +175,35 @@ async function makeCriteriaDateXlsx() {
   return path
 }
 
+// v0.432：逻辑族条件求值夹具。A1=TRUE, A2="ignore", A3=真空白, A4="x", A5=10, A6=FALSE。
+async function makeLogicXlsx() {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const z = new JSZip()
+  z.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`)
+  z.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  z.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+  z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  z.file('xl/styles.xml', `<?xml version="1.0"?><styleSheet xmlns="${NS}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`)
+  const sc = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`
+  const nc = (ref, n) => `<c r="${ref}"><v>${n}</v></c>`
+  const bc = (ref, b) => `<c r="${ref}" t="b"><v>${b ? 1 : 0}</v></c>`
+  const row = (r, inner) => `<row r="${r}">${inner}</row>`
+  const cells = [
+    row(1, bc('A1', true) + nc('B1', 0)),
+    row(2, sc('A2', 'ignore') + nc('B2', 5)),
+    // 第 3 行 A3 真空白
+    row(4, sc('A4', 'x')),
+    row(5, nc('A5', 10)),
+    row(6, bc('A6', false)),
+  ].join('')
+  z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>${cells}</sheetData></worksheet>`)
+  const dir = mkdtempSync(join(tmpdir(), 'sheetcli-logic-'))
+  const path = join(dir, 'booklogic.xlsx')
+  writeFileSync(path, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+  return path
+}
+
 // v0.429：查找引用族 Excel/GridCraft 语义夹具。
 // A1:A5=2/10/10/30/50，B1:B5=a..e；C1:C5 降序 50..10；D1:E3 文本键表；
 // F1:F3=0.3/0.30000000000000004/0.4；G1:G5=100..500；H1:J2 横表。
@@ -1965,6 +1994,39 @@ if (binExists) {
   check('COUNTIFS 超 255 字符条件截断不报错 =0', evalCd(`=COUNTIFS(A1:A4,"${longCrit}",B1:B4,">0")`) === 0)
   check('1904 日期条件按系统解析 =1', evalD4('=COUNTIF(A1:A1,"2026/3/1")') === 1)
   check('1904 日期序条件按系统解析 =1', evalD4('=COUNTIF(A1:A1,">2026/2/28")') === 1)
+
+  // --- v0.432 方向75：逻辑族条件求值、错误传播与引用文本忽略 ---
+  const fLogic = await makeLogicXlsx()
+  const evalLg = (f) => JSON.parse(run(['eval', fLogic, 'Sheet1', f]).stdout || '{}').result
+  check('IF 条件错误传播 #DIV/0!', evalLg('=IF(1/0,1,2)')?.error === '#DIV/0!')
+  check('IF 条件普通文本 #VALUE!', evalLg('=IF("abc",1,2)')?.error === '#VALUE!')
+  check('IF 条件文本 TRUE 按真 =1', evalLg('=IF("TRUE",1,2)') === 1)
+  check('IF 条件文本 false 按假 =2', evalLg('=IF("false",1,2)') === 2)
+  check('IF 仅真值参数 =true', evalLg('=IF(TRUE)') === true)
+  check('IF 仅条件假 =false', evalLg('=IF(FALSE)') === false)
+  check('IF 假分支省略 =false', evalLg('=IF(0,1)') === false)
+  check('IF 布尔格条件 =1', evalLg('=IF(A1,1,2)') === 1)
+  check('IF 引用文本条件 #VALUE!', evalLg('=IF(A2,1,2)')?.error === '#VALUE!')
+  check('IFS 条件错误传播 #DIV/0!', evalLg('=IFS(1/0,1,TRUE,2)')?.error === '#DIV/0!')
+  check('IFS 条件普通文本 #VALUE!', evalLg('=IFS("x",1,TRUE,2)')?.error === '#VALUE!')
+  check('IFS 奇数参数 #N/A', evalLg('=IFS(TRUE,1,2)')?.error === '#N/A')
+  check('IFS 命中第2条件 =2', evalLg('=IFS(FALSE,1,TRUE,2)') === 2)
+  check('AND 条件错误传播 #DIV/0!', evalLg('=AND(1/0,TRUE)')?.error === '#DIV/0!')
+  check('AND 直接文本 #VALUE!', evalLg('=AND("abc")')?.error === '#VALUE!')
+  check('AND 区域忽略文本与空白 =true', evalLg('=AND(A1:A3)') === true)
+  check('AND 区域全文本 #VALUE!', evalLg('=AND(A4:A4)')?.error === '#VALUE!')
+  check('AND 区域数值与布尔混排 =false', evalLg('=AND(A5:A6)') === false)
+  check('OR 区域忽略文本与空白 =true', evalLg('=OR(FALSE,A1:A3)') === true)
+  check('OR 区域全文本 #VALUE!', evalLg('=OR(A4:A4)')?.error === '#VALUE!')
+  check('XOR 条件错误传播 #DIV/0!', evalLg('=XOR(1/0,TRUE)')?.error === '#DIV/0!')
+  check('NOT 条件错误传播 #DIV/0!', evalLg('=NOT(1/0)')?.error === '#DIV/0!')
+  check('NOT 直接文本 #VALUE!', evalLg('=NOT("abc")')?.error === '#VALUE!')
+  check('NOT 零 =true', evalLg('=NOT(0)') === true)
+  check('SWITCH 表达式错误传播 #DIV/0!', evalLg('=SWITCH(1/0,1,"a","d")')?.error === '#DIV/0!')
+  check('SWITCH 匹配值错误传播 #DIV/0!', evalLg('=SWITCH(1,1/0,"a","d")')?.error === '#DIV/0!')
+  check('CHOOSE 索引错误传播 #DIV/0!', evalLg('=CHOOSE(1/0,"a","b")')?.error === '#DIV/0!')
+  check('IFERROR 兜住除零 =9', evalLg('=IFERROR(1/0,9)') === 9)
+  check('IFNA 非 #N/A 原样透传', evalLg('=IFNA(1/0,9)')?.error === '#DIV/0!')
 
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()

@@ -592,6 +592,57 @@ impl Val {
     }
 }
 
+// v0.432（方向75）：逻辑族条件求值对齐 Excel / GridCraft。
+// 与宽松的 Val::truthy（文本非空即真、错误静默为假）不同，IF/IFS/AND/OR/NOT/XOR/SWITCH 要求：
+// 错误原样传播，数值按非 0 判定，标量文本仅 "TRUE"/"FALSE" 与空串可转，其余文本 #VALUE!；
+// 引用区域中的文本与真空白格按微软 AND 文档忽略，有效逻辑值全无则 #VALUE!。
+fn logical_bool(v: &Val) -> Val {
+    match v {
+        Val::Bool(b) => Val::Bool(*b),
+        Val::Num(n) => Val::Bool(*n != 0.0),
+        Val::Str(s) => {
+            let t = s.trim();
+            if t.eq_ignore_ascii_case("TRUE") {
+                Val::Bool(true)
+            } else if t.is_empty() || t.eq_ignore_ascii_case("FALSE") {
+                Val::Bool(false)
+            } else {
+                Val::Err("#VALUE!".into())
+            }
+        }
+        Val::Err(e) => Val::Err(e.clone()),
+    }
+}
+
+fn logical_args(args: &[Arg]) -> Result<Vec<bool>, Val> {
+    let mut out = Vec::new();
+    for a in args {
+        match a {
+            Arg::Scalar(v) => match logical_bool(v) {
+                Val::Bool(b) => out.push(b),
+                e => return Err(e),
+            },
+            Arg::Range(r) => {
+                for (i, v) in r.vals.iter().enumerate() {
+                    if r.blanks.get(i).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    match v {
+                        Val::Bool(b) => out.push(*b),
+                        Val::Num(n) => out.push(*n != 0.0),
+                        Val::Err(e) => return Err(Val::Err(e.clone())),
+                        Val::Str(_) => {}
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(Val::Err("#VALUE!".into()));
+    }
+    Ok(out)
+}
+
 /// 取某格的值：有缓存 v 用 v；只有公式 f 则递归求值（带循环检测）。
 /// `book` 为整本工作簿（跨表引用需要）；单表调用传 None，遇跨表引用时如实报错。
 /// 循环检测 key 带表名——`Sheet1!A1` 与 `Sheet2!A1` 不能混为一格。
@@ -1515,8 +1566,12 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num((n0() * f).round() / f))
             }
             "IF" => {
-                let cond = scalars.first().map(|v| v.truthy()).unwrap_or(false);
-                Ok(scalars.get(if cond { 1 } else { 2 }).cloned().unwrap_or(Val::Num(0.0)))
+                let cond = match logical_bool(&scalars.first().cloned().unwrap_or(Val::Num(0.0))) {
+                    Val::Bool(b) => b,
+                    e => return Ok(e),
+                };
+                let hit = if cond { 1 } else { 2 };
+                Ok(scalars.get(hit).cloned().unwrap_or_else(|| Val::Bool(cond)))
             }
             "LEN" => Ok(Val::Num(s0().chars().count() as f64)),
             // v0.421：布尔按 Excel 口径文本化为大写 TRUE/FALSE（CONCATENATE 本轮补注册进目录）。
@@ -3390,10 +3445,25 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(v))
             }
 
-            // --- v0.358 逻辑（标量）---
-            "AND" => Ok(Val::Bool(scalars.iter().all(|v| v.truthy()))),
-            "OR" => Ok(Val::Bool(scalars.iter().any(|v| v.truthy()))),
-            "NOT" => Ok(Val::Bool(!scalars.first().map(|v| v.truthy()).unwrap_or(false))),
+            // --- v0.358 逻辑（标量）；v0.432 对齐 Excel / GridCraft 逻辑强制转换与错误传播 ---
+            "AND" | "OR" | "XOR" => {
+                let bits = match logical_args(&args) {
+                    Ok(b) => b,
+                    Err(e) => return Ok(e),
+                };
+                Ok(Val::Bool(match u.as_str() {
+                    "AND" => bits.iter().all(|b| *b),
+                    "OR" => bits.iter().any(|b| *b),
+                    _ => bits.iter().filter(|b| **b).count() % 2 == 1,
+                }))
+            }
+            "NOT" => {
+                let v = scalars.first().cloned().unwrap_or(Val::Num(0.0));
+                Ok(match logical_bool(&v) {
+                    Val::Bool(b) => Val::Bool(!b),
+                    e => e,
+                })
+            }
             "IFERROR" => {
                 let v = scalars.first().cloned().unwrap_or(Val::Num(0.0));
                 Ok(if matches!(v, Val::Err(_)) {
@@ -3414,20 +3484,29 @@ impl<'a> Parser<'a> {
             }
             // IFS(cond1, val1, cond2, val2, ...)：返回第一个为真的条件对应的值
             "IFS" => {
-                let mut i = 0;
-                while i + 1 < scalars.len() {
-                    if scalars[i].truthy() {
-                        return Ok(scalars[i + 1].clone());
+                if args.len() % 2 != 0 {
+                    return Ok(Val::Err("#N/A".into()));
+                }
+                for pair in args.chunks(2) {
+                    match logical_bool(&pair[0].scalar()) {
+                        Val::Bool(true) => return Ok(pair[1].scalar()),
+                        Val::Bool(false) => {}
+                        e => return Ok(e),
                     }
-                    i += 2;
                 }
                 Ok(Val::Err("#N/A".into()))
             }
-            // SWITCH(expr, val1, res1, val2, res2, ..., [default])
+            // SWITCH(expr, val1, res1, val2, res2, ..., [default])：表达式/case 错误传播
             "SWITCH" => {
                 let subject = scalars.first().cloned().unwrap_or(Val::Num(0.0));
+                if let Val::Err(e) = &subject {
+                    return Ok(Val::Err(e.clone()));
+                }
                 let mut i = 1;
                 while i + 1 < scalars.len() {
+                    if let Val::Err(e) = &scalars[i] {
+                        return Ok(Val::Err(e.clone()));
+                    }
                     if lookup_eq(&scalars[i], &subject) {
                         return Ok(scalars[i + 1].clone());
                     }
@@ -3440,19 +3519,17 @@ impl<'a> Parser<'a> {
                     Ok(Val::Err("#N/A".into()))
                 }
             }
-            // CHOOSE(index, v1, v2, ...)：1 基索引取值
+            // CHOOSE(index, v1, v2, ...)：1 基索引取值，index 错误传播
             "CHOOSE" => {
-                let idx = scalars.first().map(|v| v.as_num()).unwrap_or(0.0) as i64;
+                if let Val::Err(e) = scalars.first().unwrap_or(&Val::Num(0.0)) {
+                    return Ok(Val::Err(e.clone()));
+                }
+                let idx = scalars.first().map(|v| v.as_num()).unwrap_or(0.0).trunc() as i64;
                 if idx < 1 || (idx as usize) >= scalars.len() {
                     Ok(Val::Err("#VALUE!".into()))
                 } else {
                     Ok(scalars[idx as usize].clone())
                 }
-            }
-            // XOR(...)：真值个数为奇数则为真
-            "XOR" => {
-                let t = scalars.iter().filter(|v| v.truthy()).count();
-                Ok(Val::Bool(t % 2 == 1))
             }
 
             // --- v0.371 信息 ---
@@ -20563,5 +20640,68 @@ mod tests {
         let mut b04 = wb(vec![(0, 0, json!(ymd_to_serial(2025, 1, 1, true).unwrap()), None)]);
         b04.date_1904 = true;
         assert_eq!(eval_in_book("COUNTIF(A1:A1,\"2025-01-01\")", &b04, "Sheet1", &mut HashSet::new()).unwrap().as_num(), 1.0);
+    }
+
+    #[test]
+    fn eval_logic_semantics_phase30() {
+        // ---- logical_bool 纯函数口径 ----
+        assert_eq!(logical_bool(&Val::Bool(true)), Val::Bool(true));
+        assert_eq!(logical_bool(&Val::Num(0.0)), Val::Bool(false));
+        assert_eq!(logical_bool(&Val::Num(-2.5)), Val::Bool(true));
+        assert_eq!(logical_bool(&Val::Str("true".into())), Val::Bool(true));
+        assert_eq!(logical_bool(&Val::Str(" FALSE ".into())), Val::Bool(false));
+        assert_eq!(logical_bool(&Val::Str("".into())), Val::Bool(false));
+        assert_eq!(logical_bool(&Val::Str("abc".into())), Val::Err("#VALUE!".into()));
+        assert_eq!(logical_bool(&Val::Err("#DIV/0!".into())), Val::Err("#DIV/0!".into()));
+        // ---- logical_args 引用文本/空白忽略、错误传播 ----
+        let mut book = wb(vec![
+            (0, 0, json!(true), None),
+            (1, 0, json!("ignore me"), None),
+            (2, 0, json!(0), None), // 下方改为真空白格
+            (3, 0, json!("x"), None),
+            (4, 0, json!(10), None),
+        ]);
+        book.sheets[0].cells[2].v = None;
+        let rng = |r1: u32, r2: u32| Arg::Range(RangeVal {
+            r1,
+            c1: 0,
+            rows: (r2 - r1 + 1) as usize,
+            cols: 1,
+            vals: book.sheets[0].cells.iter().filter(|c| c.c == 0 && c.r >= r1 && c.r <= r2)
+                .map(|c| c.v.as_ref().map(json_to_val).unwrap_or(Val::Num(0.0))).collect(),
+            blanks: (r1..=r2).map(|r| book.sheets[0].cells.iter()
+                .any(|c| c.r == r && c.c == 0 && c.v.is_none())).collect(),
+            sheet: None,
+        });
+        assert_eq!(logical_args(&[rng(0, 2)]), Ok(vec![true]));
+        assert_eq!(logical_args(&[rng(3, 4)]), Ok(vec![true]));
+        assert_eq!(logical_args(&[rng(3, 3)]), Err(Val::Err("#VALUE!".into())));
+        assert_eq!(logical_args(&[Arg::Scalar(Val::Str("abc".into()))]), Err(Val::Err("#VALUE!".into())));
+        assert_eq!(logical_args(&[]), Err(Val::Err("#VALUE!".into())));
+        // ---- session 全链 ----
+        let ev = |f: &str| eval_in_book(f, &book, "Sheet1", &mut HashSet::new()).unwrap();
+        assert_eq!(ev("IF(1/0,1,2)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("IF(\"abc\",1,2)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("IF(\"TRUE\",1,2)"), Val::Num(1.0));
+        assert_eq!(ev("IF(TRUE)"), Val::Bool(true));
+        assert_eq!(ev("IF(FALSE)"), Val::Bool(false));
+        assert_eq!(ev("IF(0,1)"), Val::Bool(false));
+        assert_eq!(ev("IFS(1/0,1,TRUE,2)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("IFS(\"x\",1,TRUE,2)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("IFS(TRUE,1,2)"), Val::Err("#N/A".into()));
+        assert_eq!(ev("AND(1/0,TRUE)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("AND(\"abc\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("AND(A1:A3)"), Val::Bool(true));
+        assert_eq!(ev("AND(A4:A4)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("OR(FALSE,A1:A3)"), Val::Bool(true));
+        assert_eq!(ev("XOR(1/0,TRUE)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("NOT(1/0)"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("NOT(\"abc\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("NOT(0)"), Val::Bool(true));
+        assert_eq!(ev("SWITCH(1/0,1,\"a\",\"d\")"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("SWITCH(1,1/0,\"a\",\"d\")"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("CHOOSE(1/0,\"a\",\"b\")"), Val::Err("#DIV/0!".into()));
+        assert_eq!(ev("IFERROR(1/0,9)"), Val::Num(9.0));
+        assert_eq!(ev("IFNA(1/0,9)"), Val::Err("#DIV/0!".into()));
     }
 }
