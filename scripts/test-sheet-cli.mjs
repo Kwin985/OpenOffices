@@ -116,6 +116,34 @@ async function make1904Xlsx() {
   return path
 }
 
+// v0.428：条件统计/SUBTOTAL 嵌套/CELL 格式四键夹具。
+// A1:A4 = Apple/Banana/Cherry/avocado；D1:D3 = 1/2/3，D4 = SUBTOTAL(9,D1:D3) 公式格（缓存 6）；
+// F1 s=1（numFmt 0.00% + 左对齐）、F2 s=2（$#,##0_);[Red]($#,##0) + 右对齐）、F3 s=3（m/d/yy）。
+async function makeCriteriaXlsx() {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const z = new JSZip()
+  z.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`)
+  z.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  z.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+  z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  z.file('xl/styles.xml', `<?xml version="1.0"?><styleSheet xmlns="${NS}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><numFmts count="3"><numFmt numFmtId="164" formatCode="0.00%"/><numFmt numFmtId="165" formatCode="$#,##0_);[Red]($#,##0)"/><numFmt numFmtId="166" formatCode="m/d/yy"/></numFmts><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="4"><xf/><xf numFmtId="164" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="left"/></xf><xf numFmtId="165" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="right"/></xf><xf numFmtId="166" applyNumberFormat="1"/></cellXfs></styleSheet>`)
+  const sc = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`
+  const nc = (ref, n, s) => `<c r="${ref}"${s ? ` s="${s}"` : ''}><v>${n}</v></c>`
+  const row = (r, inner) => `<row r="${r}">${inner}</row>`
+  const cells = [
+    row(1, sc('A1', 'Apple') + nc('D1', 1) + nc('F1', 0.25, 1)),
+    row(2, sc('A2', 'Banana') + nc('D2', 2) + nc('F2', 1234.5, 2)),
+    row(3, sc('A3', 'Cherry') + nc('D3', 3) + nc('F3', 45, 3)),
+    row(4, sc('A4', 'avocado') + `<c r="D4"><f>SUBTOTAL(9,D1:D3)</f><v>6</v></c>`),
+  ].join('')
+  z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>${cells}</sheetData></worksheet>`)
+  const dir = mkdtempSync(join(tmpdir(), 'sheetcli-criteria-'))
+  const path = join(dir, 'bookcriteria.xlsx')
+  writeFileSync(path, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+  return path
+}
+
 // 跨表引用夹具：两张表。Sheet1 A1:A3 = 10/20/30；Sheet2 空（供跨表求值）。
 async function makeCrossSheetXlsx() {
   const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -1261,14 +1289,35 @@ if (binExists) {
   check('DGET 无记录 #VALUE!', evalLf('=DGET(K1:M4,"Score",T1:T2)')?.error === '#VALUE!')
   check('SUBTOTAL 均值', evalLf('=SUBTOTAL(1,B2:B5)') === 25)
   check('SUBTOTAL COUNT 忽略空白', evalLf('=SUBTOTAL(2,B2:B6)') === 2)
-  check('SUBTOTAL 样本方差', closeM(evalLf('=SUBTOTAL(9,B2:B5)'), 50))
+  // v0.428 修既有缺陷：SUBTOTAL 9/10/11=SUM/VAR/VARP，此前 9/10 误写成 VAR/VARP（旧断言按错语义锁自洽期望）
+  check('SUBTOTAL 求和 =50', evalLf('=SUBTOTAL(9,B2:B5)') === 50)
+  check('SUBTOTAL 样本方差 =50', closeM(evalLf('=SUBTOTAL(10,B2:B5)'), 50))
+  check('SUBTOTAL 总体方差 =25', closeM(evalLf('=SUBTOTAL(11,B2:B5)'), 25))
   check('SUBTOTAL 非法代码 #VALUE!', evalLf('=SUBTOTAL(12,B2:B5)')?.error === '#VALUE!')
   check('AGGREGATE 忽略错误求和', evalLf('=AGGREGATE(9,6,U2:U4)') === 40)
+  check('AGGREGATE VAR.S 忽略错误', closeM(evalLf('=AGGREGATE(10,6,U2:U4)'), 200))
+  check('AGGREGATE VAR.P 忽略错误', closeM(evalLf('=AGGREGATE(11,6,U2:U4)'), 100))
+  check('AGGREGATE MEDIAN 忽略错误', evalLf('=AGGREGATE(12,6,U2:U4)') === 20)
   check('AGGREGATE 不忽略错误', evalLf('=AGGREGATE(9,0,10,1/0,30)')?.error === '#DIV/0!')
   check('AGGREGATE LARGE 数组形式', evalLf('=AGGREGATE(14,6,U2:U4,2)') === 10)
   check('AGGREGATE PERCENTILE.INC', evalLf('=AGGREGATE(16,6,B2:B5,0.5)') === 25)
   check('ISOWEEKNUM 2026-01-01', evalLf('=ISOWEEKNUM(DATE(2026,1,1))') === 1)
   check('ISOWEEKNUM 跨年属于第53周', evalLf('=ISOWEEKNUM(DATE(2021,1,1))') === 53)
+
+  // --- v0.428 方向71：条件统计 Excel 口径（通配符/不区分大小写/字典序/逻辑值/blank）---
+  check('COUNTIF 通配符 a*', evalLf('=COUNTIF(A1:A3,"a*")') === 1)
+  check('COUNTIF 通配符 ?a*', evalLf('=COUNTIF(A1:A3,"?a*")') === 1)
+  check('COUNTIF 大小写不敏感', evalLf('=COUNTIF(A1:A3,"APPLE")') === 1)
+  check('COUNTIF 文本字典序 >=b', evalLf('=COUNTIF(A1:A3,">=b")') === 2)
+  check('COUNTIF 数字条件 >=4', evalLf('=COUNTIF(G1:G5,">=4")') === 2)
+  check('COUNTIF 逻辑值条件 TRUE', evalLf('=COUNTIF(I2:I5,TRUE)') === 1)
+  check('COUNTIF 空条件匹配空白格', evalLf('=COUNTIF(E4:E6,"")') === 3)
+  check('SUMIF 通配符条件求和', evalLf('=SUMIF(A1:A3,"c*",B1:B3)') === 30)
+  check('AVERAGEIF 大小写不敏感', evalLf('=AVERAGEIF(A1:A3,"apple",B1:B3)') === 10)
+  check('MAXIFS 字典序条件', evalLf('=MAXIFS(B1:B3,A1:A3,">=b")') === 30)
+  check('XLOOKUP match_mode=2 通配符', closeM(evalLf('=XLOOKUP("B*",A1:A3,B1:B3,"x",2)'), 20))
+  check('XLOOKUP 通配符未命中 not_found', evalLf('=XLOOKUP("zz*",A1:A3,B1:B3,"x",2)') === 'x')
+  check('XMATCH match_mode=2 通配符', evalLf('=XMATCH("c?*",A1:A3,2)') === 3)
 
   // --- v0.418 方向61：统计推断、A 系列兼容、XMATCH 与 WEIBULL.INV ---
   check('VARA 直接数字文本与逻辑值', closeM(evalLf('=VARA(1,2,3,"4",TRUE)'), 1.7))
@@ -1713,6 +1762,28 @@ if (binExists) {
   check('1904 写盘往返 YEAR 仍 2026', reread === 2026)
   const wb1900 = JSON.parse(run(['cell', f4, 'Sheet1', 'C1']).stdout || '{}')
   check('1904 写盘后普通格照常', wb1900.value === 7)
+
+  // --- v0.428 方向71：SUBTOTAL 嵌套剔除 + CELL 格式四键接真实样式 ---
+  const f5 = await makeCriteriaXlsx()
+  const evalC = (f, at) => JSON.parse(run(['eval', f5, 'Sheet1', f, ...(at ? [at] : [])]).stdout || '{}').result
+  // SUBTOTAL：区域里的嵌套 SUBTOTAL 公式格（D4）不重复计数
+  check('SUBTOTAL 基线 =6', evalC('=SUBTOTAL(9,D1:D3)') === 6)
+  check('SUBTOTAL 嵌套剔除 =6', evalC('=SUBTOTAL(9,D1:D4)') === 6)
+  check('SUM 不剔嵌套 =12', evalC('=SUM(D1:D4)') === 12)
+  check('AGGREGATE options=0 忽略嵌套 =2', evalC('=AGGREGATE(1,0,D1:D4)') === 2)
+  check('AGGREGATE options=4 不忽略嵌套 =3', evalC('=AGGREGATE(1,4,D1:D4)') === 3)
+  check('COUNTIF 通配符两枚 a*', evalC('=COUNTIF(A1:A4,"a*")') === 2)
+  // CELL 四键：读侧 numFmt → CellStyle.nf，对齐 → ho
+  check('CELL format P2', evalC('CELL("format",F1)') === 'P2')
+  check('CELL prefix 左对齐', evalC('CELL("prefix",F1)') === "'")
+  check('CELL format C0-', evalC('CELL("format",F2)') === 'C0-')
+  check('CELL color 红 =1', evalC('CELL("color",F2)') === 1)
+  check('CELL parentheses =1', evalC('CELL("parentheses",F2)') === 1)
+  check('CELL prefix 右对齐', evalC('CELL("prefix",F2)') === '"')
+  check('CELL format D4', evalC('CELL("format",F3)') === 'D4')
+  check('CELL 无样式默认 G', evalC('CELL("format",A1)') === 'G')
+  check('CELL 无样式 color =0', evalC('CELL("color",A1)') === 0)
+  check('CELL 缺省引用 format（第 5 参 at）', evalC('CELL("format")', 'F3') === 'D4')
 
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()

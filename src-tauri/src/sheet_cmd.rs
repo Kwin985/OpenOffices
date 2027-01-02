@@ -521,6 +521,14 @@ impl Arg {
             Arg::Range(r) => r.vals.clone(),
         }
     }
+    /// v0.428：条件统计的 blank 口径——Range 带逐格真空标记（空条件 "" 匹配空白格要用），
+    /// Scalar/单值没有（恒 false）。
+    fn vals_blanks(&self) -> (Vec<Val>, Option<Vec<bool>>) {
+        match self {
+            Arg::Scalar(v) => (vec![v.clone()], None),
+            Arg::Range(r) => (r.vals.clone(), Some(r.blanks.clone())),
+        }
+    }
     fn scalar(&self) -> Val {
         match self {
             Arg::Scalar(v) => v.clone(),
@@ -1255,9 +1263,10 @@ impl<'a> Parser<'a> {
         Ok(RangeVal { r1, c1, rows, cols, vals, blanks, sheet })
     }
     /// v0.426：CELL(info_type, [reference])。info_type 小写口径；无 reference 时用当前格 self.at。
-    /// 未建模的格式信息按 Excel 对「常规格式普通格」的默认值报：format="G"、prefix=""、
-    /// protect=1、color=0、parentheses=0；width 由列宽像素 (px−5)/7 四舍五入（缺省 64px→8）；
-    /// filename 无工作簿文件名上下文、返回空串。未知 info_type → #VALUE!。
+    /// v0.428：format/prefix/color/parentheses 四键接目标格真实样式（数字格式码与水平对齐），
+    /// 其余未建模信息按 Excel 对「常规格式普通格」的默认值报：protect=1；width 由列宽像素
+    /// (px−5)/7 四舍五入（缺省 64px→8）；filename 无工作簿文件名上下文、返回空串。
+    /// 未知 info_type → #VALUE!。
     fn eval_cell(&mut self, args: &[Arg]) -> Result<Val, CmdError> {
         if args.is_empty() || args.len() > 2 {
             return Ok(Val::Err("#VALUE!".into()));
@@ -1370,14 +1379,77 @@ impl<'a> Parser<'a> {
                 let px = target.col_widths.get(&c).copied().unwrap_or(64.0);
                 Val::Num(((px - 5.0) / 7.0).round().max(0.0))
             }
-            "format" => Val::Str("G".into()),
-            "prefix" => Val::Str(String::new()),
+            // v0.428：format/color/parentheses 接目标格真实数字格式码（CellStyle.nf），
+            // prefix 接水平对齐（left→'、right→"、center→^，Lotus 遗产语义）。
+            // 无样式格按 Excel 对「常规格式普通格」的默认值：format="G"、color=0、parentheses=0。
+            "format" => {
+                let nf = self
+                    .index
+                    .cell(target, r, c)
+                    .and_then(|cp| cp.s.as_ref())
+                    .and_then(|s| s.nf.as_deref());
+                Val::Str(cell_format_code(nf))
+            }
+            "prefix" => {
+                let ho = self
+                    .index
+                    .cell(target, r, c)
+                    .and_then(|cp| cp.s.as_ref())
+                    .and_then(|s| s.ho.clone());
+                Val::Str(match ho.as_deref() {
+                    Some("left") => "'".into(),
+                    Some("right") => "\"".into(),
+                    Some("center") => "^".into(),
+                    _ => String::new(),
+                })
+            }
             "protect" => Val::Num(1.0),
-            "color" | "parentheses" => Val::Num(0.0),
+            "color" | "parentheses" => {
+                let nf = self
+                    .index
+                    .cell(target, r, c)
+                    .and_then(|cp| cp.s.as_ref())
+                    .and_then(|s| s.nf.as_deref())
+                    .unwrap_or("");
+                Val::Num(if key == "color" { cell_format_color(nf) } else { cell_format_parens(nf) })
+            }
             "filename" => Val::Str(String::new()),
             _ => Val::Err("#VALUE!".into()),
         };
         Ok(out)
+    }
+    /// v0.428：SUBTOTAL/AGGREGATE 的嵌套小计剔除——区域里公式为 SUBTOTAL/AGGREGATE 的格
+    /// 从聚合收集中去掉（避免重复计数；Excel 官方口径）。Scalar 实参不剔（没有来源格）。
+    fn collect_values_skip_nested(&self, args: &[Arg]) -> Vec<(Val, bool)> {
+        let mut out = Vec::new();
+        for arg in args {
+            match arg {
+                Arg::Scalar(v) => out.push((v.clone(), false)),
+                Arg::Range(r) => {
+                    let target = match r.sheet.as_deref() {
+                        None => Some(self.sheet),
+                        Some(sn) => self.pick_sheet(sn),
+                    };
+                    for (i, v) in r.vals.iter().enumerate() {
+                        let blank = r.blanks.get(i).copied().unwrap_or(false);
+                        // vals 行主序物化：按 idx 反算格坐标查公式文本
+                        let nested = target
+                            .and_then(|t| {
+                                let row = r.r1 + (i / r.cols.max(1)) as u32;
+                                let col = r.c1 + (i % r.cols.max(1)) as u32;
+                                self.index.cell(t, row, col)
+                            })
+                            .and_then(|cp| cp.f.as_ref())
+                            .map(|f| is_nested_agg_formula(f))
+                            .unwrap_or(false);
+                        if !nested {
+                            out.push((v.clone(), blank));
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
     fn call(&mut self, name: &str) -> Result<Val, CmdError> {
         let args = self.args()?;
@@ -2656,15 +2728,23 @@ impl<'a> Parser<'a> {
                 }
                 let avg_range = args.first().map(|a| a.vals()).unwrap_or_default();
                 let pairs = (args.len() - 1) / 2;
-                let cols: Vec<Vec<Val>> = (0..pairs).map(|i| args[1 + i * 2].vals()).collect();
+                let cells: Vec<(Vec<Val>, Option<Vec<bool>>)> =
+                    (0..pairs).map(|i| args[1 + i * 2].vals_blanks()).collect();
                 let crits: Vec<String> = (0..pairs)
                     .map(|i| scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default())
                     .collect();
-                let n = cols.iter().map(|c| c.len()).min().unwrap_or(0);
+                let n = cells.iter().map(|(v, _)| v.len()).min().unwrap_or(0);
+                let matched = |row: usize| -> bool {
+                    (0..pairs).all(|i| {
+                        let (vals, blanks) = &cells[i];
+                        let blank = blanks.as_ref().and_then(|b| b.get(row).copied()).unwrap_or(false);
+                        criteria_matches_blank(&vals[row], &crits[i], blank)
+                    })
+                };
                 let mut sum = 0.0;
                 let mut cnt = 0usize;
                 for row in 0..n {
-                    if (0..pairs).all(|i| criteria_matches(&cols[i][row], &crits[i])) {
+                    if matched(row) {
                         sum += avg_range.get(row).map(|x| x.as_num()).unwrap_or(0.0);
                         cnt += 1;
                     }
@@ -2682,15 +2762,23 @@ impl<'a> Parser<'a> {
                 }
                 let val_range = args.first().map(|a| a.vals()).unwrap_or_default();
                 let pairs = (args.len() - 1) / 2;
-                let cols: Vec<Vec<Val>> = (0..pairs).map(|i| args[1 + i * 2].vals()).collect();
+                let cells: Vec<(Vec<Val>, Option<Vec<bool>>)> =
+                    (0..pairs).map(|i| args[1 + i * 2].vals_blanks()).collect();
                 let crits: Vec<String> = (0..pairs)
                     .map(|i| scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default())
                     .collect();
-                let n = cols.iter().map(|c| c.len()).min().unwrap_or(0);
+                let n = cells.iter().map(|(v, _)| v.len()).min().unwrap_or(0);
+                let matched = |row: usize| -> bool {
+                    (0..pairs).all(|i| {
+                        let (vals, blanks) = &cells[i];
+                        let blank = blanks.as_ref().and_then(|b| b.get(row).copied()).unwrap_or(false);
+                        criteria_matches_blank(&vals[row], &crits[i], blank)
+                    })
+                };
                 let is_max = u == "MAXIFS";
                 let mut best: Option<f64> = None;
                 for row in 0..n {
-                    if (0..pairs).all(|i| criteria_matches(&cols[i][row], &crits[i])) {
+                    if matched(row) {
                         let x = val_range.get(row).map(|v| v.as_num()).unwrap_or(0.0);
                         best = Some(match best {
                             None => x,
@@ -3551,9 +3639,9 @@ impl<'a> Parser<'a> {
                 Some(_) => Ok(Val::Err("#VALUE!".into())),
             },
 
-            // --- v0.358 条件统计（区域 + 条件）---
+            // --- v0.358 条件统计（区域 + 条件）；v0.428 对齐 Excel：通配符/不分大小写/blank 口径 ---
             "SUMIF" | "COUNTIF" => {
-                let range = args.first().map(|a| a.vals()).unwrap_or_default();
+                let (range, blanks) = args.first().map(|a| a.vals_blanks()).unwrap_or_default();
                 let crit = scalars.get(1).map(|v| v.text()).unwrap_or_default();
                 let sum_range: Vec<Val> = if u == "SUMIF" {
                     args.get(2).map(|a| a.vals()).unwrap_or_else(|| range.clone())
@@ -3563,7 +3651,8 @@ impl<'a> Parser<'a> {
                 let mut total = 0.0;
                 let mut count = 0.0;
                 for (i, v) in range.iter().enumerate() {
-                    if criteria_matches(v, &crit) {
+                    let blank = blanks.as_ref().and_then(|b| b.get(i).copied()).unwrap_or(false);
+                    if criteria_matches_blank(v, &crit, blank) {
                         count += 1.0;
                         total += sum_range.get(i).map(|x| x.as_num()).unwrap_or(0.0);
                     }
@@ -3602,14 +3691,19 @@ impl<'a> Parser<'a> {
                 if pairs == 0 {
                     return Ok(Val::Num(0.0));
                 }
-                let cols: Vec<Vec<Val>> = (0..pairs).map(|i| args[i * 2].vals()).collect();
+                let cells: Vec<(Vec<Val>, Option<Vec<bool>>)> =
+                    (0..pairs).map(|i| args[i * 2].vals_blanks()).collect();
                 let crits: Vec<String> = (0..pairs)
                     .map(|i| scalars.get(i * 2 + 1).map(|v| v.text()).unwrap_or_default())
                     .collect();
-                let n = cols.iter().map(|c| c.len()).min().unwrap_or(0);
+                let n = cells.iter().map(|(v, _)| v.len()).min().unwrap_or(0);
                 let mut count = 0.0;
                 for row in 0..n {
-                    let all = (0..pairs).all(|i| criteria_matches(&cols[i][row], &crits[i]));
+                    let all = (0..pairs).all(|i| {
+                        let (vals, blanks) = &cells[i];
+                        let blank = blanks.as_ref().and_then(|b| b.get(row).copied()).unwrap_or(false);
+                        criteria_matches_blank(&vals[row], &crits[i], blank)
+                    });
                     if all {
                         count += 1.0;
                     }
@@ -3620,14 +3714,19 @@ impl<'a> Parser<'a> {
             "SUMIFS" => {
                 let sum_range = args.first().map(|a| a.vals()).unwrap_or_default();
                 let pairs = (args.len() - 1) / 2;
-                let cols: Vec<Vec<Val>> = (0..pairs).map(|i| args[1 + i * 2].vals()).collect();
+                let cells: Vec<(Vec<Val>, Option<Vec<bool>>)> =
+                    (0..pairs).map(|i| args[1 + i * 2].vals_blanks()).collect();
                 let crits: Vec<String> = (0..pairs)
                     .map(|i| scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default())
                     .collect();
-                let n = cols.iter().map(|c| c.len()).min().unwrap_or(0);
+                let n = cells.iter().map(|(v, _)| v.len()).min().unwrap_or(0);
                 let mut total = 0.0;
                 for row in 0..n {
-                    let all = (0..pairs).all(|i| criteria_matches(&cols[i][row], &crits[i]));
+                    let all = (0..pairs).all(|i| {
+                        let (vals, blanks) = &cells[i];
+                        let blank = blanks.as_ref().and_then(|b| b.get(row).copied()).unwrap_or(false);
+                        criteria_matches_blank(&vals[row], &crits[i], blank)
+                    });
                     if all {
                         total += sum_range.get(row).map(|x| x.as_num()).unwrap_or(0.0);
                     }
@@ -3636,7 +3735,7 @@ impl<'a> Parser<'a> {
             }
             // AVERAGEIF(条件区域, 条件, [均值区域])：满足条件的格求均值。
             "AVERAGEIF" => {
-                let range = args.first().map(|a| a.vals()).unwrap_or_default();
+                let (range, blanks) = args.first().map(|a| a.vals_blanks()).unwrap_or_default();
                 let crit = scalars.get(1).map(|v| v.text()).unwrap_or_default();
                 let avg_range: Vec<Val> = args
                     .get(2)
@@ -3645,7 +3744,8 @@ impl<'a> Parser<'a> {
                 let mut sum = 0.0;
                 let mut count = 0.0;
                 for (i, v) in range.iter().enumerate() {
-                    if criteria_matches(v, &crit) {
+                    let blank = blanks.as_ref().and_then(|b| b.get(i).copied()).unwrap_or(false);
+                    if criteria_matches_blank(v, &crit, blank) {
                         sum += avg_range.get(i).map(|x| x.as_num()).unwrap_or(0.0);
                         count += 1.0;
                     }
@@ -3756,9 +3856,14 @@ impl<'a> Parser<'a> {
                 } else {
                     (0..len).collect()
                 };
-                let mut pos = order.iter().copied().find(|&p| lookup_eq(&nth(p), &lookup));
+                // v0.428：match_mode=2 走通配符（lookup 为文本时 * ? 与 ~ 转义，XMATCH 同口径）
+                let exact = |v: &Val| if match_mode == 2 && matches!(lookup, Val::Str(_)) {
+                    database_wildcard_match(&v.text(), lookup.text().as_str())
+                } else {
+                    lookup_eq(v, &lookup)
+                };
+                let mut pos = order.iter().copied().find(|&p| exact(&nth(p)));
                 // 近似：match_mode=-1 找 ≤ lookup 的最大值；1 找 ≥ lookup 的最小值；并列取沿搜索方向先到的。
-                // match_mode=2（通配符）本轮按精确处理，如实记边界。
                 if pos.is_none() && (match_mode == -1 || match_mode == 1) {
                     let mut best: Option<(usize, Val)> = None;
                     for &p in &order {
@@ -5876,7 +5981,8 @@ impl<'a> Parser<'a> {
                 }
                 // 101..111 的“忽略手动隐藏行”依赖工作簿隐藏元数据；当前求值器没有该信息，按基础代码处理。
                 let code = (code as i32) % 100;
-                let values = collect_aggregate_values(&args[1..]);
+                // v0.428：区域内嵌套 SUBTOTAL/AGGREGATE 公式格剔除（Excel 口径，防重复计数）
+                let values = self.collect_values_skip_nested(&args[1..]);
                 Ok(aggregate_basic(code, &values))
             }
             "AGGREGATE" => {
@@ -5906,8 +6012,13 @@ impl<'a> Parser<'a> {
                     None
                 };
                 let refs = if code >= 14 { &args[2..3] } else { &args[2..] };
-                let values = collect_aggregate_values(refs);
-                // 隐藏行与嵌套 SUBTOTAL/AGGREGATE 的识别依赖公式来源和行隐藏元数据；当前按普通引用处理。
+                // v0.428：options 0~3 忽略嵌套 SUBTOTAL/AGGREGATE（Excel 口径），4~7 不忽略；
+                // 隐藏行识别仍依赖工作簿隐藏元数据，当前按普通引用处理。
+                let values = if matches!(options as i32, 0 | 1 | 2 | 3) {
+                    self.collect_values_skip_nested(refs)
+                } else {
+                    collect_aggregate_values(refs)
+                };
                 Ok(aggregate_extended(code, &values, ignore_errors, extra))
             }
             "ISOWEEKNUM" => {
@@ -8990,28 +9101,94 @@ fn eval_convert(args: &[Arg]) -> Val {
 }
 
 /// SUMIF/COUNTIF 的条件判定：支持 > >= < <= <> = 与裸值相等。
+/// v0.358 条件比较；v0.428 对齐 Excel 口径（COUNTIF/SUMIF/COUNTIFS/SUMIFS/AVERAGEIF(S)/
+/// MAXIFS/MINIFS 与命令层 sheet.filter 共用）：
+/// ① 通配符 `*` `?` 与 `~` 转义（复用 database_wildcard_match，`=`/`<>` 与裸条件有效）；
+/// ② 文本比较一律不区分大小写；
+/// ③ 逻辑条件 TRUE/FALSE 匹配逻辑格；
+/// ④ 文本条件的 > >= < <= 走字典序（不区分大小写），非文本格不参与；
+/// ⑤ 数字条件匹配数字格（数值比）；数字文本格沿用 as_num 参与序比较（LibreOffice 同口径，
+///    纯文本格不参与——Excel 更严格，这里如实放宽并记边界）；
+/// ⑥ 空条件（"" 或 "="）匹配空白格（blank=true），真 0 不算。
 fn criteria_matches(v: &Val, crit: &str) -> bool {
+    criteria_matches_blank(v, crit, false)
+}
+
+fn criteria_matches_blank(v: &Val, crit: &str, blank: bool) -> bool {
     let c = crit.trim();
     for op in [">=", "<=", "<>", ">", "<", "="] {
         if let Some(rest) = c.strip_prefix(op) {
             let rhs = rest.trim();
             return match op {
-                "<>" => v.text() != rhs,
-                "=" => v.text() == rhs,
-                _ => {
-                    let (a, b) = (v.as_num(), rhs.parse::<f64>());
-                    match (op, b) {
-                        (">=", Ok(b)) => a >= b,
-                        ("<=", Ok(b)) => a <= b,
-                        (">", Ok(b)) => a > b,
-                        ("<", Ok(b)) => a < b,
-                        _ => false,
-                    }
-                }
+                "<>" => !criteria_eq(v, rhs, blank),
+                "=" => criteria_eq(v, rhs, blank),
+                _ => criteria_ord(v, op, rhs),
             };
         }
     }
-    v.text() == c
+    criteria_eq(v, c, blank)
+}
+
+/// 等值口径：通配符、数字、逻辑值、文本（不区分大小写）与空条件。
+fn criteria_eq(v: &Val, rhs: &str, blank: bool) -> bool {
+    if rhs.is_empty() {
+        return blank || matches!(v, Val::Str(s) if s.is_empty());
+    }
+    if rhs.contains('*') || rhs.contains('?') {
+        // 通配符只对文本格有效；数字格按 Excel 类型序不参与
+        return matches!(v, Val::Str(_)) && database_wildcard_match(&v.text(), rhs);
+    }
+    if let Ok(num) = rhs.parse::<f64>() {
+        return match v {
+            Val::Num(x) => (x - num).abs() < 1e-9,
+            Val::Str(s) => s.trim().eq_ignore_ascii_case(rhs.trim()),
+            _ => false,
+        };
+    }
+    let rl = rhs.to_ascii_lowercase();
+    match v {
+        Val::Bool(b) => rl == if *b { "true" } else { "false" },
+        Val::Str(s) => s.trim().to_ascii_lowercase() == rl,
+        _ => false,
+    }
+}
+
+/// 序口径：数字条件只对数字格与数字文本格（可解析才参与，纯文本不误入）；文本条件只对文本格字典序。
+fn criteria_ord(v: &Val, op: &str, rhs: &str) -> bool {
+    if rhs.is_empty() {
+        return false;
+    }
+    let num = match rhs.parse::<f64>() {
+        Ok(n) => n,
+        Err(_) => {
+            // 文本字典序（不区分大小写）；数字/逻辑/错误格不参与文本比较
+            let s = match v {
+                Val::Str(s) => s.trim().to_ascii_lowercase(),
+                _ => return false,
+            };
+            let b = rhs.to_ascii_lowercase();
+            return match op {
+                ">=" => s >= b,
+                "<=" => s <= b,
+                ">" => s > b,
+                _ => s < b,
+            };
+        }
+    };
+    let a = match v {
+        Val::Num(x) => *x,
+        Val::Str(s) => match s.trim().parse::<f64>() {
+            Ok(x) => x,
+            Err(_) => return false,
+        },
+        _ => return false,
+    };
+    match op {
+        ">=" => a >= num,
+        "<=" => a <= num,
+        ">" => a > num,
+        _ => a < num,
+    }
 }
 
 /// v0.417：数据库条件比较。支持 =、<>、>、>=、<、<=、*、? 与 ~ 转义；
@@ -9246,8 +9423,16 @@ fn eval_database_function(name: &str, args: &[Arg]) -> Val {
     }
 }
 
-fn collect_aggregate_values(args: &[Arg]) -> Vec<(Val, bool)> {
-    let mut out = Vec::new();
+/// v0.428：区域里的 SUBTOTAL/AGGREGATE 公式格（嵌套小计）识别，聚合时剔除避免重复计数。
+/// 公式文本形如 "=SUBTOTAL(9,A1:A10)"（读侧统一补 =，函数名大小写不敏感）。
+fn is_nested_agg_formula(f: &str) -> bool {
+    let f = f.trim().trim_start_matches('=').trim();
+    let Some(i) = f.find('(') else { return false };
+    let name = f[..i].trim();
+    name.eq_ignore_ascii_case("SUBTOTAL") || name.eq_ignore_ascii_case("AGGREGATE")
+}
+
+fn collect_aggregate_values(args: &[Arg]) -> Vec<(Val, bool)> {    let mut out = Vec::new();
     for arg in args {
         match arg {
             Arg::Scalar(v) => out.push((v.clone(), false)),
@@ -9298,8 +9483,12 @@ fn aggregate_basic(code: i32, values: &[(Val, bool)]) -> Val {
         6 => Val::Num(if nums.is_empty() { 0.0 } else { nums.iter().product() }),
         7 => var_sample(&nums).map(|v| Val::Num(v.sqrt())).unwrap_or(Val::Err("#DIV/0!".into())),
         8 => var_population(&nums).map(|v| Val::Num(v.sqrt())).unwrap_or(Val::Err("#DIV/0!".into())),
-        9 => var_sample(&nums).map(Val::Num).unwrap_or(Val::Err("#DIV/0!".into())),
-        10 => var_population(&nums).map(Val::Num).unwrap_or(Val::Err("#DIV/0!".into())),
+        // v0.428 修既有缺陷：SUBTOTAL 代码 9/10/11 此前误写成 VAR/VARP（9 应为 SUM、
+        // 10 应为 VAR.S 样本方差、11 应为 VAR.P 总体方差，微软 SUBTOTAL 口径）。
+        // CLI 断言当时也按错语义锁了自洽期望（v0.417 假绿案例，与 T.INV.2T 同型）。
+        9 => Val::Num(nums.iter().sum()),
+        10 => var_sample(&nums).map(Val::Num).unwrap_or(Val::Err("#DIV/0!".into())),
+        11 => var_population(&nums).map(Val::Num).unwrap_or(Val::Num(0.0)),
         _ => Val::Err("#VALUE!".into()),
     }
 }
@@ -14333,6 +14522,101 @@ fn quote_sheet_name(name: &str) -> String {
     }
 }
 
+// v0.428 CELL 格式四键：format/color/parentheses 接真实数字格式码。
+
+/// CELL("format") 数字格式码 → 微软 CELL 格式代码表（Microsoft Learn CELL 函数，2027-01 核对）：
+/// General→G、0→F0、#,##0→,0、0.00→F2、#,##0.00→,2、$#,##0_);($#,##0)→C0、
+/// …[Red]…→C0-、$#,##0.00_);($#,##0.00)→C2、…[Red]…→C2-、0%→P0、0.00%→P2、
+/// 0.00E+00→S2、# ?/?→G、# ??/??→G、m/d/yy（含 h:mm、mm/dd/yy）→D4、d-mmm-yy→D1、
+/// d-mmm→D2、mmm-yy→D3、mm/dd→D5、h:mm AM/PM→D7、h:mm:ss AM/PM→D6、h:mm→D9、h:mm:ss→D8。
+/// 匹配口径：剥前导 [ ] 段（locale [$-409]、颜色 [Red]）→ 去空白 + ASCII 小写比对；表外自定义格式按 Excel 回 "G"。
+fn cell_format_code(nf: Option<&str>) -> String {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<Vec<(String, &'static str)>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        [
+            ("General", "G"),
+            ("0", "F0"),
+            ("#,##0", ",0"),
+            ("0.00", "F2"),
+            ("#,##0.00", ",2"),
+            ("$#,##0_);($#,##0)", "C0"),
+            ("$#,##0_);[Red]($#,##0)", "C0-"),
+            ("$#,##0.00_);($#,##0.00)", "C2"),
+            ("$#,##0.00_);[Red]($#,##0.00)", "C2-"),
+            ("0%", "P0"),
+            ("0.00%", "P2"),
+            ("0.00E+00", "S2"),
+            ("# ?/?", "G"),
+            ("# ??/??", "G"),
+            ("m/d/yy", "D4"),
+            ("m/d/yy h:mm", "D4"),
+            ("mm/dd/yy", "D4"),
+            ("d-mmm-yy", "D1"),
+            ("dd-mmm-yy", "D1"),
+            ("d-mmm", "D2"),
+            ("dd-mmm", "D2"),
+            ("mmm-yy", "D3"),
+            ("mm/dd", "D5"),
+            ("h:mm AM/PM", "D7"),
+            ("h:mm:ss AM/PM", "D6"),
+            ("h:mm", "D9"),
+            ("h:mm:ss", "D8"),
+        ]
+        .iter()
+        .map(|(a, b)| (cell_fmt_norm(a), *b))
+        .collect()
+    });
+    let Some(raw) = nf else {
+        return "G".into();
+    };
+    let norm = cell_fmt_norm(strip_leading_bracket_sections(raw));
+    table
+        .iter()
+        .find(|(k, _)| *k == norm)
+        .map(|(_, code)| code.to_string())
+        .unwrap_or_else(|| "G".into())
+}
+
+fn cell_fmt_norm(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase()
+}
+
+/// 剥前导 [ ] 段（[$-409] locale、[Red] 颜色、[>=100] 条件都可能出现）；不成对的 [ 原样返回。
+fn strip_leading_bracket_sections(s: &str) -> &str {
+    let mut rest = s;
+    while let Some(stripped) = rest.strip_prefix('[') {
+        match stripped.find(']') {
+            Some(end) => rest = &stripped[end + 1..],
+            None => break,
+        }
+    }
+    rest
+}
+
+/// CELL("color")——格式码里第一个颜色段是 [Red] → 1，否则 0（Excel 口径「第一个或唯一颜色是红色」）。
+/// 条件段（[>100]，含数字/比较符）与 locale 段（[$-409]，含 $-）跳过不当作颜色。
+fn cell_format_color(nf: &str) -> f64 {
+    let mut rest = nf;
+    while let Some(idx) = rest.find('[') {
+        let Some(end) = rest[idx + 1..].find(']') else { break };
+        let seg = &rest[idx + 1..idx + 1 + end];
+        let is_cond = seg
+            .chars()
+            .any(|c| c.is_ascii_digit() || matches!(c, '>' | '<' | '=' | '$' | '-'));
+        if !is_cond {
+            return if seg.eq_ignore_ascii_case("red") { 1.0 } else { 0.0 };
+        }
+        rest = &rest[idx + 1 + end + 1..];
+    }
+    0.0
+}
+
+/// CELL("parentheses")——格式码含圆括号（负数/全部值括号样式，C0/C2 家族都算）→ 1。
+fn cell_format_parens(nf: &str) -> f64 {
+    if nf.contains('(') && nf.contains(')') { 1.0 } else { 0.0 }
+}
+
 /// 把公式里的 `旧表名!` / `'旧 表名'!` 换成新名，**不进双引号字面量**。
 /// 返回（新公式, 替换次数）。删除表时用 old→old 只数不换，算「悬空公式」。
 fn rewrite_sheet_refs(src: &str, old: &str, new: &str) -> (String, usize) {
@@ -18537,8 +18821,11 @@ mod tests {
         assert!(close(ev("SUBTOTAL(4,B2:B6)").as_num(), 30.0));
         assert!(close(ev("SUBTOTAL(5,B2:B6)").as_num(), 10.0));
         assert!(close(ev("SUBTOTAL(6,B2:B6)").as_num(), 120000.0));
-        assert!(close(ev("SUBTOTAL(9,B2:B6)").as_num(), 200.0 / 3.0));
-        assert!(close(ev("SUBTOTAL(10,B2:B6)").as_num(), 50.0));
+        // v0.428 修既有缺陷：SUBTOTAL 9/10/11=SUM/VAR/VARP（此前 9/10 误写成 VAR/VARP，
+        // 旧断言按错语义锁了自洽期望，属「假绿」案例，与 v0.421 的 T.INV.2T 同型）
+        assert!(close(ev("SUBTOTAL(9,B2:B6)").as_num(), 80.0));
+        assert!(close(ev("SUBTOTAL(10,B2:B6)").as_num(), 200.0 / 3.0));
+        assert!(close(ev("SUBTOTAL(11,B2:B6)").as_num(), 50.0));
         assert_eq!(ev("SUBTOTAL(12,B2:B6)"), Val::Err("#VALUE!".into()));
 
         // AGGREGATE：options=6 忽略错误；数组形式提供 k。
@@ -19612,5 +19899,168 @@ mod tests {
         assert_eq!(ev("RANDBETWEEN(NA(),2)"), err("#N/A"));
         assert_eq!(ev("RANDBETWEEN(1)"), err("#VALUE!"));
         assert_eq!(ev("RANDBETWEEN(1,2,3)"), err("#VALUE!"));
+    }
+
+    /// v0.428：条件统计口径（通配符/不区分大小写/逻辑值/字典序/blank）、XLOOKUP 通配符、
+    /// CELL format/prefix/color/parentheses 接真实样式、SUBTOTAL/AGGREGATE 嵌套小计剔除。
+    #[test]
+    fn eval_criteria_cell_phase26() {
+        // ---- criteria_matches 纯函数口径 ----
+        // 通配符（* ? ~）+ 不区分大小写；通配符只对文本格有效
+        assert!(criteria_matches(&Val::Str("Apple".into()), "a*"));
+        assert!(criteria_matches(&Val::Str("apple".into()), "A*"));
+        assert!(criteria_matches(&Val::Str("AB1".into()), "a?1"));
+        assert!(!criteria_matches(&Val::Str("AB12".into()), "a?1"));
+        assert!(criteria_matches(&Val::Str("a*b".into()), "a~*b"));
+        assert!(!criteria_matches(&Val::Num(5.0), "a*"));
+        assert!(criteria_matches(&Val::Str("cx".into()), "<>b*"));
+        assert!(!criteria_matches(&Val::Str("b1".into()), "<>b*"));
+        // 逻辑条件（TRUE/FALSE 不区分大小写）
+        assert!(criteria_matches(&Val::Bool(true), "TRUE"));
+        assert!(criteria_matches(&Val::Bool(false), "false"));
+        assert!(!criteria_matches(&Val::Bool(false), "TRUE"));
+        // 数字条件：数值格数值比、数字文本格文本比、纯文本/逻辑格不参与
+        assert!(criteria_matches(&Val::Num(5.0), "5"));
+        assert!(criteria_matches(&Val::Str("5".into()), "5"));
+        assert!(!criteria_matches(&Val::Str("abc".into()), "5"));
+        assert!(!criteria_matches(&Val::Bool(true), "1"));
+        // 序比较：数字、数字文本参与；纯文本格走字典序；数字格不参与文本序比较
+        assert!(criteria_matches(&Val::Num(7.0), ">=5"));
+        assert!(criteria_matches(&Val::Str("7".into()), ">=5"));
+        assert!(!criteria_matches(&Val::Str("abc".into()), ">=5"));
+        assert!(criteria_matches(&Val::Str("pear".into()), ">=m"));
+        assert!(criteria_matches(&Val::Str("PEAR".into()), ">=m"));
+        assert!(!criteria_matches(&Val::Str("apple".into()), ">=m"));
+        assert!(!criteria_matches(&Val::Num(7.0), ">=m"));
+        // 空条件：匹配空白格（blank）与空文本格；真 0 不算
+        assert!(criteria_matches(&Val::Str("".into()), ""));
+        assert!(!criteria_matches(&Val::Num(0.0), ""));
+        assert!(criteria_matches_blank(&Val::Num(0.0), "", true));
+        assert!(criteria_matches_blank(&Val::Num(0.0), "=", true));
+        assert!(!criteria_matches(&Val::Num(0.0), "="));
+
+        // ---- cell_format_code / color / parens 纯函数（微软 CELL 格式代码表）----
+        assert_eq!(cell_format_code(None), "G");
+        assert_eq!(cell_format_code(Some("General")), "G");
+        assert_eq!(cell_format_code(Some("general")), "G");
+        assert_eq!(cell_format_code(Some("0")), "F0");
+        assert_eq!(cell_format_code(Some("#,##0")), ",0");
+        assert_eq!(cell_format_code(Some("0.00")), "F2");
+        assert_eq!(cell_format_code(Some("#,##0.00")), ",2");
+        assert_eq!(cell_format_code(Some("$#,##0_);($#,##0)")), "C0");
+        assert_eq!(cell_format_code(Some("$#,##0_);[Red]($#,##0)")), "C0-");
+        assert_eq!(cell_format_code(Some("$#,##0.00_);[Red]($#,##0.00)")), "C2-");
+        assert_eq!(cell_format_code(Some("0%")), "P0");
+        assert_eq!(cell_format_code(Some("0.00%")), "P2");
+        assert_eq!(cell_format_code(Some("0.00E+00")), "S2");
+        assert_eq!(cell_format_code(Some("m/d/yy")), "D4");
+        assert_eq!(cell_format_code(Some("[$-409]m/d/yy")), "D4");
+        assert_eq!(cell_format_code(Some("d-mmm-yy")), "D1");
+        assert_eq!(cell_format_code(Some("d-mmm")), "D2");
+        assert_eq!(cell_format_code(Some("mmm-yy")), "D3");
+        assert_eq!(cell_format_code(Some("mm/dd")), "D5");
+        assert_eq!(cell_format_code(Some("h:mm AM/PM")), "D7");
+        assert_eq!(cell_format_code(Some("h:mm:ss AM/PM")), "D6");
+        assert_eq!(cell_format_code(Some("h:mm")), "D9");
+        assert_eq!(cell_format_code(Some("h:mm:ss")), "D8");
+        assert_eq!(cell_format_code(Some("# ?/?")), "G");
+        assert_eq!(cell_format_code(Some("0;[Red]0")), "G");
+        assert_eq!(cell_format_color("[Red]0.0"), 1.0);
+        assert_eq!(cell_format_color("0.0_);[Red](0.0)"), 1.0);
+        assert_eq!(cell_format_color("[$-409]0;[Blue]0"), 0.0);
+        assert_eq!(cell_format_color("[>100][Red]0"), 1.0);
+        assert_eq!(cell_format_color("0.00"), 0.0);
+        assert_eq!(cell_format_parens("0.00_);(0.00)"), 1.0);
+        assert_eq!(cell_format_parens("0.00"), 0.0);
+
+        // ---- session：COUNTIF/SUMIF/AVERAGEIF 新口径 + SUBTOTAL 嵌套 + XLOOKUP 通配符 + CELL 四键 ----
+        let mut book = wb(vec![
+            (0, 0, json!("Apple"), None),
+            (1, 0, json!("banana"), None),
+            (2, 0, json!("Cherry"), None),
+            (3, 0, json!("avocado"), None),
+            (4, 0, json!(10), None),
+            (5, 0, json!(20), None),
+            (6, 0, json!(30), None),
+            (0, 1, json!(1), None),
+            (1, 1, json!(2), None),
+            (2, 1, json!(4), None),
+            (3, 1, json!(8), None),
+        ]);
+        // D 列：SUBTOTAL 嵌套链（D4 是嵌套小计）
+        book.sheets[0].cells.push(CellPayload { r: 0, c: 3, v: Some(json!(1)), f: None, s: None });
+        book.sheets[0].cells.push(CellPayload { r: 1, c: 3, v: Some(json!(2)), f: None, s: None });
+        book.sheets[0].cells.push(CellPayload { r: 2, c: 3, v: Some(json!(3)), f: None, s: None });
+        book.sheets[0].cells.push(CellPayload {
+            r: 3, c: 3, v: Some(json!(6)), f: Some("=SUBTOTAL(9,D1:D3)".into()), s: None,
+        });
+        // F 列：带样式格（nf + 水平对齐）给 CELL 四键
+        book.sheets[0].cells.push(CellPayload {
+            r: 0, c: 5, v: Some(json!(0.25)), f: None,
+            s: Some(crate::xlsx::CellStyle { nf: Some("0.00%".into()), ho: Some("left".into()), ..Default::default() }),
+        });
+        book.sheets[0].cells.push(CellPayload {
+            r: 1, c: 5, v: Some(json!(1234.5)), f: None,
+            s: Some(crate::xlsx::CellStyle { nf: Some("$#,##0_);[Red]($#,##0)".into()), ho: Some("right".into()), ..Default::default() }),
+        });
+        book.sheets[0].cells.push(CellPayload {
+            r: 2, c: 5, v: Some(json!(45)), f: None,
+            s: Some(crate::xlsx::CellStyle { nf: Some("m/d/yy".into()), ..Default::default() }),
+        });
+        let ev = |f: &str| eval_in_book(f, &book, "Sheet1", &mut HashSet::new()).unwrap();
+        let at = |f: &str, r: u32, c: u32| {
+            eval_in_book_at(f, &book, "Sheet1", Some((r, c))).unwrap()
+        };
+
+        // COUNTIF：通配符、大小写不敏感、字典序、数字序
+        assert_eq!(ev("COUNTIF(A1:A4,\"a*\")").as_num(), 2.0);
+        assert_eq!(ev("COUNTIF(A1:A4,\"?a*\")").as_num(), 1.0);
+        assert_eq!(ev("COUNTIF(A1:A4,\"APPLE\")").as_num(), 1.0);
+        assert_eq!(ev("COUNTIF(A1:A4,\">=b\")").as_num(), 2.0);
+        assert_eq!(ev("COUNTIF(A5:A7,\">=20\")").as_num(), 2.0);
+        // SUMIF：条件匹配 + 对应求和
+        assert_eq!(ev("SUMIF(A5:A7,\">=20\")").as_num(), 50.0);
+        assert_eq!(ev("SUMIF(A1:A4,\"a*\",B1:B4)").as_num(), 9.0);
+        // AVERAGEIF
+        assert_eq!(ev("AVERAGEIF(A5:A7,\">=20\")").as_num(), 25.0);
+        // 空条件匹配空白格：E1:E3 全真空（blank=true）→ 3
+        assert_eq!(ev("COUNTIF(E1:E3,\"\")").as_num(), 3.0);
+        // MAXIFS 同口径
+        assert_eq!(ev("MAXIFS(B1:B4,A1:A4,\"a*\")").as_num(), 8.0);
+
+        // SUBTOTAL：嵌套小计剔除——SUBTOTAL(9,D1:D4)=6（D4 自身被剔）；
+        // 9/10/11=SUM/VAR/VARP（v0.428 修既有缺陷：此前 9/10 误写成 VAR/VARP）
+        assert_eq!(ev("SUBTOTAL(9,D1:D3)").as_num(), 6.0);
+        assert_eq!(ev("SUBTOTAL(9,D1:D4)").as_num(), 6.0);
+        assert!((ev("SUBTOTAL(10,D1:D4)").as_num() - 1.0).abs() < 1e-9);
+        assert!((ev("SUBTOTAL(11,D1:D4)").as_num() - 2.0 / 3.0).abs() < 1e-9);
+        // SUM 不剔嵌套（Excel 同口径）
+        assert_eq!(ev("SUM(D1:D4)").as_num(), 12.0);
+        // AGGREGATE：options 0~3 忽略嵌套、4~7 不忽略；12=MEDIAN（微软官方 code 表）
+        assert_eq!(ev("AGGREGATE(1,0,D1:D4)").as_num(), 2.0);
+        assert_eq!(ev("AGGREGATE(1,4,D1:D4)").as_num(), 3.0);
+        assert_eq!(ev("AGGREGATE(9,2,D1:D4)").as_num(), 6.0);
+        // options=6 只忽略错误不忽略嵌套 → [1,2,3,6] 中位数 2.5
+        assert_eq!(ev("AGGREGATE(12,6,D1:D4)").as_num(), 2.5);
+
+        // XLOOKUP match_mode=2 通配符（XMATCH 同口径既有；match_mode=2 需显式传）
+        assert_eq!(ev("XLOOKUP(\"b*\",A1:A4,B1:B4,\"x\",2)").as_num(), 2.0);
+        assert_eq!(ev("XMATCH(\"c?*\",A1:A4,2)").as_num(), 3.0);
+        assert_eq!(ev("XLOOKUP(\"zz*\",A1:A4,B1:B4,\"x\",2)"), Val::Str("x".into()));
+
+        // CELL 四键接真实样式
+        assert_eq!(ev("CELL(\"format\",F1)"), Val::Str("P2".into()));
+        assert_eq!(ev("CELL(\"prefix\",F1)"), Val::Str("'".into()));
+        assert_eq!(ev("CELL(\"format\",F2)"), Val::Str("C0-".into()));
+        assert_eq!(ev("CELL(\"color\",F2)").as_num(), 1.0);
+        assert_eq!(ev("CELL(\"parentheses\",F2)").as_num(), 1.0);
+        assert_eq!(ev("CELL(\"format\",F3)"), Val::Str("D4".into()));
+        assert_eq!(ev("CELL(\"format\",A1)"), Val::Str("G".into()));
+        assert_eq!(ev("CELL(\"color\",A1)").as_num(), 0.0);
+        assert_eq!(ev("CELL(\"parentheses\",A1)").as_num(), 0.0);
+        assert_eq!(ev("CELL(\"prefix\",A1)"), Val::Str(String::new()));
+        // 缺省引用（写在带格式格上）
+        assert_eq!(at("CELL(\"format\")", 0, 5), Val::Str("P2".into()));
+        assert_eq!(at("CELL(\"prefix\")", 1, 5), Val::Str("\"".into()));
     }
 }
