@@ -2062,6 +2062,14 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：FILTERXML 的多节点结果因本引擎无动态数组只取首个（GridCraft 为 #VALUE! 桩，此处超出其覆盖）；XPath 不支持 `|`、`..`、`following-sibling` 等轴、算术/字符串函数（`contains`/`count` 等按无效 XPath #VALUE!）；XML 未做 DTD 实体展开与字符编码转换（输入按 UTF-8 字符串），命名空间匹配按 local name 宽松比较；INFO 的 directory/origin 为固定值（不读真实工作目录与滚动位置），numfile 只计当前工作簿；HYPERLINK 不落超链接对象只返回显示值；Cube/WEBSERVICE 为桩，行为对齐 Excel 无连接/无网络与 GridCraft。
 - **守卫**：新增 Rust 单测 `eval_info_matrix_web_phase22` 与 44 条 CLI 增量断言（含独立矩阵夹具），覆盖 2×2/3×3/奇异/标量/非方阵/空格/文本/错误传播、FILTERXML 正反例（菜单样例、属性与条件谓词、last()/position()、通配、text()、实体、CDATA、声明/DOCTYPE、命名空间合法与非法前缀、无效 XML/XPath、无匹配）、INFO 七键与未知键、HYPERLINK 类型口径、WEBSERVICE 与 Cube 参数个数/#N/A；Rust 260 passed+15ig，CLI 1362/1362（1318+44），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 68.3s；docx 保真 129.6s；pptx 111.7s；docx 往返 112.6s、xlsx 95.2s、ODS 165.5s、Rust 7.9s、命令层 187.9s；首轮同机高负载下 tsc spawn error（330.4s）与 docx 保真外层 1800s 超时，单独复跑两红项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 八十三、v0.428：条件统计口径、SUBTOTAL/AGGREGATE 语义修正与 CELL 格式四键（方向 71）
+
+- **落地**：不新增函数名（482 枚不变），三条行为深化——条件统计对齐 Excel 口径（通配符/不区分大小写/逻辑值/字典序/blank）；修复 v0.417 引入的 SUBTOTAL 代码 9/10 错位（真·既有缺陷）；CELL format/color/parentheses/prefix 四键接真实数字格式与对齐。
+- **实现**：`criteria_matches` 重构（通配符复用 database_wildcard_match、文本不区分大小写、TRUE/FALSE 匹配逻辑格、文本字典序比较、空条件靠 `Arg::vals_blanks` 传 blanks 匹配空白格，6 处条件统计分支接线）；XLOOKUP match_mode=2 通配符（XMATCH 既有）；SUBTOTAL 9/10/11=SUM/VAR.S/VAR.P 修正 + `collect_values_skip_nested` 嵌套小计剔除（SUBTOTAL 总剔、AGGREGATE options 0~3 剔 4~7 不剔）；`cell_format_code` 微软 CELL 格式代码表 21 行（剥 `[$-409]` 段、去空白小写比对，表外回 "G"）+ color/parentheses/prefix。
+- **假绿教训**：v0.417 的 SUBTOTAL(9) 实现与 CLI 断言同时把 9 当「样本方差」写（B2:B5=[20,30] 的 VAR.S=50 恰与 SUM=50 巧合相等，错位被掩盖）——实现错 + 断言按实现写 = 自洽假绿，与 v0.421 T.INV.2T 同型；AGGREGATE 的 code 表经微软官方文档逐项核对本来就正确，未动。
+- **诚实边界**：CELL format 只认内置表 21 行（表外自定义格式 Excel 也回 G）；prefix 按对齐近似；SUBTOTAL 101~111 忽略手动隐藏行仍依赖行隐藏元数据不可用。
+- **守卫**：新增 Rust 单测 `eval_criteria_cell_phase26` 与 34 条 CLI 增量断言（新夹具 makeCriteriaXlsx：SUBTOTAL 嵌套公式格 + numFmt 样式格）；cargo test --lib **264 passed+15ig**，CLI **1505/1505**，check-all --skip-slow **13/13 一次全绿**（干净树 tsc/vite 94.7s、docx 保真 363.5s、pptx 68.1s、docx/xlsx/ODS 往返 67.6/57.1/55.7s、Rust 5.9s、命令层 123.0s）；五本账 md5 未动，版本仍 0.356.0。
+
 ## 八十二、v0.427：1904 日期系统全链贯通（方向 70）
 
 - **落地**：不新增函数名，补行为深度——workbook.xml 的 `<workbookPr date1904="1"/>` 从读到写贯通，全部日期序列号换算按工作簿日期系统进出；对齐 GridCraft 的 `DateSystem::D1904`。

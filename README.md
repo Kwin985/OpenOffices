@@ -11055,6 +11055,18 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.428 —— 对标 GridCraft 方向 71：条件统计口径、SUBTOTAL/AGGREGATE 语义修正与 CELL 格式四键（本轮不占版本号）
+
+本轮不加函数名（482 枚不变），做三条行为深化线：条件统计对齐 Excel 口径、修复 v0.417 引入的 SUBTOTAL 代码错位（真·既有缺陷）、CELL 格式四键接真实数字格式。
+
+- **条件统计 Excel 口径**（`criteria_matches` 重构，COUNTIF/SUMIF/COUNTIFS/SUMIFS/AVERAGEIF(S)/MAXIFS/MINIFS 与命令层 sheet.filter 共用）：① 通配符 `*`/`?` 与 `~` 转义（复用数据库族 `database_wildcard_match`，`=<>` 与裸条件有效，只对文本格生效）；② 文本比较一律不区分大小写；③ 逻辑条件 TRUE/FALSE 匹配逻辑格（此前 Val::text() 小写导致 `"TRUE"` 恒不匹配）；④ 文本条件的 `>`/`>=`/`<`/`<=` 走字典序（不区分大小写），非文本格不参与；⑤ 数字条件匹配数字格与数字文本格（纯文本格不误入）；⑥ 空条件（`""`/`"="`）匹配空白格（RangeVal.blanks 传入，真 0 不算——`Arg::vals_blanks` 新增，6 处条件统计分支接线）。
+- **XLOOKUP match_mode=2 通配符**：lookup 为文本时按 `database_wildcard_match` 匹配（XMATCH 既有同口径，XLOOKUP 此前按精确处理）。
+- **SUBTOTAL 9/10/11 语义修正（既有缺陷）**：微软口径 9=SUM、10=VAR.S（样本方差）、11=VAR.P（总体方差）；v0.417 起实现把 9/10 误写成 VAR/VARP 且 CLI 断言按错语义锁了自洽期望（「假绿」案例，与 v0.421 的 T.INV.2T 同型——B2:B5=[20,30] 时 SUBTOTAL(9) 旧值 50 恰与 SUM 巧合相等，掩盖了错位）。AGGREGATE 的 `aggregate_extended` code 表经微软官方文档逐项核对本来就正确（9=SUM…19=QUARTILE.EXC），未动。
+- **SUBTOTAL/AGGREGATE 嵌套小计剔除**：区域里公式为 SUBTOTAL/AGGREGATE 的格从聚合收集剔除（`collect_values_skip_nested` 按 RangeVal 坐标反查 index 公式文本）；SUBTOTAL 总是剔除（防重复计数），AGGREGATE options 0~3 剔除、4~7 不剔除（微软口径）；SUM/普通聚合不受影响。101~111 的「忽略手动隐藏行」仍依赖工作簿隐藏元数据，按基础代码处理（边界不变）。
+- **CELL 格式四键接真实样式**：`format` 按微软 CELL 格式代码表（General→G、0→F0、#,##0→,0、0.00→F2、#,##0.00→,2、C0/C0-/C2/C2-、0%→P0、0.00%→P2、0.00E+00→S2、# ?/?→G、m/d/yy→D4、d-mmm-yy→D1、d-mmm→D2、mmm-yy→D3、mm/dd→D5、h:mm AM/PM→D7、h:mm:ss AM/PM→D6、h:mm→D9、h:mm:ss→D8）匹配目标格 `CellStyle.nf`（剥前导 `[$-409]` locale/颜色段、去空白+ASCII 小写比对，表外自定义格式按 Excel 回 "G"）；`color` 判格式码第一个颜色段是否 [Red]（条件段/`[$-..]` 跳过）；`parentheses` 判格式码含圆括号；`prefix` 按水平对齐映射（left→'、right→"、center→^，Lotus 遗产语义）。缺省引用（第 5 参 at）同样生效。
+- **诚实边界**：CELL format 只认微软内置表 21 行，自定义格式一律 "G"（Excel 实际对表外格式也回 G）；prefix 是对齐近似而非引用前缀缓存；条件统计的 `<>` 空值口径按求值器既有语义（真空格取 0）；SUBTOTAL 忽略手动隐藏行仍不可用。
+- **守卫**：新增 Rust 单测 `eval_criteria_cell_phase26`（criteria_matches/cell_format 纯函数 + session 全链）与 34 条 CLI 增量断言（含新夹具 makeCriteriaXlsx：SUBTOTAL 嵌套公式格 + numFmt/cellXfs 样式格）；修正 phase15 旧断言的 SUBTOTAL 9/10 错语义期望并补 SUBTOTAL(11)；`cargo test --lib` **264 passed + 15 ignored**；`test-sheet-cli.mjs` **1505/1505（1471+34）**；check-all --skip-slow **13/13 一次全绿**（干净树 tsc/vite 94.7s、docx 保真 363.5s、pptx 保真 68.1s、docx 往返 67.6s、xlsx 往返 57.1s、ODS 往返 55.7s、Rust 5.9s、命令层 123.0s，五本账复位均通过）。函数目录 482 不变，五本账 md5 未动，版本仍 0.356.0。
+
 ## 发行说明：v0.427 —— 对标 GridCraft 方向 70：1904 日期系统全链贯通（本轮不占版本号）
 
 本轮不加函数名，做行为深化：`<workbookPr date1904="1"/>`（Mac 老格式）从读到写全链贯通，全部日期序列号换算按工作簿日期系统进出。GridCraft 的 `DateSystem::D1904` 至此对齐。
