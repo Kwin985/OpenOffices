@@ -11055,6 +11055,15 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.431 —— 对标 GridCraft 方向 74：条件统计日期条件与 255 字符条件限制（本轮不占版本号）
+
+本轮不加函数名（482 枚不变），补齐 v0.428 条件统计口径之后的又一处 Excel 分歧：条件中的日期字符串不再被当成文本字典序比较。
+
+- **日期字符串条件（全族贯通）**：`criteria_date_serial` 按当前工作簿日期系统解析条件文本为 Excel 序列号，覆盖 `yyyy-mm-dd` / `yyyy/mm/dd` / `m/d/yyyy`（复用 DATEVALUE 解析器）、两位年 `m/d/yy` / `yy-m-d`（00–29→2000–2029，30–99→1930–1999）及英文月名 `d-mmm-yy(yy)` / `mmm d, yyyy`。等值（`=` / 裸条件 / `<>`）与序比较（`> >= < <=`）均按数值序列号进行；`COUNTIF` / `SUMIF` / `AVERAGEIF` / `COUNTIFS` / `SUMIFS` / `AVERAGEIFS` / `MAXIFS` / `MINIFS`、数据库条件族 `DSUM` / `DCOUNT` 等与命令层 `sheet.filter` 同步生效，且 `d1904` 随簿贯通（1904 系统下 `"2026/3/1"` 解析为 44620 而非 1900 系的 46082）。日期文本格按同口径参与数值比较，纯文本格不误入。
+- **条件文本 255 字符限制**：对齐 GridCraft `criteria.rs` 与 Excel 口径——单条件对（COUNTIF/SUMIF/AVERAGEIF）文本条件超过 255 字符报 `#VALUE!`；多条件对（*IFS 与 sheet.filter）截断前 255 字符而非报错。
+- **诚实边界**：两位年按 Excel 30 分界（00–29→2000s，30–99→1900s）；日期条件与数字/日期文本格的宽松参与沿用 v0.428 口径（Excel 对纯文本格更严格）。
+- **守卫**：新增 Rust 单测 `eval_criteria_date_phase29` 与 22 条 CLI 增量断言（新夹具 makeCriteriaDateXlsx + 1904 夹具条件验证）；`cargo test --lib` **267 passed + 15 ignored**；`test-sheet-cli.mjs` **1580/1580（1558+22）**；check-all --skip-slow **13/13 一次全绿（干净树 tsc/vite 300.1s、docx 保真 610.9s、pptx 65.3s、docx/xlsx/ODS 往返 72.1/57.5/57.1s、Rust 10.4s、命令层 126.7s）**。函数目录 482 不变，五本账 md5 未动，版本仍 0.356.0。
+
 ## 发行说明：v0.430 —— 对标 GridCraft 方向 73：XLOOKUP / XMATCH 二分搜索与空白格语义（本轮不占版本号）
 
 本轮不加函数名（482 枚不变），补齐 v0.429 记下的两处诚实边界：`search_mode ±2` 二分搜索，以及引用真空白格作为查找值时的空白语义。

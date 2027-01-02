@@ -2062,6 +2062,14 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：FILTERXML 的多节点结果因本引擎无动态数组只取首个（GridCraft 为 #VALUE! 桩，此处超出其覆盖）；XPath 不支持 `|`、`..`、`following-sibling` 等轴、算术/字符串函数（`contains`/`count` 等按无效 XPath #VALUE!）；XML 未做 DTD 实体展开与字符编码转换（输入按 UTF-8 字符串），命名空间匹配按 local name 宽松比较；INFO 的 directory/origin 为固定值（不读真实工作目录与滚动位置），numfile 只计当前工作簿；HYPERLINK 不落超链接对象只返回显示值；Cube/WEBSERVICE 为桩，行为对齐 Excel 无连接/无网络与 GridCraft。
 - **守卫**：新增 Rust 单测 `eval_info_matrix_web_phase22` 与 44 条 CLI 增量断言（含独立矩阵夹具），覆盖 2×2/3×3/奇异/标量/非方阵/空格/文本/错误传播、FILTERXML 正反例（菜单样例、属性与条件谓词、last()/position()、通配、text()、实体、CDATA、声明/DOCTYPE、命名空间合法与非法前缀、无效 XML/XPath、无匹配）、INFO 七键与未知键、HYPERLINK 类型口径、WEBSERVICE 与 Cube 参数个数/#N/A；Rust 260 passed+15ig，CLI 1362/1362（1318+44），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 68.3s；docx 保真 129.6s；pptx 111.7s；docx 往返 112.6s、xlsx 95.2s、ODS 165.5s、Rust 7.9s、命令层 187.9s；首轮同机高负载下 tsc spawn error（330.4s）与 docx 保真外层 1800s 超时，单独复跑两红项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 八十六、v0.431：条件统计日期条件与 255 字符条件限制（方向 74）
+
+- **落地**：不新增函数名（482 枚不变），对标 GridCraft `criteria.rs`（255 字符单条 `#VALUE!` / 多条截断）与 Excel 条件日期口径。
+- **实现**：新增 `criteria_date_serial`（复用 `value_parse_date`，补两位年与英文月名）与 `criteria_limit`；`criteria_matches` / `criteria_matches_blank` / `criteria_eq` / `criteria_ord` 贯通 `d1904`，6 处条件统计分支、数据库条件 `database_criterion_matches` / `database_matching_rows` / `eval_database_function` 与命令层 `sheet.filter` 全部接线。
+- **口径**：日期字符串条件按工作簿日期系统解析成序列号后参与等值/序数值比较，日期文本格按同口径参与、纯文本格不误入；单条件对文本 >255 字符 `#VALUE!`，多条件对截断前 255 字符。
+- **诚实边界**：两位年采用 Excel 30 分界；日期文本格宽松参与数值条件（Excel 更严格，沿用 v0.428 边界）。
+- **守卫**：新增 Rust 单测 `eval_criteria_date_phase29` 与 22 条 CLI 增量断言（新夹具 makeCriteriaDateXlsx + 1904 夹具）；cargo test --lib **267 passed+15ig**，CLI **1580/1580（1558+22）**，check-all --skip-slow **13/13 一次全绿（干净树 tsc/vite 300.1s、docx 保真 610.9s、pptx 65.3s、docx/xlsx/ODS 往返 72.1/57.5/57.1s、Rust 10.4s、命令层 126.7s）**；五本账 md5 未动，版本仍 0.356.0。
+
 ## 八十五、v0.430：XLOOKUP / XMATCH 二分搜索与空白格语义（方向 73）
 
 - **落地**：不新增函数名（482 枚不变），对标 GridCraft `lookup.rs` 的 `xsearch` / `bsearch_first` / `bsearch_upto` / `xneedle` 与 Excel 365 实测口径，补齐 v0.429 留下的两处诚实边界。
