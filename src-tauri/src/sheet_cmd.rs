@@ -2731,14 +2731,17 @@ impl<'a> Parser<'a> {
                 let cells: Vec<(Vec<Val>, Option<Vec<bool>>)> =
                     (0..pairs).map(|i| args[1 + i * 2].vals_blanks()).collect();
                 let crits: Vec<String> = (0..pairs)
-                    .map(|i| scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default())
+                    .map(|i| {
+                        let raw = scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default();
+                        criteria_limit(&raw, false).unwrap_or_default()
+                    })
                     .collect();
                 let n = cells.iter().map(|(v, _)| v.len()).min().unwrap_or(0);
                 let matched = |row: usize| -> bool {
                     (0..pairs).all(|i| {
                         let (vals, blanks) = &cells[i];
                         let blank = blanks.as_ref().and_then(|b| b.get(row).copied()).unwrap_or(false);
-                        criteria_matches_blank(&vals[row], &crits[i], blank)
+                        criteria_matches_blank(&vals[row], &crits[i], blank, self.d1904)
                     })
                 };
                 let mut sum = 0.0;
@@ -2765,14 +2768,17 @@ impl<'a> Parser<'a> {
                 let cells: Vec<(Vec<Val>, Option<Vec<bool>>)> =
                     (0..pairs).map(|i| args[1 + i * 2].vals_blanks()).collect();
                 let crits: Vec<String> = (0..pairs)
-                    .map(|i| scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default())
+                    .map(|i| {
+                        let raw = scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default();
+                        criteria_limit(&raw, false).unwrap_or_default()
+                    })
                     .collect();
                 let n = cells.iter().map(|(v, _)| v.len()).min().unwrap_or(0);
                 let matched = |row: usize| -> bool {
                     (0..pairs).all(|i| {
                         let (vals, blanks) = &cells[i];
                         let blank = blanks.as_ref().and_then(|b| b.get(row).copied()).unwrap_or(false);
-                        criteria_matches_blank(&vals[row], &crits[i], blank)
+                        criteria_matches_blank(&vals[row], &crits[i], blank, self.d1904)
                     })
                 };
                 let is_max = u == "MAXIFS";
@@ -3658,7 +3664,11 @@ impl<'a> Parser<'a> {
             // --- v0.358 条件统计（区域 + 条件）；v0.428 对齐 Excel：通配符/不分大小写/blank 口径 ---
             "SUMIF" | "COUNTIF" => {
                 let (range, blanks) = args.first().map(|a| a.vals_blanks()).unwrap_or_default();
-                let crit = scalars.get(1).map(|v| v.text()).unwrap_or_default();
+                let raw = scalars.get(1).map(|v| v.text()).unwrap_or_default();
+                let crit = match criteria_limit(&raw, true) {
+                    Ok(c) => c,
+                    Err(_) => return Ok(Val::Err("#VALUE!".into())),
+                };
                 let sum_range: Vec<Val> = if u == "SUMIF" {
                     args.get(2).map(|a| a.vals()).unwrap_or_else(|| range.clone())
                 } else {
@@ -3668,7 +3678,7 @@ impl<'a> Parser<'a> {
                 let mut count = 0.0;
                 for (i, v) in range.iter().enumerate() {
                     let blank = blanks.as_ref().and_then(|b| b.get(i).copied()).unwrap_or(false);
-                    if criteria_matches_blank(v, &crit, blank) {
+                    if criteria_matches_blank(v, &crit, blank, self.d1904) {
                         count += 1.0;
                         total += sum_range.get(i).map(|x| x.as_num()).unwrap_or(0.0);
                     }
@@ -3710,7 +3720,10 @@ impl<'a> Parser<'a> {
                 let cells: Vec<(Vec<Val>, Option<Vec<bool>>)> =
                     (0..pairs).map(|i| args[i * 2].vals_blanks()).collect();
                 let crits: Vec<String> = (0..pairs)
-                    .map(|i| scalars.get(i * 2 + 1).map(|v| v.text()).unwrap_or_default())
+                    .map(|i| {
+                        let raw = scalars.get(i * 2 + 1).map(|v| v.text()).unwrap_or_default();
+                        criteria_limit(&raw, false).unwrap_or_default()
+                    })
                     .collect();
                 let n = cells.iter().map(|(v, _)| v.len()).min().unwrap_or(0);
                 let mut count = 0.0;
@@ -3718,7 +3731,7 @@ impl<'a> Parser<'a> {
                     let all = (0..pairs).all(|i| {
                         let (vals, blanks) = &cells[i];
                         let blank = blanks.as_ref().and_then(|b| b.get(row).copied()).unwrap_or(false);
-                        criteria_matches_blank(&vals[row], &crits[i], blank)
+                        criteria_matches_blank(&vals[row], &crits[i], blank, self.d1904)
                     });
                     if all {
                         count += 1.0;
@@ -3733,7 +3746,10 @@ impl<'a> Parser<'a> {
                 let cells: Vec<(Vec<Val>, Option<Vec<bool>>)> =
                     (0..pairs).map(|i| args[1 + i * 2].vals_blanks()).collect();
                 let crits: Vec<String> = (0..pairs)
-                    .map(|i| scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default())
+                    .map(|i| {
+                        let raw = scalars.get(2 + i * 2).map(|v| v.text()).unwrap_or_default();
+                        criteria_limit(&raw, false).unwrap_or_default()
+                    })
                     .collect();
                 let n = cells.iter().map(|(v, _)| v.len()).min().unwrap_or(0);
                 let mut total = 0.0;
@@ -3741,7 +3757,7 @@ impl<'a> Parser<'a> {
                     let all = (0..pairs).all(|i| {
                         let (vals, blanks) = &cells[i];
                         let blank = blanks.as_ref().and_then(|b| b.get(row).copied()).unwrap_or(false);
-                        criteria_matches_blank(&vals[row], &crits[i], blank)
+                        criteria_matches_blank(&vals[row], &crits[i], blank, self.d1904)
                     });
                     if all {
                         total += sum_range.get(row).map(|x| x.as_num()).unwrap_or(0.0);
@@ -3752,7 +3768,11 @@ impl<'a> Parser<'a> {
             // AVERAGEIF(条件区域, 条件, [均值区域])：满足条件的格求均值。
             "AVERAGEIF" => {
                 let (range, blanks) = args.first().map(|a| a.vals_blanks()).unwrap_or_default();
-                let crit = scalars.get(1).map(|v| v.text()).unwrap_or_default();
+                let raw = scalars.get(1).map(|v| v.text()).unwrap_or_default();
+                let crit = match criteria_limit(&raw, true) {
+                    Ok(c) => c,
+                    Err(_) => return Ok(Val::Err("#VALUE!".into())),
+                };
                 let avg_range: Vec<Val> = args
                     .get(2)
                     .map(|a| a.vals())
@@ -3761,7 +3781,7 @@ impl<'a> Parser<'a> {
                 let mut count = 0.0;
                 for (i, v) in range.iter().enumerate() {
                     let blank = blanks.as_ref().and_then(|b| b.get(i).copied()).unwrap_or(false);
-                    if criteria_matches_blank(v, &crit, blank) {
+                    if criteria_matches_blank(v, &crit, blank, self.d1904) {
                         sum += avg_range.get(i).map(|x| x.as_num()).unwrap_or(0.0);
                         count += 1.0;
                     }
@@ -5957,7 +5977,7 @@ impl<'a> Parser<'a> {
             // --- v0.420 数据库族收尾（DPRODUCT/DSTDEV/DSTDEVP/DVAR/DVARP）---
             "DGET" | "DSUM" | "DAVERAGE" | "DCOUNT" | "DCOUNTA" | "DMAX" | "DMIN"
             | "DPRODUCT" | "DSTDEV" | "DSTDEVP" | "DVAR" | "DVARP" => {
-                Ok(eval_database_function(&u, &args))
+                Ok(eval_database_function(&u, &args, self.d1904))
             }
             "SUBTOTAL" => {
                 if args.len() < 2 {
@@ -9206,35 +9226,118 @@ fn eval_convert(args: &[Arg]) -> Val {
 
 /// SUMIF/COUNTIF 的条件判定：支持 > >= < <= <> = 与裸值相等。
 /// v0.358 条件比较；v0.428 对齐 Excel 口径（COUNTIF/SUMIF/COUNTIFS/SUMIFS/AVERAGEIF(S)/
-/// MAXIFS/MINIFS 与命令层 sheet.filter 共用）：
+/// MAXIFS/MINIFS 与命令层 sheet.filter 共用）；v0.431 补日期字符串条件：
 /// ① 通配符 `*` `?` 与 `~` 转义（复用 database_wildcard_match，`=`/`<>` 与裸条件有效）；
 /// ② 文本比较一律不区分大小写；
 /// ③ 逻辑条件 TRUE/FALSE 匹配逻辑格；
 /// ④ 文本条件的 > >= < <= 走字典序（不区分大小写），非文本格不参与；
-/// ⑤ 数字条件匹配数字格（数值比）；数字文本格沿用 as_num 参与序比较（LibreOffice 同口径，
+/// ⑤ 数字/日期条件匹配数字格（数值比）；数字文本格与日期文本格按同口径参与（LibreOffice 同口径，
 ///    纯文本格不参与——Excel 更严格，这里如实放宽并记边界）；
-/// ⑥ 空条件（"" 或 "="）匹配空白格（blank=true），真 0 不算。
-fn criteria_matches(v: &Val, crit: &str) -> bool {
-    criteria_matches_blank(v, crit, false)
+/// ⑥ 空条件（"" 或 "="）匹配空白格（blank=true），真 0 不算；
+/// ⑦ 日期字符串条件按当前工作簿日期系统（d1904）解析为序列号后参与数字/序比较。
+fn criteria_matches(v: &Val, crit: &str, d1904: bool) -> bool {
+    criteria_matches_blank(v, crit, false, d1904)
 }
 
-fn criteria_matches_blank(v: &Val, crit: &str, blank: bool) -> bool {
+fn criteria_matches_blank(v: &Val, crit: &str, blank: bool, d1904: bool) -> bool {
     let c = crit.trim();
     for op in [">=", "<=", "<>", ">", "<", "="] {
         if let Some(rest) = c.strip_prefix(op) {
             let rhs = rest.trim();
             return match op {
-                "<>" => !criteria_eq(v, rhs, blank),
-                "=" => criteria_eq(v, rhs, blank),
-                _ => criteria_ord(v, op, rhs),
+                "<>" => !criteria_eq(v, rhs, blank, d1904),
+                "=" => criteria_eq(v, rhs, blank, d1904),
+                _ => criteria_ord(v, op, rhs, d1904),
             };
         }
     }
-    criteria_eq(v, c, blank)
+    criteria_eq(v, c, blank, d1904)
 }
 
-/// 等值口径：通配符、数字、逻辑值、文本（不区分大小写）与空条件。
-fn criteria_eq(v: &Val, rhs: &str, blank: bool) -> bool {
+/// Excel 条件里的日期字符串 → 序列号（按工作簿日期系统）。
+/// 优先复用 DATEVALUE 解析（yyyy-mm-dd / yyyy/mm/dd / m/d/yyyy），
+/// 另支持两位年 m/d/yy / yy-m-d 与英文月名 d-mmm-yy(yy)、mmm d, yyyy。
+fn criteria_date_serial(rhs: &str, d1904: bool) -> Option<f64> {
+    let t = rhs.trim();
+    if t.is_empty() || t.contains('*') || t.contains('?') {
+        return None;
+    }
+    if let Some(v) = value_parse_date(t, d1904) {
+        return Some(v);
+    }
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let two_year = |y: i32| if y < 30 { 2000 + y } else { 1900 + y };
+    let sep = if t.contains('/') {
+        Some('/')
+    } else if t.contains('-') {
+        Some('-')
+    } else {
+        None
+    };
+    if let Some(sep) = sep {
+        let p: Vec<&str> = t.split(sep).collect();
+        if p.len() == 3 {
+            let all_digits = p.iter().all(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit()));
+            if all_digits {
+                let a: i32 = p[0].parse().ok()?;
+                let b: u32 = p[1].parse().ok()?;
+                let c: i32 = p[2].parse().ok()?;
+                let (y, m, d) = if p[0].len() == 2 {
+                    (two_year(a), b, c as u32)
+                } else if p[2].len() == 2 {
+                    (two_year(c), a as u32, b)
+                } else {
+                    return None;
+                };
+                return ymd_to_serial(y, m, d, d1904);
+            }
+            if let Some(mi) = MONTHS.iter().position(|&mo| p[1].eq_ignore_ascii_case(mo)) {
+                let d: u32 = p[0].parse().ok()?;
+                let y = if p[2].len() == 4 {
+                    p[2].parse::<i32>().ok()?
+                } else if p[2].len() == 2 {
+                    two_year(p[2].parse::<i32>().ok()?)
+                } else {
+                    return None;
+                };
+                return ymd_to_serial(y, mi as u32 + 1, d, d1904);
+            }
+        }
+    }
+    let parts: Vec<&str> = t.split(|ch: char| ch == ' ' || ch == ',').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 3 {
+        if let Some(mi) = MONTHS.iter().position(|&mo| parts[0].eq_ignore_ascii_case(mo)) {
+            let d: u32 = parts[1].parse().ok()?;
+            let ys = parts[2];
+            let y = if ys.len() == 4 {
+                ys.parse::<i32>().ok()?
+            } else if ys.len() == 2 {
+                two_year(ys.parse::<i32>().ok()?)
+            } else {
+                return None;
+            };
+            return ymd_to_serial(y, mi as u32 + 1, d, d1904);
+        }
+    }
+    None
+}
+
+/// Excel 条件文本长度口径：单条件对文本 >255 字符报 #VALUE!；多条件对截断前 255 字符。
+fn criteria_limit(crit: &str, single: bool) -> Result<String, ()> {
+    if crit.chars().count() <= 255 {
+        return Ok(crit.to_string());
+    }
+    if single {
+        Err(())
+    } else {
+        Ok(crit.chars().take(255).collect())
+    }
+}
+
+/// 等值口径：通配符、数字、日期、逻辑值、文本（不区分大小写）与空条件。
+fn criteria_eq(v: &Val, rhs: &str, blank: bool, d1904: bool) -> bool {
     if rhs.is_empty() {
         return blank || matches!(v, Val::Str(s) if s.is_empty());
     }
@@ -9249,6 +9352,22 @@ fn criteria_eq(v: &Val, rhs: &str, blank: bool) -> bool {
             _ => false,
         };
     }
+    if let Some(num) = criteria_date_serial(rhs, d1904) {
+        return match v {
+            Val::Num(x) => (x - num).abs() < 1e-9,
+            Val::Str(s) => {
+                let st = s.trim();
+                if st.eq_ignore_ascii_case(rhs.trim()) {
+                    return true;
+                }
+                st.parse::<f64>()
+                    .or_else(|_| criteria_date_serial(st, d1904).ok_or(()))
+                    .map(|x| (x - num).abs() < 1e-9)
+                    .unwrap_or(false)
+            }
+            _ => false,
+        };
+    }
     let rl = rhs.to_ascii_lowercase();
     match v {
         Val::Bool(b) => rl == if *b { "true" } else { "false" },
@@ -9257,34 +9376,47 @@ fn criteria_eq(v: &Val, rhs: &str, blank: bool) -> bool {
     }
 }
 
-/// 序口径：数字条件只对数字格与数字文本格（可解析才参与，纯文本不误入）；文本条件只对文本格字典序。
-fn criteria_ord(v: &Val, op: &str, rhs: &str) -> bool {
+/// 序口径：数字/日期条件只对数字格与可解析为数字/日期的文本格；其余文本条件走字典序。
+fn criteria_ord(v: &Val, op: &str, rhs: &str, d1904: bool) -> bool {
     if rhs.is_empty() {
         return false;
     }
+    let date_rhs = rhs.parse::<f64>().is_err();
     let num = match rhs.parse::<f64>() {
         Ok(n) => n,
-        Err(_) => {
-            // 文本字典序（不区分大小写）；数字/逻辑/错误格不参与文本比较
-            let s = match v {
-                Val::Str(s) => s.trim().to_ascii_lowercase(),
-                _ => return false,
-            };
-            let b = rhs.to_ascii_lowercase();
-            return match op {
-                ">=" => s >= b,
-                "<=" => s <= b,
-                ">" => s > b,
-                _ => s < b,
-            };
-        }
+        Err(_) => match criteria_date_serial(rhs, d1904) {
+            Some(n) => n,
+            None => {
+                // 文本字典序（不区分大小写）；数字/逻辑/错误格不参与文本比较
+                let s = match v {
+                    Val::Str(s) => s.trim().to_ascii_lowercase(),
+                    _ => return false,
+                };
+                let b = rhs.to_ascii_lowercase();
+                return match op {
+                    ">=" => s >= b,
+                    "<=" => s <= b,
+                    ">" => s > b,
+                    _ => s < b,
+                };
+            }
+        },
     };
     let a = match v {
         Val::Num(x) => *x,
-        Val::Str(s) => match s.trim().parse::<f64>() {
-            Ok(x) => x,
-            Err(_) => return false,
-        },
+        Val::Str(s) => {
+            let st = s.trim();
+            match st.parse::<f64>().or_else(|_| {
+                if date_rhs {
+                    criteria_date_serial(st, d1904).ok_or(())
+                } else {
+                    Err(())
+                }
+            }) {
+                Ok(x) => x,
+                Err(_) => return false,
+            }
+        }
         _ => return false,
     };
     match op {
@@ -9297,7 +9429,8 @@ fn criteria_ord(v: &Val, op: &str, rhs: &str) -> bool {
 
 /// v0.417：数据库条件比较。支持 =、<>、>、>=、<、<=、*、? 与 ~ 转义；
 /// 文本比较不区分大小写，空白条件格表示不限制。
-fn database_criterion_matches(value: &Val, criterion: &Val) -> Result<bool, String> {
+/// v0.431：日期字符串条件按工作簿日期系统解析为序列号后参与数值比较。
+fn database_criterion_matches(value: &Val, criterion: &Val, d1904: bool) -> Result<bool, String> {
     if matches!(criterion, Val::Err(_)) {
         return Err(criterion.text());
     }
@@ -9332,16 +9465,27 @@ fn database_criterion_matches(value: &Val, criterion: &Val) -> Result<bool, Stri
             _ => false,
         });
     }
-    if let (Ok(a), Ok(b)) = (database_numeric(value), rhs.parse::<f64>()) {
-        return Ok(match op {
-            "=" => a == b,
-            "<>" => a != b,
-            ">" => a > b,
-            ">=" => a >= b,
-            "<" => a < b,
-            "<=" => a <= b,
-            _ => false,
+    let rhs_num = rhs.parse::<f64>().ok().or_else(|| criteria_date_serial(rhs, d1904));
+    if let Some(b) = rhs_num {
+        let a = database_numeric(value).ok().or_else(|| match value {
+            Val::Str(s) => criteria_date_serial(s.trim(), d1904),
+            _ => None,
         });
+        if let Some(a) = a {
+            return Ok(match op {
+                "=" => a == b,
+                "<>" => a != b,
+                ">" => a > b,
+                ">=" => a >= b,
+                "<" => a < b,
+                "<=" => a <= b,
+                _ => false,
+            });
+        }
+        // 日期条件不对纯文本格做字典序比较（不等号仍为真）
+        if rhs.parse::<f64>().is_err() {
+            return Ok(op == "<>");
+        }
     }
     let a = value.text().to_lowercase();
     let b = rhs.to_lowercase();
@@ -9412,7 +9556,7 @@ fn database_field_index(database: &RangeVal, field: &Val) -> Result<usize, Strin
 }
 
 /// 返回命中记录的 0 基行号。条件区首行是字段名；多行之间 OR，同一行多列 AND。
-fn database_matching_rows(database: &RangeVal, criteria: &RangeVal) -> Result<Vec<usize>, String> {
+fn database_matching_rows(database: &RangeVal, criteria: &RangeVal, d1904: bool) -> Result<Vec<usize>, String> {
     if database.rows == 0 || criteria.rows == 0 || criteria.cols == 0 {
         return Err("#VALUE!".into());
     }
@@ -9440,7 +9584,7 @@ fn database_matching_rows(database: &RangeVal, criteria: &RangeVal) -> Result<Ve
                     continue;
                 }
                 let criterion = criteria.at(criteria_row, *criteria_col).cloned().unwrap_or(Val::Num(0.0));
-                if !database_criterion_matches(database.at(database_row, *field_idx).unwrap_or(&Val::Num(0.0)), &criterion)? {
+                if !database_criterion_matches(database.at(database_row, *field_idx).unwrap_or(&Val::Num(0.0)), &criterion, d1904)? {
                     matched = false;
                     break;
                 }
@@ -9457,7 +9601,7 @@ fn database_matching_rows(database: &RangeVal, criteria: &RangeVal) -> Result<Ve
     Ok(out)
 }
 
-fn eval_database_function(name: &str, args: &[Arg]) -> Val {
+fn eval_database_function(name: &str, args: &[Arg], d1904: bool) -> Val {
     if args.len() != 3 {
         return Val::Err("#VALUE!".into());
     }
@@ -9469,7 +9613,7 @@ fn eval_database_function(name: &str, args: &[Arg]) -> Val {
         Ok(v) => v,
         Err(e) => return Val::Err(e),
     };
-    let rows = match database_matching_rows(database, criteria) {
+    let rows = match database_matching_rows(database, criteria, d1904) {
         Ok(v) => v,
         Err(e) => return Val::Err(e),
     };
@@ -15318,13 +15462,15 @@ fn cmd_filter(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
     if col > cols {
         return Err(CmdError::BadArgs(format!("col={col} 超出区域列数 {cols}")));
     }
-    let criteria = param_str(p, "criteria")?;
+    let criteria_raw = param_str(p, "criteria")?;
+    let criteria = criteria_limit(criteria_raw, false).unwrap_or_default();
+    let d1904 = s.workbook.date_1904;
     let sh = resolve_sheet(Some(&s.workbook), name)?;
     let rows = read_matrix(sh, Some(&s.workbook), r1, c1, r2, c2)?;
     let k = col - 1;
     let kept: Vec<Value> = rows
         .iter()
-        .filter(|row| criteria_matches(&row[k], criteria))
+        .filter(|row| criteria_matches(&row[k], &criteria, d1904))
         .map(|row| json!(row.iter().map(|v| v.to_json()).collect::<Vec<_>>()))
         .collect();
     Ok(json!({
@@ -20052,37 +20198,37 @@ mod tests {
     fn eval_criteria_cell_phase26() {
         // ---- criteria_matches 纯函数口径 ----
         // 通配符（* ? ~）+ 不区分大小写；通配符只对文本格有效
-        assert!(criteria_matches(&Val::Str("Apple".into()), "a*"));
-        assert!(criteria_matches(&Val::Str("apple".into()), "A*"));
-        assert!(criteria_matches(&Val::Str("AB1".into()), "a?1"));
-        assert!(!criteria_matches(&Val::Str("AB12".into()), "a?1"));
-        assert!(criteria_matches(&Val::Str("a*b".into()), "a~*b"));
-        assert!(!criteria_matches(&Val::Num(5.0), "a*"));
-        assert!(criteria_matches(&Val::Str("cx".into()), "<>b*"));
-        assert!(!criteria_matches(&Val::Str("b1".into()), "<>b*"));
+        assert!(criteria_matches(&Val::Str("Apple".into()), "a*", false));
+        assert!(criteria_matches(&Val::Str("apple".into()), "A*", false));
+        assert!(criteria_matches(&Val::Str("AB1".into()), "a?1", false));
+        assert!(!criteria_matches(&Val::Str("AB12".into()), "a?1", false));
+        assert!(criteria_matches(&Val::Str("a*b".into()), "a~*b", false));
+        assert!(!criteria_matches(&Val::Num(5.0), "a*", false));
+        assert!(criteria_matches(&Val::Str("cx".into()), "<>b*", false));
+        assert!(!criteria_matches(&Val::Str("b1".into()), "<>b*", false));
         // 逻辑条件（TRUE/FALSE 不区分大小写）
-        assert!(criteria_matches(&Val::Bool(true), "TRUE"));
-        assert!(criteria_matches(&Val::Bool(false), "false"));
-        assert!(!criteria_matches(&Val::Bool(false), "TRUE"));
+        assert!(criteria_matches(&Val::Bool(true), "TRUE", false));
+        assert!(criteria_matches(&Val::Bool(false), "false", false));
+        assert!(!criteria_matches(&Val::Bool(false), "TRUE", false));
         // 数字条件：数值格数值比、数字文本格文本比、纯文本/逻辑格不参与
-        assert!(criteria_matches(&Val::Num(5.0), "5"));
-        assert!(criteria_matches(&Val::Str("5".into()), "5"));
-        assert!(!criteria_matches(&Val::Str("abc".into()), "5"));
-        assert!(!criteria_matches(&Val::Bool(true), "1"));
+        assert!(criteria_matches(&Val::Num(5.0), "5", false));
+        assert!(criteria_matches(&Val::Str("5".into()), "5", false));
+        assert!(!criteria_matches(&Val::Str("abc".into()), "5", false));
+        assert!(!criteria_matches(&Val::Bool(true), "1", false));
         // 序比较：数字、数字文本参与；纯文本格走字典序；数字格不参与文本序比较
-        assert!(criteria_matches(&Val::Num(7.0), ">=5"));
-        assert!(criteria_matches(&Val::Str("7".into()), ">=5"));
-        assert!(!criteria_matches(&Val::Str("abc".into()), ">=5"));
-        assert!(criteria_matches(&Val::Str("pear".into()), ">=m"));
-        assert!(criteria_matches(&Val::Str("PEAR".into()), ">=m"));
-        assert!(!criteria_matches(&Val::Str("apple".into()), ">=m"));
-        assert!(!criteria_matches(&Val::Num(7.0), ">=m"));
+        assert!(criteria_matches(&Val::Num(7.0), ">=5", false));
+        assert!(criteria_matches(&Val::Str("7".into()), ">=5", false));
+        assert!(!criteria_matches(&Val::Str("abc".into()), ">=5", false));
+        assert!(criteria_matches(&Val::Str("pear".into()), ">=m", false));
+        assert!(criteria_matches(&Val::Str("PEAR".into()), ">=m", false));
+        assert!(!criteria_matches(&Val::Str("apple".into()), ">=m", false));
+        assert!(!criteria_matches(&Val::Num(7.0), ">=m", false));
         // 空条件：匹配空白格（blank）与空文本格；真 0 不算
-        assert!(criteria_matches(&Val::Str("".into()), ""));
-        assert!(!criteria_matches(&Val::Num(0.0), ""));
-        assert!(criteria_matches_blank(&Val::Num(0.0), "", true));
-        assert!(criteria_matches_blank(&Val::Num(0.0), "=", true));
-        assert!(!criteria_matches(&Val::Num(0.0), "="));
+        assert!(criteria_matches(&Val::Str("".into()), "", false));
+        assert!(!criteria_matches(&Val::Num(0.0), "", false));
+        assert!(criteria_matches_blank(&Val::Num(0.0), "", true, false));
+        assert!(criteria_matches_blank(&Val::Num(0.0), "=", true, false));
+        assert!(!criteria_matches(&Val::Num(0.0), "=", false));
 
         // ---- cell_format_code / color / parens 纯函数（微软 CELL 格式代码表）----
         assert_eq!(cell_format_code(None), "G");
@@ -20353,5 +20499,69 @@ mod tests {
         assert_eq!(xl_cmp(blank, num, false), std::cmp::Ordering::Greater);
         assert_eq!(xl_cmp(blank, num, true), std::cmp::Ordering::Greater);
         assert_eq!(xl_cmp(blank, blank, true), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn eval_criteria_date_phase29() {
+        let s25 = ymd_to_serial(2025, 1, 1, false).unwrap();
+        let s26 = ymd_to_serial(2025, 1, 2, false).unwrap();
+        let s24 = ymd_to_serial(2024, 12, 31, false).unwrap();
+        // ---- criteria_date_serial 纯函数 ----
+        assert_eq!(criteria_date_serial("2025-01-01", false), Some(s25));
+        assert_eq!(criteria_date_serial("2025/1/1", false), Some(s25));
+        assert_eq!(criteria_date_serial("1/1/2025", false), Some(s25));
+        assert_eq!(criteria_date_serial("1/1/25", false), Some(s25));
+        assert_eq!(criteria_date_serial("25-1-1", false), Some(s25));
+        assert_eq!(criteria_date_serial("1-Jan-2025", false), Some(s25));
+        assert_eq!(criteria_date_serial("Jan 1, 2025", false), Some(s25));
+        assert_eq!(criteria_date_serial("95-1-1", false), Some(ymd_to_serial(1995, 1, 1, false).unwrap()));
+        assert_eq!(criteria_date_serial("not a date", false), None);
+        assert_eq!(criteria_date_serial("a*b/2025", false), None);
+        assert_eq!(criteria_date_serial("2025-01-01", true), Some(s25 - 1462.0));
+        // ---- criteria_matches 日期等值/序口径 ----
+        assert!(criteria_matches(&Val::Num(s25 + 1.0), ">2025/1/1", false));
+        assert!(!criteria_matches(&Val::Num(s25), ">2025/1/1", false));
+        assert!(criteria_matches(&Val::Num(s25), ">=1/1/25", false));
+        assert!(criteria_matches(&Val::Str("2025-01-02".into()), ">2025/1/1", false));
+        assert!(!criteria_matches(&Val::Str("hello".into()), ">2025/1/1", false));
+        assert!(criteria_matches(&Val::Num(s25 - 1462.0), "2025-01-01", true));
+        // ---- criteria_limit 255 字符口径 ----
+        assert_eq!(criteria_limit(&"a".repeat(255), true), Ok("a".repeat(255)));
+        assert_eq!(criteria_limit(&"a".repeat(256), true), Err(()));
+        assert_eq!(criteria_limit(&"a".repeat(256), false), Ok("a".repeat(255)));
+        // ---- session 全链：条件统计 + 数据库条件 + 255 限制 ----
+        let mut book = wb(vec![
+            (0, 0, json!(s24), None),
+            (1, 0, json!(s25), None),
+            (2, 0, json!(s26), None),
+            (3, 0, json!("notes"), None),
+            (0, 1, json!(10), None),
+            (1, 1, json!(20), None),
+            (2, 1, json!(30), None),
+            (3, 1, json!(40), None),
+            // 数据库 A5:B7 + 条件 D5:E6
+            (4, 0, json!("Date"), None), (4, 1, json!("Amount"), None),
+            (5, 0, json!(s25), None), (5, 1, json!(100), None),
+            (6, 0, json!(s26), None), (6, 1, json!(200), None),
+            (4, 3, json!("Date"), None), (4, 4, json!("Amount"), None),
+            (5, 3, json!(">=2025/1/1"), None),
+        ]);
+        let ev = |f: &str| eval_in_book(f, &book, "Sheet1", &mut HashSet::new()).unwrap();
+        assert_eq!(ev("COUNTIF(A1:A4,\">2024/12/31\")").as_num(), 2.0);
+        assert_eq!(ev("COUNTIF(A1:A4,\"2025-01-01\")").as_num(), 1.0);
+        assert_eq!(ev("SUMIF(A1:A4,\">=1/1/25\",B1:B4)").as_num(), 50.0);
+        assert_eq!(ev("AVERAGEIF(A1:A4,\">2024/12/31\",B1:B4)").as_num(), 25.0);
+        assert_eq!(ev("COUNTIFS(A1:A4,\">=1/1/25\",B1:B4,\">=20\")").as_num(), 2.0);
+        assert_eq!(ev("SUMIFS(B1:B4,A1:A4,\">=1/1/25\",B1:B4,\"<30\")").as_num(), 20.0);
+        assert_eq!(ev("MAXIFS(B1:B4,A1:A4,\">=1/1/25\")").as_num(), 30.0);
+        assert_eq!(ev("MINIFS(B1:B4,A1:A4,\">=1/1/25\")").as_num(), 20.0);
+        assert_eq!(ev("DSUM(A5:B7,\"Amount\",D5:E6)").as_num(), 300.0);
+        assert_eq!(ev("COUNTIF(A1:A4,\"<>2025-01-01\")").as_num(), 3.0);
+        assert_eq!(ev(&format!("COUNTIF(A1:A4,\"{}\")", "a".repeat(256))), Val::Err("#VALUE!".into()));
+        assert_eq!(ev(&format!("COUNTIFS(A1:A4,\"{}\",B1:B4,\">0\")", "a".repeat(256))).as_num(), 0.0);
+        // 1904 工作簿：日期条件按系统解析
+        let mut b04 = wb(vec![(0, 0, json!(ymd_to_serial(2025, 1, 1, true).unwrap()), None)]);
+        b04.date_1904 = true;
+        assert_eq!(eval_in_book("COUNTIF(A1:A1,\"2025-01-01\")", &b04, "Sheet1", &mut HashSet::new()).unwrap().as_num(), 1.0);
     }
 }

@@ -144,6 +144,37 @@ async function makeCriteriaXlsx() {
   return path
 }
 
+// v0.431：条件统计日期字符串条件 + 255 字符限制 + 数据库条件夹具。
+// A1:A4 = 45657/45658/45659/"notes"（2024-12-31/2025-01-01/2025-01-02/文本），B1:B4 = 10/20/30/40；
+// C1:C4 = "2025-01-01"/"2025-01-02"/"hello"/<空>；数据库 A6:B8，条件 D6:E7。
+async function makeCriteriaDateXlsx() {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const z = new JSZip()
+  z.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`)
+  z.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  z.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+  z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  z.file('xl/styles.xml', `<?xml version="1.0"?><styleSheet xmlns="${NS}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`)
+  const sc = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`
+  const nc = (ref, n) => `<c r="${ref}"><v>${n}</v></c>`
+  const row = (r, inner) => `<row r="${r}">${inner}</row>`
+  const cells = [
+    row(1, nc('A1', 45657) + nc('B1', 10) + sc('C1', '2025-01-01')),
+    row(2, nc('A2', 45658) + nc('B2', 20) + sc('C2', '2025-01-02')),
+    row(3, nc('A3', 45659) + nc('B3', 30) + sc('C3', 'hello')),
+    row(4, sc('A4', 'notes') + nc('B4', 40)),
+    row(6, sc('A6', 'Date') + sc('B6', 'Amount') + sc('D6', 'Date') + sc('E6', 'Amount')),
+    row(7, nc('A7', 45658) + nc('B7', 100) + sc('D7', '>=2025/1/1')),
+    row(8, nc('A8', 45659) + nc('B8', 200)),
+  ].join('')
+  z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>${cells}</sheetData></worksheet>`)
+  const dir = mkdtempSync(join(tmpdir(), 'sheetcli-criteria-date-'))
+  const path = join(dir, 'bookcriteriadate.xlsx')
+  writeFileSync(path, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+  return path
+}
+
 // v0.429：查找引用族 Excel/GridCraft 语义夹具。
 // A1:A5=2/10/10/30/50，B1:B5=a..e；C1:C5 降序 50..10；D1:E3 文本键表；
 // F1:F3=0.3/0.30000000000000004/0.4；G1:G5=100..500；H1:J2 横表。
@@ -1907,6 +1938,33 @@ if (binExists) {
   check('XMATCH 文本 match_mode #VALUE!', evalXb('=XMATCH(1,A1:A5,"x")')?.error === '#VALUE!')
   check('XLOOKUP 非法 search_mode #VALUE!', evalXb('=XLOOKUP(1,A1:A5,B1:B5,"",0,3)')?.error === '#VALUE!')
   check('XLOOKUP 文本 match_mode #VALUE!', evalXb('=XLOOKUP(1,A1:A5,B1:B5,"","x",1)')?.error === '#VALUE!')
+
+  // --- v0.431 方向74：条件统计日期条件 + 255 字符限制 + 数据库条件 ---
+  const f8 = await makeCriteriaDateXlsx()
+  const evalCd = (f) => JSON.parse(run(['eval', f8, 'Sheet1', f]).stdout || '{}').result
+  const longCrit = 'a'.repeat(256)
+  check('日期条件 >2024/12/31 =2', evalCd('=COUNTIF(A1:A4,">2024/12/31")') === 2)
+  check('日期条件等值 2025-01-01 =1', evalCd('=COUNTIF(A1:A4,"2025-01-01")') === 1)
+  check('日期条件两位年 1/1/25 =1', evalCd('=COUNTIF(A1:A4,"1/1/25")') === 1)
+  check('日期条件英文月名 1-Jan-2025 =1', evalCd('=COUNTIF(A1:A4,"1-Jan-2025")') === 1)
+  check('日期条件英文月名 Jan 1, 2025 =1', evalCd('=COUNTIF(A1:A4,"Jan 1, 2025")') === 1)
+  check('日期条件 >=1/1/2025 =2', evalCd('=COUNTIF(A1:A4,">=1/1/2025")') === 2)
+  check('日期条件 <>2025-01-01 =3', evalCd('=COUNTIF(A1:A4,"<>2025-01-01")') === 3)
+  check('日期文本格参与日期序比较 =2', evalCd('=COUNTIF(C1:C4,">2024/12/31")') === 2)
+  check('SUMIF 日期条件 =50', evalCd('=SUMIF(A1:A4,">=1/1/25",B1:B4)') === 50)
+  check('AVERAGEIF 日期条件 =25', evalCd('=AVERAGEIF(A1:A4,">2024/12/31",B1:B4)') === 25)
+  check('COUNTIFS 日期+数字条件 =2', evalCd('=COUNTIFS(A1:A4,">=1/1/25",B1:B4,">=20")') === 2)
+  check('SUMIFS 日期+数字条件 =20', evalCd('=SUMIFS(B1:B4,A1:A4,">=1/1/25",B1:B4,"<30")') === 20)
+  check('MAXIFS 日期条件 =30', evalCd('=MAXIFS(B1:B4,A1:A4,">=1/1/25")') === 30)
+  check('MINIFS 日期条件 =20', evalCd('=MINIFS(B1:B4,A1:A4,">=1/1/25")') === 20)
+  check('DSUM 数据库日期条件 =300', evalCd('=DSUM(A6:B8,"Amount",D6:E7)') === 300)
+  check('DCOUNT 数据库日期条件 =2', evalCd('=DCOUNT(A6:B8,"Date",D6:E7)') === 2)
+  check('COUNTIF 超 255 字符条件 #VALUE!', evalCd(`=COUNTIF(A1:A4,"${longCrit}")`)?.error === '#VALUE!')
+  check('SUMIF 超 255 字符条件 #VALUE!', evalCd(`=SUMIF(A1:A4,"${longCrit}",B1:B4)`)?.error === '#VALUE!')
+  check('AVERAGEIF 超 255 字符条件 #VALUE!', evalCd(`=AVERAGEIF(A1:A4,"${longCrit}",B1:B4)`)?.error === '#VALUE!')
+  check('COUNTIFS 超 255 字符条件截断不报错 =0', evalCd(`=COUNTIFS(A1:A4,"${longCrit}",B1:B4,">0")`) === 0)
+  check('1904 日期条件按系统解析 =1', evalD4('=COUNTIF(A1:A1,"2026/3/1")') === 1)
+  check('1904 日期序条件按系统解析 =1', evalD4('=COUNTIF(A1:A1,">2026/2/28")') === 1)
 
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()
