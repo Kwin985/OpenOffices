@@ -2062,6 +2062,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：FILTERXML 的多节点结果因本引擎无动态数组只取首个（GridCraft 为 #VALUE! 桩，此处超出其覆盖）；XPath 不支持 `|`、`..`、`following-sibling` 等轴、算术/字符串函数（`contains`/`count` 等按无效 XPath #VALUE!）；XML 未做 DTD 实体展开与字符编码转换（输入按 UTF-8 字符串），命名空间匹配按 local name 宽松比较；INFO 的 directory/origin 为固定值（不读真实工作目录与滚动位置），numfile 只计当前工作簿；HYPERLINK 不落超链接对象只返回显示值；Cube/WEBSERVICE 为桩，行为对齐 Excel 无连接/无网络与 GridCraft。
 - **守卫**：新增 Rust 单测 `eval_info_matrix_web_phase22` 与 44 条 CLI 增量断言（含独立矩阵夹具），覆盖 2×2/3×3/奇异/标量/非方阵/空格/文本/错误传播、FILTERXML 正反例（菜单样例、属性与条件谓词、last()/position()、通配、text()、实体、CDATA、声明/DOCTYPE、命名空间合法与非法前缀、无效 XML/XPath、无匹配）、INFO 七键与未知键、HYPERLINK 类型口径、WEBSERVICE 与 Cube 参数个数/#N/A；Rust 260 passed+15ig，CLI 1362/1362（1318+44），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 68.3s；docx 保真 129.6s；pptx 111.7s；docx 往返 112.6s、xlsx 95.2s、ODS 165.5s、Rust 7.9s、命令层 187.9s；首轮同机高负载下 tsc spawn error（330.4s）与 docx 保真外层 1800s 超时，单独复跑两红项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 八十七、v0.432：逻辑族条件求值与错误传播对齐 Excel（方向 75）
+
+- **落地**：不新增函数名（482 枚不变），修复逻辑族长期共用的宽松 `Val::truthy` 口径——此前 `Val::Err` 被静默当假、任意非空文本被当真、IF 省略分支返回 0；对齐 GridCraft `info.rs`（`if_fn`/`ifs`/`logicals`/`switch`/`choose`）与微软 AND/IF 文档。
+- **实现**：新增 `logical_bool`（Err 传播、Bool 直返、Num 非 0、标量文本仅 TRUE/FALSE 与空串可转、其余 #VALUE!）与 `logical_args`（Scalar 走 `logical_bool`，Range 忽略文本格与 `RangeVal.blanks` 标记的真空白格、Num/Bool 参与、Err 传播，有效值全无 #VALUE!）；IF/IFS/AND/OR/XOR/NOT 接线，IF 省略真/假分支返回 TRUE/FALSE，IFS 奇数个参数 #N/A；SWITCH 表达式与 case 错误原样传播，CHOOSE 索引错误传播并向零截断。`Val::truthy` 保留给 TEXTJOIN/REGEX 等非逻辑族。
+- **诚实边界**：IF/IFS 条件按标量首格作隐式交集，不做动态数组广播；标量文本 "TRUE"/"FALSE" 按宽松逻辑解释（与 GridCraft `to_bool` 及 Excel 部分函数一致）；区域中的文本数字字符串按微软 AND 文档忽略而非转换。
+- **守卫**：新增 Rust 单测 `eval_logic_semantics_phase30` 与 29 条 CLI 增量断言（新夹具 makeLogicXlsx）；cargo test --lib **268 passed+15ig**，CLI **1609/1609（1580+29）**，check-all --skip-slow **13/13 一次全绿**（干净树 tsc/vite 85.0s、docx 保真 67.1s、pptx 67.1s、docx/xlsx/ODS 往返 67.6/69.5/72.4s、Rust 5.5s、命令层 149.2s）；五本账 md5 未动，版本仍 0.356.0。
+
 ## 八十六、v0.431：条件统计日期条件与 255 字符条件限制（方向 74）
 
 - **落地**：不新增函数名（482 枚不变），对标 GridCraft `criteria.rs`（255 字符单条 `#VALUE!` / 多条截断）与 Excel 条件日期口径。

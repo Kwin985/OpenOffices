@@ -11055,6 +11055,15 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.432 —— 对标 GridCraft 方向 75：逻辑族条件求值与错误传播对齐 Excel（本轮不占版本号）
+
+本轮不加函数名（482 枚不变），修复逻辑族长期沿用的宽松 `Val::truthy` 口径——错误被静默当假、任意非空文本被当真、省略分支返回 0，均与 Excel / GridCraft 相悖。
+
+- **统一逻辑强制转换 `logical_bool`**：`Val::Err` 原样传播；`Bool` 直返、`Num` 非 0 为真；标量文本仅 `"TRUE"` / `"FALSE"`（不区分大小写）与空串可转，其余文本 `#VALUE!`。`IF` / `IFS` / `AND` / `OR` / `XOR` / `NOT` 全部改走这一口径；`IF(TRUE)` 返回 `TRUE`、`IF(FALSE)` 返回 `FALSE`（此前都返回 0）。
+- **引用与标量区分 `logical_args`**：按微软 AND 文档，区域引用中的文本格与真空白格忽略、数值与逻辑格参与、错误仍传播；有效逻辑值全无则 `#VALUE!`。`IFS` 参数个数为奇数报 `#N/A`（对齐 GridCraft），`SWITCH` 表达式或匹配值出错时原样传播，`CHOOSE` 索引出错时原样传播且索引向零截断。
+- **诚实边界**：`IF` 仍兼容单参写法（返回 `TRUE`/`FALSE`）；`IF` / `IFS` 的条件取自标量首格（隐式交集简化），不支持动态数组广播；`"TRUE"` / `"FALSE"` 文本按宽松逻辑解释，与 Excel 部分函数的文本布尔口径一致。
+- **守卫**：新增 Rust 单测 `eval_logic_semantics_phase30` 与 29 条 CLI 增量断言（新夹具 makeLogicXlsx）；`cargo test --lib` **268 passed + 15 ignored**；`test-sheet-cli.mjs` **1609/1609（1580+29）**；check-all --skip-slow **13/13 一次全绿**（干净树 tsc/vite 85.0s、docx 保真 67.1s、pptx 67.1s、docx/xlsx/ODS 往返 67.6/69.5/72.4s、Rust 5.5s、命令层 149.2s）。函数目录 482 不变，五本账 md5 未动，版本仍 0.356.0。
+
 ## 发行说明：v0.431 —— 对标 GridCraft 方向 74：条件统计日期条件与 255 字符条件限制（本轮不占版本号）
 
 本轮不加函数名（482 枚不变），补齐 v0.428 条件统计口径之后的又一处 Excel 分歧：条件中的日期字符串不再被当成文本字典序比较。
