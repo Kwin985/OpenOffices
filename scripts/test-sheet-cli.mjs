@@ -144,6 +144,35 @@ async function makeCriteriaXlsx() {
   return path
 }
 
+// v0.429：查找引用族 Excel/GridCraft 语义夹具。
+// A1:A5=2/10/10/30/50，B1:B5=a..e；C1:C5 降序 50..10；D1:E3 文本键表；
+// F1:F3=0.3/0.30000000000000004/0.4；G1:G5=100..500；H1:J2 横表。
+async function makeSearchXlsx() {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const z = new JSZip()
+  z.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`)
+  z.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  z.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+  z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  z.file('xl/styles.xml', `<?xml version="1.0"?><styleSheet xmlns="${NS}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`)
+  const sc = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`
+  const nc = (ref, n) => `<c r="${ref}"><v>${n}</v></c>`
+  const row = (r, inner) => `<row r="${r}">${inner}</row>`
+  const cells = [
+    row(1, nc('A1', 2) + sc('B1', 'a') + nc('C1', 50) + sc('D1', 'Apple') + nc('E1', 10) + nc('F1', 0.3) + nc('G1', 100) + nc('H1', 2) + sc('I1', 'x') + nc('J1', 30)),
+    row(2, nc('A2', 10) + sc('B2', 'b') + nc('C2', 40) + sc('D2', 'Banana') + nc('E2', 20) + nc('F2', 0.30000000000000004) + nc('G2', 200) + sc('H2', 'co') + sc('I2', 'de') + sc('J2', 're')),
+    row(3, nc('A3', 10) + sc('B3', 'c') + nc('C3', 30) + sc('D3', 'Cherry') + nc('E3', 30) + nc('F3', 0.4) + nc('G3', 300)),
+    row(4, nc('A4', 30) + sc('B4', 'd') + nc('C4', 20) + nc('G4', 400)),
+    row(5, nc('A5', 50) + sc('B5', 'e') + nc('C5', 10) + nc('G5', 500)),
+  ].join('')
+  z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>${cells}</sheetData></worksheet>`)
+  const dir = mkdtempSync(join(tmpdir(), 'sheetcli-search-'))
+  const path = join(dir, 'booksearch.xlsx')
+  writeFileSync(path, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+  return path
+}
+
 // 跨表引用夹具：两张表。Sheet1 A1:A3 = 10/20/30；Sheet2 空（供跨表求值）。
 async function makeCrossSheetXlsx() {
   const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -289,7 +318,8 @@ if (binExists) {
   check('VLOOKUP 精确 =20', evalLookup('=VLOOKUP("Banana",A1:C3,2)').val === 20)
   check('VLOOKUP 文本列 =red', evalLookup('=VLOOKUP("Cherry",A1:C3,3)').val === 'red')
   check('VLOOKUP 近似 =20', evalLookup('=VLOOKUP("Blueberry",A1:C3,2,TRUE)').val === 20)
-  check('VLOOKUP 找不到报 #N/A', evalLookup('=VLOOKUP("Durian",A1:C3,2)').val?.error === '#N/A')
+  check('VLOOKUP 精确找不到报 #N/A', evalLookup('=VLOOKUP("Durian",A1:C3,2,FALSE)').val?.error === '#N/A')
+  check('VLOOKUP 省略第4参默认近似 =30', evalLookup('=VLOOKUP("Durian",A1:C3,2)').val === 30)
   check('VLOOKUP 越界报 #REF!', evalLookup('=VLOOKUP("Apple",A1:C3,9)').val?.error === '#REF!')
   check('HLOOKUP 横表 =yellow', evalLookup('=HLOOKUP("Banana",D1:F3,3,FALSE)').val === 'yellow')
   check('INDEX 二维 =20', evalLookup('=INDEX(A1:C3,2,2)').val === 20)
@@ -1784,6 +1814,34 @@ if (binExists) {
   check('CELL 无样式默认 G', evalC('CELL("format",A1)') === 'G')
   check('CELL 无样式 color =0', evalC('CELL("color",A1)') === 0)
   check('CELL 缺省引用 format（第 5 参 at）', evalC('CELL("format")', 'F3') === 'D4')
+
+  // --- v0.429 方向72：查找引用族语义对齐 Excel / GridCraft ---
+  const f6 = await makeSearchXlsx()
+  const evalS = (f) => JSON.parse(run(['eval', f6, 'Sheet1', f]).stdout || '{}').result
+  check('MATCH 数值近似 9 → 1（非文本序）', evalS('=MATCH(9,A1:A5,1)') === 1)
+  check('MATCH 重复键近似取末 =3', evalS('=MATCH(10,A1:A5,1)') === 3)
+  check('MATCH 重复键精确取首 =2', evalS('=MATCH(10,A1:A5,0)') === 2)
+  check('MATCH 超出下界 #N/A', evalS('=MATCH(1,A1:A5,1)')?.error === '#N/A')
+  check('MATCH -1 降序近似 =2', evalS('=MATCH(35,C1:C5,-1)') === 2)
+  check('MATCH -1 降序超出 #N/A', evalS('=MATCH(60,C1:C5,-1)')?.error === '#N/A')
+  check('VLOOKUP 近似 9 → a', evalS('=VLOOKUP(9,A1:B5,2,TRUE)') === 'a')
+  check('VLOOKUP 重复键近似取末 =c', evalS('=VLOOKUP(10,A1:B5,2,TRUE)') === 'c')
+  check('VLOOKUP 重复键精确取首 =b', evalS('=VLOOKUP(10,A1:B5,2,FALSE)') === 'b')
+  check('VLOOKUP 精确大小写不敏感 =20', evalS('=VLOOKUP("banana",D1:E3,2,FALSE)') === 20)
+  check('VLOOKUP 精确通配符 =20', evalS('=VLOOKUP("B*",D1:E3,2,FALSE)') === 20)
+  check('VLOOKUP 小数索引向零截断 =10', evalS('=VLOOKUP("Apple",D1:E3,2.7,FALSE)') === 10)
+  check('VLOOKUP 错误查找值传播', evalS('=VLOOKUP(1/0,A1:B5,2)')?.error === '#DIV/0!')
+  check('HLOOKUP 省略第4参近似 =co', evalS('=HLOOKUP(15,H1:J2,2)') === 'co')
+  check('LOOKUP 二分数字 =50', evalS('=LOOKUP(999999999999,A1:A5)') === 50)
+  check('LOOKUP 三参向量 =400', evalS('=LOOKUP(35,A1:B5,G1:G5)') === 400)
+  check('XMATCH 大小写不敏感 =2', evalS('=XMATCH("banana",D1:D3)') === 2)
+  check('XMATCH 通配符 =2', evalS('=XMATCH("B*",D1:D3,2)') === 2)
+  check('XMATCH 数字精确区分 0.3 vs 0.30000000000000004', evalS('=XMATCH(0.3,F1:F3)') === 1)
+  check('XLOOKUP 大小写不敏感 =20', evalS('=XLOOKUP("banana",D1:D3,E1:E3)') === 20)
+  check('XLOOKUP 通配符 =20', evalS('=XLOOKUP("B*",D1:D3,E1:E3,"",2)') === 20)
+  check('XLOOKUP 近似 =30', evalS('=XLOOKUP(0.35,F1:F3,E1:E3,"",1)') === 30)
+  check('XLOOKUP 非法 search_mode #VALUE!', evalS('=XLOOKUP(1,F1:F3,E1:E3,"",0,9)')?.error === '#VALUE!')
+  check('SWITCH 大小写不敏感 =1', evalS('=SWITCH("apple","Apple",1,0)') === 1)
 
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()
