@@ -173,6 +173,39 @@ async function makeSearchXlsx() {
   return path
 }
 
+// v0.430：XLOOKUP/XMATCH 二分与空白格语义夹具。
+// A1:A5 升序 10..50 / B1:B5 a..e；C1:C5 降序 50..10；
+// E1:E5 = 0 / <真空白> / 10 / "x" / TRUE，F1:F5 = 100..500；
+// G1:G5 升序含重复键 10/20/30/30/50；
+// H1:H5 Excel 升序 10/20/TRUE/<真空白>/<真空白>，I1:I5 = 100..500；
+// J1:J3 = Apple/Banana/Cherry，K1:K3 = 10/20/30。
+async function makeXBinaryXlsx() {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const z = new JSZip()
+  z.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`)
+  z.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  z.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+  z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  z.file('xl/styles.xml', `<?xml version="1.0"?><styleSheet xmlns="${NS}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`)
+  const sc = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`
+  const nc = (ref, n) => `<c r="${ref}"><v>${n}</v></c>`
+  const bc = (ref, b) => `<c r="${ref}" t="b"><v>${b ? 1 : 0}</v></c>`
+  const row = (r, inner) => `<row r="${r}">${inner}</row>`
+  const cells = [
+    row(1, nc('A1', 10) + sc('B1', 'a') + nc('C1', 50) + nc('E1', 0) + nc('F1', 100) + nc('G1', 10) + nc('H1', 10) + nc('I1', 100) + sc('J1', 'Apple') + nc('K1', 10)),
+    row(2, nc('A2', 20) + sc('B2', 'b') + nc('C2', 40) + nc('F2', 200) + nc('G2', 20) + nc('H2', 20) + nc('I2', 200) + sc('J2', 'Banana') + nc('K2', 20)),
+    row(3, nc('A3', 30) + sc('B3', 'c') + nc('C3', 30) + nc('E3', 10) + nc('F3', 300) + nc('G3', 30) + bc('H3', true) + nc('I3', 300) + sc('J3', 'Cherry') + nc('K3', 30)),
+    row(4, nc('A4', 40) + sc('B4', 'd') + nc('C4', 20) + sc('E4', 'x') + nc('F4', 400) + nc('G4', 30) + nc('I4', 400)),
+    row(5, nc('A5', 50) + sc('B5', 'e') + nc('C5', 10) + bc('E5', true) + nc('F5', 500) + nc('G5', 50) + nc('I5', 500)),
+  ].join('')
+  z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>${cells}</sheetData></worksheet>`)
+  const dir = mkdtempSync(join(tmpdir(), 'sheetcli-xbin-'))
+  const path = join(dir, 'bookxbin.xlsx')
+  writeFileSync(path, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+  return path
+}
+
 // 跨表引用夹具：两张表。Sheet1 A1:A3 = 10/20/30；Sheet2 空（供跨表求值）。
 async function makeCrossSheetXlsx() {
   const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -1842,6 +1875,38 @@ if (binExists) {
   check('XLOOKUP 近似 =30', evalS('=XLOOKUP(0.35,F1:F3,E1:E3,"",1)') === 30)
   check('XLOOKUP 非法 search_mode #VALUE!', evalS('=XLOOKUP(1,F1:F3,E1:E3,"",0,9)')?.error === '#VALUE!')
   check('SWITCH 大小写不敏感 =1', evalS('=SWITCH("apple","Apple",1,0)') === 1)
+
+  // --- v0.430 方向73：XLOOKUP/XMATCH 二分（search_mode ±2）与空白格语义 ---
+  const f7 = await makeXBinaryXlsx()
+  const evalXb = (f) => JSON.parse(run(['eval', f7, 'Sheet1', f]).stdout || '{}').result
+  check('XMATCH 二分精确升序 =3', evalXb('=XMATCH(30,A1:A5,0,2)') === 3)
+  check('XMATCH 二分精确降序 =2', evalXb('=XMATCH(40,C1:C5,0,-2)') === 2)
+  check('XLOOKUP 二分精确降序 =b', evalXb('=XLOOKUP(40,C1:C5,B1:B5,"",0,-2)') === 'b')
+  check('XMATCH 二分 next smaller 升序 =3', evalXb('=XMATCH(35,A1:A5,-1,2)') === 3)
+  check('XMATCH 二分 next smaller 降序 =3', evalXb('=XMATCH(35,C1:C5,-1,-2)') === 3)
+  check('XLOOKUP 二分 next smaller =c', evalXb('=XLOOKUP(35,A1:A5,B1:B5,"",-1,2)') === 'c')
+  check('XMATCH 二分 next smaller 下界 #N/A', evalXb('=XMATCH(1,A1:A5,-1,2)')?.error === '#N/A')
+  check('XMATCH 二分 next larger 升序 =4', evalXb('=XMATCH(35,A1:A5,1,2)') === 4)
+  check('XMATCH 二分 next larger 降序 =2', evalXb('=XMATCH(35,C1:C5,1,-2)') === 2)
+  check('XLOOKUP 二分 next larger =d', evalXb('=XLOOKUP(35,A1:A5,B1:B5,"",1,2)') === 'd')
+  check('XMATCH 二分 next larger 上界 #N/A', evalXb('=XMATCH(60,A1:A5,1,2)')?.error === '#N/A')
+  check('XMATCH 重复键二分精确取首 =3', evalXb('=XMATCH(30,G1:G5,0,2)') === 3)
+  check('XMATCH 重复键二分近似取末 =4', evalXb('=XMATCH(30,G1:G5,-1,2)') === 4)
+  check('XLOOKUP 二分不支持通配符退化为精确', evalXb('=XLOOKUP("b*",J1:J3,K1:K3,"none",2,2)') === 'none')
+  check('XMATCH 线性近似只与同类型格比较 =1', evalXb('=XMATCH(5,E1:E5,-1)') === 1)
+  check('XMATCH 线性近似异类型不参与 #N/A', evalXb('=XMATCH(25,E1:E5,1)')?.error === '#N/A')
+  check('XMATCH 空白查找值匹配空白格 =2', evalXb('=XMATCH(E2,E1:E5)') === 2)
+  check('XLOOKUP 空白查找值返回空白格对应值 =200', evalXb('=XLOOKUP(E2,E1:E5,F1:F5,"none")') === 200)
+  check('XLOOKUP 数值 0 不匹配空白格 =100', evalXb('=XLOOKUP(0,E1:E5,F1:F5,"none")') === 100)
+  check('XMATCH 空白在二分排序中排最后 =4', evalXb('=XMATCH(E2,H1:H5,0,2)') === 4)
+  check('XLOOKUP 空白二分匹配 =400', evalXb('=XLOOKUP(E2,H1:H5,I1:I5,"none",0,2)') === 400)
+  check('XMATCH 数值 0 在二分空白表中 #N/A', evalXb('=XMATCH(0,H1:H5,0,2)')?.error === '#N/A')
+  check('XLOOKUP 反向线性通配符 =20', evalXb('=XLOOKUP("b*",J1:J3,K1:K3,"",2,-1)') === 20)
+  check('XMATCH 非法 search_mode #VALUE!', evalXb('=XMATCH(1,A1:A5,0,3)')?.error === '#VALUE!')
+  check('XMATCH 非法 match_mode #VALUE!', evalXb('=XMATCH(1,A1:A5,9)')?.error === '#VALUE!')
+  check('XMATCH 文本 match_mode #VALUE!', evalXb('=XMATCH(1,A1:A5,"x")')?.error === '#VALUE!')
+  check('XLOOKUP 非法 search_mode #VALUE!', evalXb('=XLOOKUP(1,A1:A5,B1:B5,"",0,3)')?.error === '#VALUE!')
+  check('XLOOKUP 文本 match_mode #VALUE!', evalXb('=XLOOKUP(1,A1:A5,B1:B5,"","x",1)')?.error === '#VALUE!')
 
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()

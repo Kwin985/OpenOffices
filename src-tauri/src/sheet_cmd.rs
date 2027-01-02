@@ -3853,63 +3853,38 @@ impl<'a> Parser<'a> {
                 if !len_ok || len == 0 {
                     return Ok(Val::Err("#VALUE!".into()));
                 }
-                let match_mode = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0) as i64;
-                let search_mode = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(1.0) as i64;
-                if !(-1..=2).contains(&match_mode) || ![-2, -1, 1, 2].contains(&search_mode) {
+                let mode_arg = match args.get(4) {
+                    None => 0,
+                    Some(a) => match num_strict(Some(&a.scalar())) {
+                        Some(v) if v.is_finite() => v.trunc() as i64,
+                        Some(_) => return Ok(Val::Err("#NUM!".into())),
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                let search_arg = match args.get(5) {
+                    None => 1,
+                    Some(a) => match num_strict(Some(&a.scalar())) {
+                        Some(v) if v.is_finite() => v.trunc() as i64,
+                        Some(_) => return Ok(Val::Err("#NUM!".into())),
+                        None => return Ok(Val::Err("#VALUE!".into())),
+                    },
+                };
+                if !(-1..=2).contains(&mode_arg) || ![-2, -1, 1, 2].contains(&search_arg) {
                     return Ok(Val::Err("#VALUE!".into()));
                 }
-                let nth = |p: usize| -> Val {
-                    if vertical { la.at(p, 0) } else { la.at(0, p) }
-                        .cloned()
-                        .unwrap_or(Val::Num(0.0))
+                // v0.430：引用空白格作为查找值时保持空白（不与 0 混淆），与 XMATCH 共用 xsearch。
+                let needle: Option<Val> = if matches!(args.first(), Some(Arg::Range(r)) if r.blanks.first().copied().unwrap_or(false)) {
+                    None
+                } else {
+                    Some(lookup)
                 };
+                let hay: Vec<Option<&Val>> = (0..len).map(|p| xl_blank_at(&la, p)).collect();
                 let get = |p: usize| -> Val {
                     if vertical { ra.at(p, 0) } else { ra.at(0, p) }
                         .cloned()
                         .unwrap_or(Val::Err("#REF!".into()))
                 };
-                // search_mode：-1 从尾扫；1/-2/2 按线性（二分要求数据有序，线性结果对有序数据等价——诚实边界）
-                let order: Vec<usize> = if search_mode == -1 {
-                    (0..len).rev().collect()
-                } else {
-                    (0..len).collect()
-                };
-                // v0.429：精确匹配统一走 lookup_equal_exact（文本不区分大小写、数字精确、
-                // match_mode=2 支持 * ? ~ 通配符），XMATCH 同口径
-                let exact = |v: &Val| lookup_equal_exact(&lookup, v, match_mode == 2);
-                let mut pos = order.iter().copied().find(|&p| exact(&nth(p)));
-                // 近似：match_mode=-1 找 ≤ lookup 的最大值；1 找 ≥ lookup 的最小值；并列取沿搜索方向先到的。
-                if pos.is_none() && (match_mode == -1 || match_mode == 1) {
-                    let mut best: Option<(usize, Val)> = None;
-                    for &p in &order {
-                        let v = nth(p);
-                        if matches!(v, Val::Err(_)) {
-                            continue;
-                        }
-                        let cmp = val_cmp(&v, &lookup);
-                        let ok = if match_mode == -1 {
-                            cmp != std::cmp::Ordering::Greater
-                        } else {
-                            cmp != std::cmp::Ordering::Less
-                        };
-                        let better = match &best {
-                            None => ok,
-                            Some((_, bv)) => {
-                                let c2 = val_cmp(&v, bv);
-                                ok && (if match_mode == -1 {
-                                    c2 == std::cmp::Ordering::Greater
-                                } else {
-                                    c2 == std::cmp::Ordering::Less
-                                })
-                            }
-                        };
-                        if better {
-                            best = Some((p, v));
-                        }
-                    }
-                    pos = best.map(|(p, _)| p);
-                }
-                match pos {
+                match xsearch(needle.as_ref(), &hay, mode_arg, search_arg) {
                     Some(p) => Ok(get(p)),
                     None => Ok(args
                         .get(3)
@@ -6310,17 +6285,153 @@ fn eval_statistical_test(name: &str, args: &[Arg]) -> Val {
     }
 }
 
+/// v0.430：XLOOKUP/XMATCH 共用的「空白格哨兵」——None 表示引用到真实空白格，
+/// Some(v) 表示普通求值结果。Excel 的 XLOOKUP/XMATCH 引用空白格时按空白处理：
+/// 空白查找值只匹配空白格，绝不与数值 0 混淆（GridCraft xneedle #4044）。
+fn xl_blank_at(r: &RangeVal, p: usize) -> Option<&Val> {
+    if r.blanks.get(p).copied().unwrap_or(false) {
+        None
+    } else {
+        r.vals.get(p)
+    }
+}
+
+/// 二分排序：空白总排最后，其余按 Excel 类型序（数字 < 文本 < 逻辑 < 错误），
+/// 降序时非空白反序（GridCraft binary_order）。
+fn xl_cmp(a: Option<&Val>, b: Option<&Val>, desc: bool) -> std::cmp::Ordering {
+    match (a, b) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(x), Some(y)) => {
+            let o = val_cmp(x, y);
+            if desc { o.reverse() } else { o }
+        }
+    }
+}
+
+fn xl_eq(a: Option<&Val>, b: Option<&Val>, wild: bool) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => lookup_equal_exact(x, y, wild),
+        _ => false,
+    }
+}
+
+fn xl_same_type(a: Option<&Val>, b: Option<&Val>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => lookup_same_type(x, y),
+        _ => false,
+    }
+}
+
+/// 二分：首个 >= x（升序）/ <= x（降序）的位置。
+fn xl_bsearch_first(x: Option<&Val>, hay: &[Option<&Val>], desc: bool) -> Option<usize> {
+    let p = hay.partition_point(|v| xl_cmp(*v, x, desc) == std::cmp::Ordering::Less);
+    (p < hay.len()).then_some(p)
+}
+
+/// 二分：最后 <= x（升序）/ >= x（降序）的位置。
+fn xl_bsearch_upto(x: Option<&Val>, hay: &[Option<&Val>], desc: bool) -> Option<usize> {
+    hay.partition_point(|v| xl_cmp(*v, x, desc) != std::cmp::Ordering::Greater)
+        .checked_sub(1)
+}
+
+/// 二分精确：只接受排序位置相等；无序数组下与 Excel 同为二分结果（不保证找到）。
+fn xl_bsearch_exact(x: Option<&Val>, hay: &[Option<&Val>], desc: bool) -> Option<usize> {
+    let p = xl_bsearch_first(x, hay, desc)?;
+    (xl_cmp(hay[p], x, desc) == std::cmp::Ordering::Equal).then_some(p)
+}
+
+/// XLOOKUP / XMATCH 共用搜索核心（0 基位置）：
+/// ① search_mode ±2 走 Excel 二分（要求数据按对应方向排序；空白总排最后，
+///    match_mode=2 通配符与空白查找值在二分下退化为精确）；
+/// ② search_mode ±1 走线性：精确（含通配符）优先，近似只与同类型格比较，
+///    -1 取最大的 < x，1 取最小的 > x，并列沿搜索方向先到。
+fn xsearch(x: Option<&Val>, hay: &[Option<&Val>], match_mode: i64, search_mode: i64) -> Option<usize> {
+    if search_mode.abs() == 2 {
+        let desc = search_mode == -2;
+        if x.is_none() || match_mode == 2 || match_mode == 0 {
+            return xl_bsearch_exact(x, hay, desc);
+        }
+        return match match_mode {
+            // next smaller：升序取最后 <= x，降序取首个 <= x
+            -1 => {
+                if desc { xl_bsearch_first(x, hay, true) } else { xl_bsearch_upto(x, hay, false) }
+            }
+            // next larger：升序取首个 >= x，降序取最后 >= x
+            _ => {
+                if desc { xl_bsearch_upto(x, hay, true) } else { xl_bsearch_first(x, hay, false) }
+            }
+        };
+    }
+    let reverse = search_mode == -1;
+    let wild = match_mode == 2
+        && matches!(x, Some(Val::Str(s)) if s.contains('*') || s.contains('?') || s.contains('~'));
+    let exact = if reverse {
+        hay.iter().rposition(|v| xl_eq(x, *v, wild))
+    } else {
+        hay.iter().position(|v| xl_eq(x, *v, wild))
+    };
+    if exact.is_some() || match_mode == 0 || match_mode == 2 {
+        return exact;
+    }
+    let mut best: Option<usize> = None;
+    let iter: Box<dyn Iterator<Item = usize>> = if reverse {
+        Box::new((0..hay.len()).rev())
+    } else {
+        Box::new(0..hay.len())
+    };
+    for i in iter {
+        let v = hay[i];
+        if !xl_same_type(x, v) {
+            continue;
+        }
+        let (Some(n), Some(cand)) = (x, v) else { continue };
+        let o = val_cmp(cand, n);
+        let candidate = if match_mode == -1 {
+            o == std::cmp::Ordering::Less
+        } else {
+            o == std::cmp::Ordering::Greater
+        };
+        if !candidate {
+            continue;
+        }
+        let better = match best.and_then(|b| hay[b]) {
+            None => true,
+            Some(bv) => {
+                let c2 = val_cmp(cand, bv);
+                if match_mode == -1 {
+                    c2 == std::cmp::Ordering::Greater
+                } else {
+                    c2 == std::cmp::Ordering::Less
+                }
+            }
+        };
+        if better {
+            best = Some(i);
+        }
+    }
+    best
+}
+
 /// XMATCH(lookup,array,[match_mode],[search_mode])：返回 1 基位置，二维区域按行优先展平。
 fn eval_xmatch(args: &[Arg]) -> Val {
     if args.len() < 2 { return Val::Err("#VALUE!".into()); }
     let lookup = args[0].scalar();
     if let Val::Err(e) = &lookup { return Val::Err(e.clone()); }
+    let needle: Option<Val> = if matches!(args.first(), Some(Arg::Range(r)) if r.blanks.first().copied().unwrap_or(false)) {
+        None
+    } else {
+        Some(lookup)
+    };
     let array = match arg_range(&args[1], "XMATCH") { Ok(v) => v, Err(_) => return Val::Err("#VALUE!".into()) };
-    let integer_arg = |idx: usize, default: f64| -> Result<f64, Val> {
+    let integer_arg = |idx: usize, default: f64| -> Result<i64, Val> {
         match args.get(idx) {
-            None => Ok(default),
+            None => Ok(default as i64),
             Some(a) => match num_strict(Some(&a.scalar())) {
-                Some(v) if v.is_finite() => Ok(v.trunc()),
+                Some(v) if v.is_finite() => Ok(v.trunc() as i64),
                 Some(_) => Err(Val::Err("#NUM!".into())),
                 None => Err(Val::Err("#VALUE!".into())),
             },
@@ -6328,32 +6439,12 @@ fn eval_xmatch(args: &[Arg]) -> Val {
     };
     let mode = match integer_arg(2, 0.0) { Ok(v) => v, Err(e) => return e };
     let search = match integer_arg(3, 1.0) { Ok(v) => v, Err(e) => return e };
-    if !(-1.0..=2.0).contains(&mode) || ![-2.0, -1.0, 1.0, 2.0].contains(&search) { return Val::Err("#VALUE!".into()); }
-    let len = array.vals.len();
-    let order: Vec<usize> = if search == -1.0 { (0..len).rev().collect() } else { (0..len).collect() };
-    let exact = |v: &Val| lookup_equal_exact(&lookup, v, mode == 2.0);
-    if let Some(p) = order.iter().copied().find(|&i| exact(&array.vals[i])) { return Val::Num((p + 1) as f64); }
-    if mode == -1.0 || mode == 1.0 {
-        let mut best: Option<(usize, Val)> = None;
-        for &i in &order {
-            let v = &array.vals[i];
-            if matches!(v, Val::Err(_)) { continue; }
-            let c = val_cmp(v, &lookup);
-            let ok = if mode == -1.0 { c != std::cmp::Ordering::Greater } else { c != std::cmp::Ordering::Less };
-            if ok {
-                let better = match &best {
-                    None => true,
-                    Some((_, bv)) => {
-                        let c2 = val_cmp(v, bv);
-                        if mode == -1.0 { c2 == std::cmp::Ordering::Greater } else { c2 == std::cmp::Ordering::Less }
-                    }
-                };
-                if better { best = Some((i, v.clone())); }
-            }
-        }
-        if let Some((i, _)) = best { return Val::Num((i + 1) as f64); }
+    if !(-1..=2).contains(&mode) || ![-2, -1, 1, 2].contains(&search) { return Val::Err("#VALUE!".into()); }
+    let hay: Vec<Option<&Val>> = (0..array.vals.len()).map(|p| xl_blank_at(&array, p)).collect();
+    match xsearch(needle.as_ref(), &hay, mode, search) {
+        Some(p) => Val::Num((p + 1) as f64),
+        None => Val::Err("#N/A".into()),
     }
-    Val::Err("#N/A".into())
 }
 
 /// v0.419：现代统计函数的参数口径。直接标量计数字文本与逻辑值；区域只计数字，
@@ -20183,5 +20274,84 @@ mod tests {
         assert!(!lookup_equal_exact(&Val::Str("b*".into()), &Val::Num(2.0), true));
         assert!(lookup_equal_exact(&Val::Str("~x".into()), &Val::Str("x".into()), true));
         assert_eq!(find_lookup_exact(&Val::Str("b*".into()), &[Val::Str("Apple".into()), Val::Str("Banana".into())], true, false), Some(1));
+    }
+
+    #[test]
+    fn eval_xlookup_binary_phase28() {
+        // v0.430：XLOOKUP/XMATCH 二分（search_mode ±2）与空白格语义对齐 Excel/GridCraft
+        let s = session(vec![
+            // A1:A5 升序数字，B1:B5 返回值
+            (0, 0, json!(10), None), (0, 1, json!("a"), None),
+            (1, 0, json!(20), None), (1, 1, json!("b"), None),
+            (2, 0, json!(30), None), (2, 1, json!("c"), None),
+            (3, 0, json!(40), None), (3, 1, json!("d"), None),
+            (4, 0, json!(50), None), (4, 1, json!("e"), None),
+            // C1:C5 降序数字
+            (0, 2, json!(50), None), (1, 2, json!(40), None), (2, 2, json!(30), None),
+            (3, 2, json!(20), None), (4, 2, json!(10), None),
+            // E1:E5 混合类型（E2 真空白）；F1:F5 返回值
+            (0, 4, json!(0), None), (0, 5, json!(100), None),
+            (1, 5, json!(200), None),
+            (2, 4, json!(10), None), (2, 5, json!(300), None),
+            (3, 4, json!("x"), None), (3, 5, json!(400), None),
+            (4, 4, json!(true), None), (4, 5, json!(500), None),
+            // G1:G5 升序含重复键
+            (0, 6, json!(10), None), (1, 6, json!(20), None), (2, 6, json!(30), None),
+            (3, 6, json!(30), None), (4, 6, json!(50), None),
+            // H1:H5 Excel 升序（数字 < 逻辑 < 空白），H4/H5 真空白；I1:I5 返回值
+            (0, 7, json!(10), None), (0, 8, json!(100), None),
+            (1, 7, json!(20), None), (1, 8, json!(200), None),
+            (2, 7, json!(true), None), (2, 8, json!(300), None),
+            (3, 8, json!(400), None), (4, 8, json!(500), None),
+            // J1:J3 文本键，K1:K3 返回值
+            (0, 9, json!("Apple"), None), (0, 10, json!(10), None),
+            (1, 9, json!("Banana"), None), (1, 10, json!(20), None),
+            (2, 9, json!("Cherry"), None), (2, 10, json!(30), None),
+        ]);
+        let sh = &s.workbook.sheets[0];
+        let ev = |f: &str| eval_with(f, sh, &mut HashSet::new()).unwrap();
+        // 二分精确（升序/降序）
+        assert_eq!(ev("XMATCH(30,A1:A5,0,2)").as_num(), 3.0);
+        assert_eq!(ev("XMATCH(40,C1:C5,0,-2)").as_num(), 2.0);
+        assert_eq!(ev("XLOOKUP(40,C1:C5,B1:B5,\"\",0,-2)"), Val::Str("b".into()));
+        // 二分近似 match_mode=-1（next smaller）：升序取最后 <= x；降序取首个 <= x
+        assert_eq!(ev("XMATCH(35,A1:A5,-1,2)").as_num(), 3.0);
+        assert_eq!(ev("XMATCH(35,C1:C5,-1,-2)").as_num(), 3.0);
+        assert_eq!(ev("XLOOKUP(35,A1:A5,B1:B5,\"\",-1,2)"), Val::Str("c".into()));
+        assert_eq!(ev("XMATCH(1,A1:A5,-1,2)"), Val::Err("#N/A".into()));
+        // 二分近似 match_mode=1（next larger）：升序取首个 >= x；降序取最后 >= x
+        assert_eq!(ev("XMATCH(35,A1:A5,1,2)").as_num(), 4.0);
+        assert_eq!(ev("XMATCH(35,C1:C5,1,-2)").as_num(), 2.0);
+        assert_eq!(ev("XLOOKUP(35,A1:A5,B1:B5,\"\",1,2)"), Val::Str("d".into()));
+        assert_eq!(ev("XMATCH(60,A1:A5,1,2)"), Val::Err("#N/A".into()));
+        // 重复键二分精确取首个；近似取末个 <= x
+        assert_eq!(ev("XMATCH(30,G1:G5,0,2)").as_num(), 3.0);
+        assert_eq!(ev("XMATCH(30,G1:G5,-1,2)").as_num(), 4.0);
+        // 二分不支持通配符，退化为精确
+        assert_eq!(ev("XLOOKUP(\"b*\",J1:J3,K1:K3,\"none\",2,2)"), Val::Str("none".into()));
+        // 线性近似只与同类型格比较（不再让文本/逻辑格参与 val_cmp）
+        assert_eq!(ev("XMATCH(5,E1:E5,-1)").as_num(), 1.0);
+        assert_eq!(ev("XMATCH(25,E1:E5,1)"), Val::Err("#N/A".into()));
+        // 空白格查找值只匹配空白格，绝不与 0 混淆
+        assert_eq!(ev("XMATCH(E2,E1:E5)").as_num(), 2.0);
+        assert_eq!(ev("XLOOKUP(E2,E1:E5,F1:F5,\"none\")").as_num(), 200.0);
+        assert_eq!(ev("XLOOKUP(0,E1:E5,F1:F5,\"none\")").as_num(), 100.0);
+        // 空白在二分排序中总排最后（H4 是首个空白）
+        assert_eq!(ev("XMATCH(E2,H1:H5,0,2)").as_num(), 4.0);
+        assert_eq!(ev("XLOOKUP(E2,H1:H5,I1:I5,\"none\",0,2)").as_num(), 400.0);
+        assert_eq!(ev("XMATCH(0,H1:H5,0,2)"), Val::Err("#N/A".into()));
+        // 线性反向 + 通配符 + 参数校验
+        assert_eq!(ev("XLOOKUP(\"b*\",J1:J3,K1:K3,\"\",2,-1)").as_num(), 20.0);
+        assert_eq!(ev("XMATCH(1,A1:A5,0,3)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("XMATCH(1,A1:A5,9)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("XMATCH(1,A1:A5,\"x\")"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("XLOOKUP(1,A1:A5,B1:B5,\"\",0,3)"), Val::Err("#VALUE!".into()));
+        assert_eq!(ev("XLOOKUP(1,A1:A5,B1:B5,\"\",\"x\",1)"), Val::Err("#VALUE!".into()));
+        // 纯函数：空白总排最后（升序/降序）
+        let blank = None;
+        let num = Some(&Val::Num(1.0));
+        assert_eq!(xl_cmp(blank, num, false), std::cmp::Ordering::Greater);
+        assert_eq!(xl_cmp(blank, num, true), std::cmp::Ordering::Greater);
+        assert_eq!(xl_cmp(blank, blank, true), std::cmp::Ordering::Equal);
     }
 }
