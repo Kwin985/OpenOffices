@@ -11055,7 +11055,18 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
-## 发行说明：v0.429 —— 对标 GridCraft 方向 72：查找引用族语义对齐 Excel / GridCraft（本轮不占版本号）
+## 发行说明：v0.430 —— 对标 GridCraft 方向 73：XLOOKUP / XMATCH 二分搜索与空白格语义（本轮不占版本号）
+
+本轮不加函数名（482 枚不变），补齐 v0.429 记下的两处诚实边界：`search_mode ±2` 二分搜索，以及引用真空白格作为查找值时的空白语义。
+
+- **XLOOKUP / XMATCH 共用二分核心 `xsearch`**：`search_mode=2`（升序二分）/`-2`（降序二分）不再退化为线性扫描。按 Excel 排序规则（数字 < 文本 < 逻辑 < 错误，空白总排最后，降序时非空白反序）实现 `xl_cmp`、`xl_bsearch_first`、`xl_bsearch_upto`、`xl_bsearch_exact`；`match_mode=-1`（next smaller）升序取最后 `<= x`、降序取首个 `<= x`，`match_mode=1`（next larger）升序取首个 `>= x`、降序取最后 `>= x`；`match_mode=0` 走精确二分，`match_mode=2` 通配符在二分下按 Excel 退化为精确。
+- **空白格查找值（GridCraft `xneedle` #4044）**：`RangeVal.blanks` 贯通到查找链，用 `Option<&Val>` 的 `None` 作为空白哨兵——引用空白格作为查找值时**只匹配空白格**，绝不与数值 0 混淆；字面空参数（未写参数）仍按 Excel 旧查找口径转为 0。空白在二分排序中总排最后。
+- **线性近似同类型过滤**：`match_mode ±1` + `search_mode ±1` 的线性近似现只与同类型格比较（数字对数字、文本对文本、逻辑对逻辑），不再让文本/逻辑格参与 `val_cmp` 造成误命中；并列沿搜索方向先到。
+- **XLOOKUP 模式参数严格校验**：第 5/6 参改用 `num_strict` 口径（与 XMATCH 统一），非法文本报 `#VALUE!`、非有限数报 `#NUM!`、越界模式报 `#VALUE!`。
+- **诚实边界**：二分搜索要求查找数组按 `search_mode` 对应方向排序（Excel 同口径，无序数据得到的也是二分结果而非线性最优）；本求值器尚无空白 `Val`，XLOOKUP 返回的目标格若为空仍显示为 0（但 `ISBLANK` 等通过 `RangeVal.blanks` 可判别）。
+- **守卫**：新增 Rust 单测 `eval_xlookup_binary_phase28` 与 28 条 CLI 增量断言（新夹具 makeXBinaryXlsx：升序/降序/重复键/混合类型/真空白/Excel 升序空白尾）；`cargo test --lib` **266 passed + 15 ignored**；`test-sheet-cli.mjs` **1558/1558（1530+28）**；check-all --skip-slow **首轮 12/13（docx 保真账外层 1800.2s 超时，本体 14.6s 已完成且 md5 一致）→ 单独复跑全过（22.2s 99.0%/98.4%）→ 重跑 13/13 全绿（干净树 tsc/vite 258.3s、docx 保真 128.0s、pptx 126.2s、docx/xlsx/ODS 往返 118.1/107.3/112.3s、Rust 7.6s、命令层 241.8s）**。函数目录 482 不变，五本账 md5 未动，版本仍 0.356.0。
+
+
 
 本轮不加函数名（482 枚不变），集中修正查找函数族与 Excel / GridCraft 的口径分歧：默认匹配模式、类型序、近似二分、精确通配符与大小写、降序查找。
 
