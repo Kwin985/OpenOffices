@@ -98,6 +98,24 @@ async function makeLookupXlsx() {
   return path
 }
 
+// v0.427：1904 日期系统夹具——workbook.xml 带 <workbookPr date1904="1"/>。
+// A1 = 44620（1904 系 DATE(2026,3,1)）、C1 供写盘往返。
+async function make1904Xlsx() {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const z = new JSZip()
+  z.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`)
+  z.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  z.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${REL}"><workbookPr date1904="1"/><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+  z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  z.file('xl/styles.xml', `<?xml version="1.0"?><styleSheet xmlns="${NS}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`)
+  z.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData><row r="1"><c r="A1"><v>44620</v></c><c r="B1"><v>10</v></c></row></sheetData></worksheet>`)
+  const dir = mkdtempSync(join(tmpdir(), 'sheetcli-1904-'))
+  const path = join(dir, 'book1904.xlsx')
+  writeFileSync(path, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+  return path
+}
+
 // 跨表引用夹具：两张表。Sheet1 A1:A3 = 10/20/30；Sheet2 空（供跨表求值）。
 async function makeCrossSheetXlsx() {
   const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -1673,6 +1691,28 @@ if (binExists) {
   check('RANDBETWEEN 下界大于上界 #NUM!', evalLf('=RANDBETWEEN(5,1)')?.error === '#NUM!')
   check('RANDBETWEEN 非数值 #VALUE!', evalLf('=RANDBETWEEN("a",2)')?.error === '#VALUE!')
   check('RANDBETWEEN 错误传播 #N/A', evalLf('=RANDBETWEEN(NA(),2)')?.error === '#N/A')
+
+  // --- v0.427 方向70：1904 日期系统（workbookPr date1904 全链贯通） ---
+  const f4 = await make1904Xlsx()
+  const evalD4 = (f) => JSON.parse(run(['eval', f4, 'Sheet1', f]).stdout || '{}').result
+  // 夹具 A1 = 44620 = 1904 系 DATE(2026,3,1)（= 1900 系 46082 − 1462）
+  check('1904 DATE(1904,1,1) = 0', evalD4('=DATE(1904,1,1)') === 0)
+  check('1904 DATE(1900,1,1) = -1461', evalD4('=DATE(1900,1,1)') === -1461)
+  check('1904 YEAR/MONTH/DAY 拆解', evalD4('=YEAR(A1)') === 2026 && evalD4('=MONTH(A1)') === 3 && evalD4('=DAY(A1)') === 1)
+  check('1904 TEXT 日期格式化', evalD4('=TEXT(A1,"yyyy-mm-dd")') === '2026-03-01')
+  check('1904 DATEVALUE/VALUE 文本日期', evalD4('=DATEVALUE("2026-3-1")') === 44620 && evalD4('=VALUE("2026-3-1")') === 44620)
+  check('1904 VALUE 纯时间不受影响', evalD4('=VALUE("12:00")') === 0.5)
+  check('1904 WEEKDAY(DATE(1904,1,1)) = 6', evalD4('=WEEKDAY(DATE(1904,1,1))') === 6)
+  check('1904 TODAY 与 1900 系差 1462', evalLf('=TODAY()') - evalD4('=TODAY()') === 1462)
+  check('1904 WEEKDAY(TODAY()) 两系统一致', evalLf('=WEEKDAY(TODAY())') === evalD4('=WEEKDAY(TODAY())'))
+  check('1904 COUPNCD 出口反算 =44712', evalD4('=COUPNCD(DATE(2026,3,1),DATE(2027,3,1),4,0)') === 44712)
+  check('1904 COUPDAYBS 平移不变 =0', evalD4('=COUPDAYBS(DATE(2026,3,1),DATE(2027,3,1),4,0)') === 0)
+  // 写盘往返：writer 产物按 date_1904 补 workbookPr，读回 1904 语义不丢
+  run(['write', f4, 'Sheet1', 'C1', JSON.stringify([[7]])])
+  const reread = JSON.parse(run(['eval', f4, 'Sheet1', '=YEAR(A1)']).stdout || '{}').result
+  check('1904 写盘往返 YEAR 仍 2026', reread === 2026)
+  const wb1900 = JSON.parse(run(['cell', f4, 'Sheet1', 'C1']).stdout || '{}')
+  check('1904 写盘后普通格照常', wb1900.value === 7)
 
   // --- v0.387 自动筛选 ---
   const fixture14 = await makeXlsx()

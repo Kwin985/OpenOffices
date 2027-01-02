@@ -772,6 +772,13 @@ pub struct WorkbookPayload {
     /// Univer 装不下这一层走侧通道——前端原样带回，写侧在 workbook.xml 定点补写
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defined_names: Vec<xlsx_names::DefinedName>,
+    /// v0.427：1904 日期系统（workbook.xml 的 `<workbookPr date1904="1"/>`，Mac 老格式）。
+    /// 影响全部日期序列号换算：1904 系统以 serial 0 = 1904-01-01（1900 系统是
+    /// serial 1 = 1900-01-01 且带虚构的 1900-02-29）。读写两侧贯通：读侧从 workbook.xml
+    /// 认出，求值链按它换算；写侧（含保留式写回后）在 workbook.xml 定点补写，
+    /// 保证 1904 簿存盘不漂成 1900。ODS/CSV 无此语义恒 false。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub date_1904: bool,
 }
 
 #[derive(Debug)]
@@ -1024,8 +1031,32 @@ pub fn read_xlsx_sync(path: String) -> Result<WorkbookPayload, Error> {
         warnings: rule_notes,
         default_font,
         defined_names,
+        // v0.427：1904 日期系统只在 xlsx 部件里声明（ODS/CSV 无此语义恒 false）
+        date_1904: !is_ods && read_workbook_date_1904(&path),
         ..Default::default()
     })
+}
+
+/// v0.427：读 workbook.xml 的 1904 日期系统标记（`<workbookPr date1904="1"/>`，
+/// "true" 同义）。部件读不开或没有标记都按 1900 系统处理——缺省即 1900。
+fn read_workbook_date_1904(path: &str) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    let Some(xml) = xlsx_style::read_entry(&mut zip, "xl/workbook.xml") else {
+        return false;
+    };
+    // workbookPr 元素本体（开标签到 '>'）里找属性，避免子串误伤其他部件里的字样
+    let Some(i) = xml.find("<workbookPr") else {
+        return false;
+    };
+    let rest = &xml[i..];
+    let end = rest.find('>').map(|j| j + 1).unwrap_or(rest.len());
+    let tag = &rest[..end];
+    tag.contains(r#"date1904="1""#) || tag.contains(r#"date1904="true""#)
 }
 
 pub(crate) fn border_type(s: &str) -> Option<rust_xlsxwriter::FormatBorder> {
@@ -1604,8 +1635,89 @@ pub fn write_xlsx_sync(path: String, workbook: WorkbookPayload) -> Result<Vec<St
             Err(why) => notes.push(format!("保留式写回没启用：{why}，按整包重写保存")),
         }
     }
+    // v0.427：1904 日期系统簿在 workbook.xml 定点补写 workbookPr——放在保留式写回
+    // 之后，保证无论整包重建还是原件部件搬运，存盘语义都不漂成 1900
+    if workbook.date_1904 {
+        bytes = patch_workbook_date_1904(&bytes);
+    }
     std::fs::write(&path, bytes).map_err(|e| Error(format!("保存失败: {e}")))?;
     Ok(notes)
+}
+
+/// v0.427：给产物 workbook.xml 补 `<workbookPr date1904="1"/>`。rust_xlsxwriter
+/// 不写 date1904；已有 workbookPr 时在开标签内插属性（属性顺序无关，XML 合法），
+/// 没有时插在 `<workbook ...>` 开标签后。重打包只换点名部件，其余条目原样搬。
+fn patch_workbook_date_1904(bytes: &[u8]) -> Vec<u8> {
+    use std::io::{Read, Write};
+    let Ok(mut src) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+        return bytes.to_vec();
+    };
+    let out = std::io::Cursor::new(Vec::with_capacity(bytes.len()));
+    let mut zw = zip::ZipWriter::new(out);
+    for i in 0..src.len() {
+        let Ok(mut f) = src.by_index(i) else {
+            return bytes.to_vec();
+        };
+        let name = f.name().to_string();
+        let opt = zip::write::SimpleFileOptions::default().compression_method(f.compression());
+        if name == "xl/workbook.xml" {
+            let mut text = String::new();
+            if f.read_to_string(&mut text).is_err() {
+                return bytes.to_vec();
+            }
+            if zw.start_file(name.as_str(), opt).is_err() {
+                return bytes.to_vec();
+            }
+            let patched = patch_workbookpr_xml(&text);
+            if zw.write_all(patched.as_bytes()).is_err() {
+                return bytes.to_vec();
+            }
+        } else {
+            if zw.start_file(name.as_str(), opt).is_err() {
+                return bytes.to_vec();
+            }
+            if std::io::copy(&mut f, &mut zw).is_err() {
+                return bytes.to_vec();
+            }
+        }
+    }
+    match zw.finish() {
+        Ok(cursor) => cursor.into_inner(),
+        Err(_) => bytes.to_vec(),
+    }
+}
+
+/// v0.427：workbook.xml 的 workbookPr 属性补写。已带 date1904="1"/"true" 原样返回；
+/// 已有 `<workbookPr` 开标签就在其后插属性；没有就在 `<workbook` 开标签结束后插
+/// 自闭合元素。结构坏（找不到开标签）原样返回，宁可少标 1904 也不把件写坏。
+fn patch_workbookpr_xml(xml: &str) -> String {
+    if xml.contains(r#"date1904="1""#) || xml.contains(r#"date1904="true""#) {
+        return xml.to_string();
+    }
+    const PR: &str = "<workbookPr";
+    if let Some(i) = xml.find(PR) {
+        let mut out = String::with_capacity(xml.len() + 16);
+        out.push_str(&xml[..i]);
+        out.push_str(PR);
+        out.push_str(r#" date1904="1""#);
+        out.push_str(&xml[i + PR.len()..]);
+        out
+    } else if let Some(i) = xml.find("<workbook") {
+        let rel = &xml[i..];
+        match rel.find('>') {
+            Some(j) => {
+                let cut = i + j + 1;
+                let mut out = String::with_capacity(xml.len() + 30);
+                out.push_str(&xml[..cut]);
+                out.push_str(r#"<workbookPr date1904="1"/>"#);
+                out.push_str(&xml[cut..]);
+                out
+            }
+            None => xml.to_string(),
+        }
+    } else {
+        xml.to_string()
+    }
 }
 
 #[cfg(test)]

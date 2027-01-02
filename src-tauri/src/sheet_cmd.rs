@@ -742,6 +742,8 @@ struct Parser<'a> {
     /// v0.426：公式所在格的 0 基坐标（命令层「无格上下文」求值时是 None）。
     /// ROW()/COLUMN() 无参形式、CELL 缺省引用、INDIRECT 的 R1C1 相对坐标都靠它。
     at: Option<(u32, u32)>,
+    /// v0.427：1904 日期系统（workbookPr date1904）。全部日期序列号换算按它进出。
+    d1904: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -1920,12 +1922,12 @@ impl<'a> Parser<'a> {
                     let base = days_from_civil(y2 as i32, m0, 1);
                     civil_from_days(base + total_days)
                 };
-                Ok(ymd_to_serial(yy, mm, dd).map(Val::Num).unwrap_or(Val::Err("#VALUE!".into())))
+                Ok(ymd_to_serial(yy, mm, dd, self.d1904).map(Val::Num).unwrap_or(Val::Err("#VALUE!".into())))
             }
             // YEAR/MONTH/DAY(serial)：拆序列号
             "YEAR" | "MONTH" | "DAY" => {
                 let serial = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                Ok(match serial_to_ymd(serial) {
+                Ok(match serial_to_ymd(serial, self.d1904) {
                     Some((y, m, d)) => Val::Num(match u.as_str() {
                         "YEAR" => y as f64,
                         "MONTH" => m as f64,
@@ -1938,7 +1940,7 @@ impl<'a> Parser<'a> {
             "WEEKDAY" => {
                 let serial = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let typ = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(1.0) as i32;
-                match serial_to_ymd(serial) {
+                match serial_to_ymd(serial, self.d1904) {
                     Some((y, m, d)) => {
                         // 1970-01-01 是周四。计算该日距 1970-01-01 的天数，取 mod 7。
                         let days = days_from_civil(y, m, d) - days_from_civil(1970, 1, 1);
@@ -1946,6 +1948,8 @@ impl<'a> Parser<'a> {
                         let sun1 = ((days % 7 + 7) % 7 + 4) % 7 + 1; // 0..6 -> 1..7，周日=1
                         let val = if typ == 2 {
                             if sun1 == 1 { 7 } else { sun1 - 1 } // 周一=1..周日=7
+                        } else if typ == 3 {
+                            (sun1 + 5) % 7 // v0.427：类型 3 周一=0..周日=6（周五 sun1=6 → 4）
                         } else {
                             sun1
                         };
@@ -1965,7 +1969,7 @@ impl<'a> Parser<'a> {
                 let start = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let end = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let unit = args.get(2).map(|a| a.scalar().text().to_uppercase()).unwrap_or_default();
-                let (s, e) = (serial_to_ymd(start), serial_to_ymd(end));
+                let (s, e) = (serial_to_ymd(start, self.d1904), serial_to_ymd(end, self.d1904));
                 match (s, e) {
                     (Some((sy, sm, sd)), Some((ey, em, ed))) if end.floor() >= start.floor() => {
                         let total_days = (end.floor() - start.floor()) as f64;
@@ -1991,7 +1995,7 @@ impl<'a> Parser<'a> {
             "EDATE" | "EOMONTH" => {
                 let serial = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let months = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0) as i64;
-                match serial_to_ymd(serial) {
+                match serial_to_ymd(serial, self.d1904) {
                     Some((y, m, d)) => {
                         let total = (y as i64) * 12 + (m as i64 - 1) + months;
                         let ny = total.div_euclid(12) as i32;
@@ -2001,7 +2005,7 @@ impl<'a> Parser<'a> {
                         } else {
                             d.min(days_in_month(ny, nm))
                         };
-                        Ok(ymd_to_serial(ny, nm, nd).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
+                        Ok(ymd_to_serial(ny, nm, nd, self.d1904).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
                     }
                     None => Ok(Val::Err("#NUM!".into())),
                 }
@@ -2041,7 +2045,7 @@ impl<'a> Parser<'a> {
                 use chrono::{Datelike, Timelike};
                 let now = chrono::Local::now();
                 let d = now.date_naive();
-                let serial = ymd_to_serial(d.year(), d.month(), d.day()).unwrap_or(0.0);
+                let serial = ymd_to_serial(d.year(), d.month(), d.day(), self.d1904).unwrap_or(0.0);
                 let time = if u == "NOW" {
                     let t = now.time();
                     (t.num_seconds_from_midnight() as f64 + t.nanosecond() as f64 / 1e9) / 86400.0
@@ -2067,7 +2071,7 @@ impl<'a> Parser<'a> {
                     16 => 6,                                           // 周六
                     _ => return Ok(Val::Err("#NUM!".into())),
                 };
-                match serial_to_ymd(serial) {
+                match serial_to_ymd(serial, self.d1904) {
                     Some((y, m, d)) => {
                         let jan1 = days_from_civil(y, 1, 1);
                         let doy = days_from_civil(y, m, d) - jan1;
@@ -2083,7 +2087,7 @@ impl<'a> Parser<'a> {
             "NETWORKDAYS" => {
                 let s = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0).floor();
                 let e = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0).floor();
-                let (s_d, e_d) = match (serial_to_civil_days(s), serial_to_civil_days(e)) {
+                let (s_d, e_d) = match (serial_to_civil_days(s, self.d1904), serial_to_civil_days(e, self.d1904)) {
                     (Some(a), Some(b)) => (a, b),
                     _ => return Ok(Val::Err("#NUM!".into())),
                 };
@@ -2092,7 +2096,7 @@ impl<'a> Parser<'a> {
                     .map(|a| a.vals())
                     .unwrap_or_default()
                     .iter()
-                    .filter_map(|v| serial_to_civil_days(v.as_num().floor()))
+                    .filter_map(|v| serial_to_civil_days(v.as_num().floor(), self.d1904))
                     .collect();
                 let sign = if s_d <= e_d { 1i64 } else { -1 };
                 let (lo, hi) = if sign == 1 { (s_d, e_d) } else { (e_d, s_d) };
@@ -2117,7 +2121,7 @@ impl<'a> Parser<'a> {
             "WORKDAY" => {
                 let start = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0).floor();
                 let days = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0) as i64;
-                let cur = match serial_to_civil_days(start) {
+                let cur = match serial_to_civil_days(start, self.d1904) {
                     Some(d) => d,
                     None => return Ok(Val::Err("#NUM!".into())),
                 };
@@ -2129,7 +2133,7 @@ impl<'a> Parser<'a> {
                     .map(|a| a.vals())
                     .unwrap_or_default()
                     .iter()
-                    .filter_map(|v| serial_to_civil_days(v.as_num().floor()))
+                    .filter_map(|v| serial_to_civil_days(v.as_num().floor(), self.d1904))
                     .collect();
                 let step = if days > 0 { 1i64 } else { -1 };
                 let mut left = days.abs();
@@ -2142,7 +2146,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let (y, m, d) = civil_from_days(cur_d);
-                Ok(ymd_to_serial(y, m, d).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
+                Ok(ymd_to_serial(y, m, d, self.d1904).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
             }
             // YEARFRAC(start, end, [basis])：两日期间占全年的比例。0=US 30/360（默认）、
             // 1=实际/实际、2=实际/360、3=实际/365、4=欧洲 30/360。start>end #NUM!。
@@ -2155,11 +2159,11 @@ impl<'a> Parser<'a> {
                 if e < s {
                     return Ok(Val::Err("#NUM!".into()));
                 }
-                let (sy, sm, sd) = match serial_to_ymd(s) {
+                let (sy, sm, sd) = match serial_to_ymd(s, self.d1904) {
                     Some(v) => v,
                     None => return Ok(Val::Err("#NUM!".into())),
                 };
-                let (ey, em, ed) = match serial_to_ymd(e) {
+                let (ey, em, ed) = match serial_to_ymd(e, self.d1904) {
                     Some(v) => v,
                     None => return Ok(Val::Err("#NUM!".into())),
                 };
@@ -4011,7 +4015,7 @@ impl<'a> Parser<'a> {
                 }
                 let fmt = scalars.get(1).map(|v| v.text()).unwrap_or_default();
                 let v = scalars.first().cloned().unwrap_or(Val::Num(0.0));
-                match text_format(&v, &fmt) {
+                match text_format(&v, &fmt, self.d1904) {
                     Ok(s) => Ok(Val::Str(s)),
                     Err(e) => Ok(Val::Err(e.into())),
                 }
@@ -4019,7 +4023,7 @@ impl<'a> Parser<'a> {
             // VALUE(text)：数字（含千分位/指数/结尾百分号）或日期时间；认不出 #VALUE!。
             "VALUE" => match scalars.first() {
                 Some(Val::Num(n)) => Ok(Val::Num(*n)),
-                Some(Val::Str(s)) => match value_parse(s) {
+                Some(Val::Str(s)) => match value_parse(s, self.d1904) {
                     Some(v) => Ok(Val::Num(v)),
                     None => Ok(Val::Err("#VALUE!".into())),
                 },
@@ -4688,7 +4692,7 @@ impl<'a> Parser<'a> {
             // --- v0.406 日期/财务/对数正态补充 ---
             // DATEVALUE/TIMEVALUE：只认文本；DATEVALUE 取日期整数，TIMEVALUE 取当日小数。
             "DATEVALUE" => {
-                match date_text_serial(scalars.first()) {
+                match date_text_serial(scalars.first(), self.d1904) {
                     Some(v) => Ok(Val::Num(v)),
                     None => Ok(Val::Err("#VALUE!".into())),
                 }
@@ -4706,7 +4710,7 @@ impl<'a> Parser<'a> {
                     return Ok(Val::Err("#VALUE!".into()));
                 };
                 let (Some((sy, sm, mut sd)), Some((mut ey, mut em, mut ed))) =
-                    (serial_to_ymd(s.floor()), serial_to_ymd(e.floor()))
+                    (serial_to_ymd(s.floor(), self.d1904), serial_to_ymd(e.floor(), self.d1904))
                 else {
                     return Ok(Val::Err("#NUM!".into()));
                 };
@@ -4748,7 +4752,7 @@ impl<'a> Parser<'a> {
                 let (Some(s), Some(e)) = (num_strict(scalars.first()), num_strict(scalars.get(1))) else {
                     return Ok(Val::Err("#VALUE!".into()));
                 };
-                let (Some(lo), Some(hi)) = (serial_to_civil_days(s.floor()), serial_to_civil_days(e.floor())) else {
+                let (Some(lo), Some(hi)) = (serial_to_civil_days(s.floor(), self.d1904), serial_to_civil_days(e.floor(), self.d1904)) else {
                     return Ok(Val::Err("#NUM!".into()));
                 };
                 let Some(off) = intl_weekend(scalars.get(2)) else {
@@ -4759,7 +4763,7 @@ impl<'a> Parser<'a> {
                     .map(|a| a.vals())
                     .unwrap_or_default()
                     .iter()
-                    .filter_map(|v| serial_to_civil_days(v.as_num().floor()))
+                    .filter_map(|v| serial_to_civil_days(v.as_num().floor(), self.d1904))
                     .collect();
                 let sign = if lo <= hi { 1i64 } else { -1 };
                 let (a, b) = if sign == 1 { (lo, hi) } else { (hi, lo) };
@@ -4779,7 +4783,7 @@ impl<'a> Parser<'a> {
                 let (Some(start), Some(days)) = (num_strict(scalars.first()), num_strict(scalars.get(1))) else {
                     return Ok(Val::Err("#VALUE!".into()));
                 };
-                let Some(cur) = serial_to_civil_days(start.floor()) else {
+                let Some(cur) = serial_to_civil_days(start.floor(), self.d1904) else {
                     return Ok(Val::Err("#NUM!".into()));
                 };
                 let Some(off) = intl_weekend(scalars.get(2)) else {
@@ -4793,7 +4797,7 @@ impl<'a> Parser<'a> {
                     .map(|a| a.vals())
                     .unwrap_or_default()
                     .iter()
-                    .filter_map(|v| serial_to_civil_days(v.as_num().floor()))
+                    .filter_map(|v| serial_to_civil_days(v.as_num().floor(), self.d1904))
                     .collect();
                 let step = if days > 0.0 { 1i64 } else { -1 };
                 let mut left = days.abs() as i64;
@@ -4806,7 +4810,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let (y, m, day) = civil_from_days(d);
-                Ok(ymd_to_serial(y, m, day).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
+                Ok(ymd_to_serial(y, m, day, self.d1904).map(Val::Num).unwrap_or(Val::Err("#NUM!".into())))
             }
             // MIRR(values,finance_rate,reinvest_rate)：正流按再投资利率滚到末期、
             // 负流按融资利率折到首期，几何平均期收益。
@@ -4849,7 +4853,7 @@ impl<'a> Parser<'a> {
                 }
                 let mut days = Vec::with_capacity(dates.len());
                 for d in &dates {
-                    match serial_to_civil_days(d.floor()) {
+                    match serial_to_civil_days(d.floor(), self.d1904) {
                         Some(v) => days.push(v),
                         None => return Ok(Val::Err("#NUM!".into())),
                     }
@@ -5560,8 +5564,8 @@ impl<'a> Parser<'a> {
                 }
             }
             "INTRATE" | "DISC" | "RECEIVED" | "PRICEDISC" => {
-                let settlement = scalars.first().map(|v| v.as_num()).unwrap_or(0.0).floor();
-                let maturity = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0).floor();
+                let settlement = norm_1904(scalars.first().map(|v| v.as_num()).unwrap_or(0.0), self.d1904).floor();
+                let maturity = norm_1904(scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0), self.d1904).floor();
                 let amount = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
                 let other = scalars.get(3).map(|v| v.as_num()).unwrap_or(0.0);
                 let basis = scalars.get(4).map(|v| v.as_num()).unwrap_or(0.0) as i32;
@@ -5595,10 +5599,10 @@ impl<'a> Parser<'a> {
                 }
             }
             "TBILLYIELD" | "TBILLPRICE" | "TBILLEQ" => {
-                let settlement = scalars.first().map(|v| v.as_num()).unwrap_or(0.0).floor();
-                let maturity = scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0).floor();
+                let settlement = norm_1904(scalars.first().map(|v| v.as_num()).unwrap_or(0.0), self.d1904).floor();
+                let maturity = norm_1904(scalars.get(1).map(|v| v.as_num()).unwrap_or(0.0), self.d1904).floor();
                 let rate = scalars.get(2).map(|v| v.as_num()).unwrap_or(0.0);
-                let days = match serial_to_civil_days(settlement).zip(serial_to_civil_days(maturity)) {
+                let days = match serial_to_civil_days(settlement, false).zip(serial_to_civil_days(maturity, false)) {
                     Some((s, m)) if m > s && m - s <= 366 => m - s,
                     _ => return Ok(Val::Err("#NUM!".into())),
                 };
@@ -5632,8 +5636,8 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num((fv / pv).powf(1.0 / nper) - 1.0))
             }
             "COUPDAYBS" | "COUPDAYS" | "COUPDAYSNC" | "COUPNUM" | "COUPPCD" | "COUPNCD" => {
-                let settlement = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                let maturity = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let settlement = norm_1904(args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
+                let maturity = norm_1904(args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
                 let frequency = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let basis = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
                 if !(0..=4).contains(&basis) { return Ok(Val::Err("#NUM!".into())); }
@@ -5645,17 +5649,17 @@ impl<'a> Parser<'a> {
                     else if u == "COUPDAYSNC" { ncd - settlement }
                     else if u == "COUPDAYS" { ncd - pcd }
                     else {
-                        let (my, mm, md) = match serial_to_ymd(maturity) {
+                        let (my, mm, md) = match serial_to_ymd(maturity, false) {
                             Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
                         };
                         let step = (12.0 / frequency) as i32;
-                        let mut date = match serial_to_ymd(ncd) {
+                        let mut date = match serial_to_ymd(ncd, false) {
                             Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
                         };
                         let mut count = 0.0;
                         let mut guard = 0u32;
                         loop {
-                            let serial = match ymd_to_serial(date.0, date.1, date.2) {
+                            let serial = match ymd_to_serial(date.0, date.1, date.2, false) {
                                 Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
                             };
                             if serial > maturity { break; }
@@ -5670,12 +5674,14 @@ impl<'a> Parser<'a> {
                         }
                         count
                     };
+                // COUPPCD/COUPNCD 产出的是 1900 口径序列号（输入已归一），1904 簿出口减回
+                let value = if u == "COUPPCD" || u == "COUPNCD" { value - if self.d1904 { 1462.0 } else { 0.0 } } else { value };
                 Ok(Val::Num(value))
             }
             "ACCRINT" => {
-                let issue = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                let first = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                let settlement = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let issue = norm_1904(args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
+                let first = norm_1904(args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
+                let settlement = norm_1904(args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
                 let rate = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let par = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let frequency = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(0.0);
@@ -5688,7 +5694,7 @@ impl<'a> Parser<'a> {
                 let (pcd, ncd) = if settlement < first {
                     (issue, first)
                 } else {
-                    let (fy, fm, fd) = match serial_to_ymd(first) {
+                    let (fy, fm, fd) = match serial_to_ymd(first, false) {
                         Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
                     };
                     let step = (12.0 / frequency) as i32;
@@ -5696,7 +5702,7 @@ impl<'a> Parser<'a> {
                     let mut prev = first;
                     let mut guard = 0u32;
                     loop {
-                        let serial = match ymd_to_serial(date.0, date.1, date.2) {
+                        let serial = match ymd_to_serial(date.0, date.1, date.2, false) {
                             Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
                         };
                         if serial > settlement { break; }
@@ -5708,7 +5714,7 @@ impl<'a> Parser<'a> {
                         guard += 1;
                         if guard > 120000 { return Ok(Val::Err("#NUM!".into())); }
                     }
-                    let next = match ymd_to_serial(date.0, date.1, date.2) {
+                    let next = match ymd_to_serial(date.0, date.1, date.2, false) {
                         Some(v) => v, None => return Ok(Val::Err("#NUM!".into())),
                     };
                     (prev, next)
@@ -5732,9 +5738,9 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(par * rate * accrued / frequency))
             }
             "ACCRINTM" => {
-                let issue = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                let settlement = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                let maturity = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let issue = norm_1904(args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
+                let settlement = norm_1904(args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
+                let maturity = norm_1904(args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
                 let rate = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let par = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let basis = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(0.0).trunc() as i32;
@@ -5764,8 +5770,8 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num((fv / pv).ln() / (1.0 + rate).ln()))
             }
             "PRICE" | "YIELD" | "DURATION" | "MDURATION" => {
-                let settlement = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                let maturity = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let settlement = norm_1904(args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
+                let maturity = norm_1904(args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
                 let rate = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let fourth = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let redemption = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0);
@@ -5792,9 +5798,9 @@ impl<'a> Parser<'a> {
                 }
             }
             "YIELDMAT" | "YIELDDISC" => {
-                let settlement = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                let maturity = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                let issue = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let settlement = norm_1904(args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
+                let maturity = norm_1904(args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
+                let issue = norm_1904(args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
                 let rate = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let price = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let redemption = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(0.0);
@@ -5811,10 +5817,10 @@ impl<'a> Parser<'a> {
                 Ok(Val::Num(result * year_days / days))
             }
             "ODDFPRICE" | "ODDFYIELD" => {
-                let settlement = args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                let maturity = args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                let issue = args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                let first_coupon = args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0);
+                let settlement = norm_1904(args.get(0).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
+                let maturity = norm_1904(args.get(1).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
+                let issue = norm_1904(args.get(2).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
+                let first_coupon = norm_1904(args.get(3).map(|a| a.scalar().as_num()).unwrap_or(0.0), self.d1904);
                 let rate = args.get(4).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let fifth = args.get(5).map(|a| a.scalar().as_num()).unwrap_or(0.0);
                 let redemption = args.get(6).map(|a| a.scalar().as_num()).unwrap_or(0.0);
@@ -5906,7 +5912,7 @@ impl<'a> Parser<'a> {
             }
             "ISOWEEKNUM" => {
                 let serial = args.first().map(|a| a.scalar().as_num()).unwrap_or(0.0);
-                match serial_to_ymd(serial) {
+                match serial_to_ymd(serial, self.d1904) {
                     Some((y, m, d)) => {
                         let day = days_from_civil(y, m, d);
                         let iso_dow = ((day + 3).rem_euclid(7)) as i64 + 1; // 周一=1
@@ -5974,7 +5980,7 @@ impl<'a> Parser<'a> {
             }
             // --- v0.425 时间序列预测：FORECAST.ETS 族（AAA 状态空间拟合 + 季节自相关检测 + 预测区间）---
             "FORECAST.ETS" | "FORECAST.ETS.CONFINT" | "FORECAST.ETS.SEASONALITY" | "FORECAST.ETS.STAT" => {
-                Ok(eval_forecast_ets(&u, &args))
+                Ok(eval_forecast_ets(&u, &args, self.d1904))
             }
             // --- v0.426 引用族与随机数：INDIRECT/OFFSET（动态构造引用）、AREAS、CELL、RAND/RANDBETWEEN ---
             "INDIRECT" | "OFFSET" => {
@@ -8082,11 +8088,13 @@ struct EtsOpts {
     /// true：缺值点按已知邻点线性插补；false：补 0。
     interpolate: bool,
     agg: EtsAgg,
+    /// v0.427：1904 日期系统——时间轴月序号按它拆年月日。
+    d1904: bool,
 }
 
 impl Default for EtsOpts {
     fn default() -> Self {
-        EtsOpts { season: EtsSeason::Detect, interpolate: true, agg: EtsAgg::Average }
+        EtsOpts { season: EtsSeason::Detect, interpolate: true, agg: EtsAgg::Average, d1904: false }
     }
 }
 
@@ -8150,15 +8158,16 @@ enum EtsAxis {
     /// 固定数值步长。
     Linear { t0: f64, step: f64 },
     /// 整日日期按自然月等步进；`day = Some(d)` 为每月同一号，`None` 为各月月末。
-    Months { month0: i64, step: i64, day: Option<u32> },
+    /// v0.427：`d1904` 随轴走——月序号要按工作簿的日期系统拆年月日。
+    Months { month0: i64, step: i64, day: Option<u32>, d1904: bool },
 }
 
 impl EtsAxis {
     fn position(&self, t: f64) -> Option<f64> {
         match *self {
             EtsAxis::Linear { t0, step } => Some((t - t0) / step),
-            EtsAxis::Months { month0, step, day } => {
-                let (y, m, d) = serial_to_ymd(t.floor())?;
+            EtsAxis::Months { month0, step, day, d1904 } => {
+                let (y, m, d) = serial_to_ymd(t.floor(), d1904)?;
                 if d == 0 {
                     return None;
                 }
@@ -8185,7 +8194,7 @@ fn ets_gcd(mut a: i64, mut b: i64) -> i64 {
 }
 
 /// 由去重排序后的时间戳裁定时间轴：先试等距数值步长，再试整日日期按自然月步进。
-fn ets_axis_detect(times: &[f64]) -> Option<EtsAxis> {
+fn ets_axis_detect(times: &[f64], d1904: bool) -> Option<EtsAxis> {
     if times.len() < 2 {
         return None;
     }
@@ -8214,7 +8223,7 @@ fn ets_axis_detect(times: &[f64]) -> Option<EtsAxis> {
         if t.fract() != 0.0 {
             return None;
         }
-        let (y, m, d) = serial_to_ymd(t)?;
+        let (y, m, d) = serial_to_ymd(t, d1904)?;
         if d == 0 {
             return None;
         }
@@ -8246,9 +8255,9 @@ fn ets_axis_detect(times: &[f64]) -> Option<EtsAxis> {
     if g <= 0 {
         return None;
     }
-    let (y0, m0, _) = serial_to_ymd(times[0].floor())?;
+    let (y0, m0, _) = serial_to_ymd(times[0].floor(), d1904)?;
     let month0 = i64::from(y0) * 12 + i64::from(m0) - 1;
-    Some(EtsAxis::Months { month0, step: g, day })
+    Some(EtsAxis::Months { month0, step: g, day, d1904 })
 }
 
 /// 补齐到等距网格后的序列。
@@ -8388,7 +8397,7 @@ fn ets_build_series(values: &Arg, timeline: &Arg, opts: &EtsOpts) -> Result<EtsS
     if times.len() < 2 {
         return Err("#NUM!".into());
     }
-    let axis = ets_axis_detect(&times).ok_or_else(|| "#NUM!".to_string())?;
+    let axis = ets_axis_detect(&times, opts.d1904).ok_or_else(|| "#NUM!".to_string())?;
     let first = times[0];
     let last = *times.last().unwrap_or(&first);
     let span = axis.position(last).ok_or_else(|| "#NUM!".to_string())?.round();
@@ -8770,6 +8779,7 @@ fn ets_options(
     season_at: Option<usize>,
     completion_at: usize,
     agg_at: usize,
+    d1904: bool,
 ) -> Result<EtsOpts, String> {
     Ok(EtsOpts {
         season: match season_at {
@@ -8778,6 +8788,7 @@ fn ets_options(
         },
         interpolate: ets_completion_arg(args, completion_at)?,
         agg: ets_agg_arg(args, agg_at)?,
+        d1904,
     })
 }
 
@@ -8785,15 +8796,15 @@ fn ets_val(x: f64) -> Val {
     if x.is_finite() { Val::Num(x) } else { Val::Err("#NUM!".into()) }
 }
 
-fn ets_forecast(args: &[Arg]) -> Result<Val, String> {
+fn ets_forecast(args: &[Arg], d1904: bool) -> Result<Val, String> {
     let target = ets_num(&args[0].scalar())?;
-    let opts = ets_options(args, Some(3), 4, 5)?;
+    let opts = ets_options(args, Some(3), 4, 5, d1904)?;
     let p = ets_prepare(args, 1, 2, opts)?;
     let h = p.series.horizon(target)?;
     Ok(ets_val(ets_fit(&p.series.y, p.m).forecast(h)))
 }
 
-fn ets_confint(args: &[Arg]) -> Result<Val, String> {
+fn ets_confint(args: &[Arg], d1904: bool) -> Result<Val, String> {
     let target = ets_num(&args[0].scalar())?;
     let level = match args.get(3) {
         Some(a) => ets_num(&a.scalar())?,
@@ -8802,27 +8813,27 @@ fn ets_confint(args: &[Arg]) -> Result<Val, String> {
     if !(level > 0.0 && level < 1.0) {
         return Err("#NUM!".into());
     }
-    let opts = ets_options(args, Some(4), 5, 6)?;
+    let opts = ets_options(args, Some(4), 5, 6, d1904)?;
     let p = ets_prepare(args, 1, 2, opts)?;
     let h = p.series.horizon(target)?;
     let z = stat_normsinv((1.0 + level) / 2.0);
     Ok(ets_val(z * ets_fit(&p.series.y, p.m).forecast_sd(h)))
 }
 
-fn ets_seasonality(args: &[Arg]) -> Result<Val, String> {
-    let opts = ets_options(args, None, 2, 3)?;
+fn ets_seasonality(args: &[Arg], d1904: bool) -> Result<Val, String> {
+    let opts = ets_options(args, None, 2, 3, d1904)?;
     let p = ets_prepare(args, 0, 1, opts)?;
     Ok(Val::Num(p.m as f64))
 }
 
-fn ets_stat(args: &[Arg]) -> Result<Val, String> {
+fn ets_stat(args: &[Arg], d1904: bool) -> Result<Val, String> {
     let raw = ets_num(&args[2].scalar())?;
     let kind = raw.trunc();
     if !(1.0..9.0).contains(&kind) {
         return Err("#NUM!".into());
     }
     let kind = kind as u8;
-    let opts = ets_options(args, Some(3), 4, 5)?;
+    let opts = ets_options(args, Some(3), 4, 5, d1904)?;
     let p = ets_prepare(args, 0, 1, opts)?;
     if kind == 8 {
         return Ok(ets_val(p.series.step));
@@ -8865,34 +8876,34 @@ fn ets_stat(args: &[Arg]) -> Result<Val, String> {
 }
 
 /// v0.425 入口：FORECAST.ETS 族四枚（参数个数按 Excel 各自的最小/最大实参）。
-fn eval_forecast_ets(name: &str, args: &[Arg]) -> Val {
+fn eval_forecast_ets(name: &str, args: &[Arg], d1904: bool) -> Val {
     let res = match name {
         "FORECAST.ETS" => {
             if args.len() < 3 || args.len() > 6 {
                 Err("#VALUE!".to_string())
             } else {
-                ets_forecast(args)
+                ets_forecast(args, d1904)
             }
         }
         "FORECAST.ETS.CONFINT" => {
             if args.len() < 3 || args.len() > 7 {
                 Err("#VALUE!".to_string())
             } else {
-                ets_confint(args)
+                ets_confint(args, d1904)
             }
         }
         "FORECAST.ETS.SEASONALITY" => {
             if args.len() < 2 || args.len() > 4 {
                 Err("#VALUE!".to_string())
             } else {
-                ets_seasonality(args)
+                ets_seasonality(args, d1904)
             }
         }
         "FORECAST.ETS.STAT" => {
             if args.len() < 3 || args.len() > 6 {
                 Err("#VALUE!".to_string())
             } else {
-                ets_stat(args)
+                ets_stat(args, d1904)
             }
         }
         _ => Err("#VALUE!".to_string()),
@@ -9712,11 +9723,19 @@ fn civil_from_days(z: i64) -> (i32, u32, u32) {
     ((if m <= 2 { y + 1 } else { y }) as i32, m as u32, d as u32)
 }
 
-/// Excel 序列号 → (年, 月, 日)。序列号 1 = 1900-01-01。
-/// 1899-12-31 对应序列号 0；1900-03-01 起 = 61（跳过虚构的 2-29，故 1..59 与
+/// Excel 序列号 → (年, 月, 日)。1900 系统：序列号 1 = 1900-01-01；
+/// 1904 系统（v0.427）：序列号 0 = 1904-01-01，标准偏移 +1462 换到 1900 序
+/// （1904-01-01 = 1900 系 1462，落在虚构 1900-02-29 之前段之外，偏移即完全对齐）。
+/// 1900-01-01..1904-01-01 在 1904 系里是负序列号（-1461..-1），换到 1900 系
+/// 1..1461 照常可解（1904 系统的最小日期就是 1900-01-01）。
+/// 1899-12-31 对应 1900 系序列号 0；1900-03-01 起 = 61（跳过虚构的 2-29，故 1..59 与
 /// 真实公历一致、60 之后偏移回 +1，这里用「序列号≤59 直接按 1899-12-31 加天数」实现）。
-fn serial_to_ymd(serial: f64) -> Option<(i32, u32, u32)> {
-    let n = serial.floor() as i64;
+fn serial_to_ymd(serial: f64, d1904: bool) -> Option<(i32, u32, u32)> {
+    let n = if d1904 {
+        serial.floor() as i64 + 1462
+    } else {
+        serial.floor() as i64
+    };
     if n < 0 {
         return None;
     }
@@ -9730,7 +9749,9 @@ fn serial_to_ymd(serial: f64) -> Option<(i32, u32, u32)> {
 }
 
 /// (年, 月, 日) → Excel 序列号；非法日期返回 None。
-fn ymd_to_serial(y: i32, m: u32, d: u32) -> Option<f64> {
+/// 1904 系统：1900 系结果 −1462（1904-01-01 → 0），允许负值（1900-01-01 → −1461，
+/// Excel 1904 系统的最小日期）。
+fn ymd_to_serial(y: i32, m: u32, d: u32, d1904: bool) -> Option<f64> {
     if !(1..=12).contains(&m) || d == 0 || d > days_in_month(y, m) {
         return None;
     }
@@ -9741,13 +9762,22 @@ fn ymd_to_serial(y: i32, m: u32, d: u32) -> Option<f64> {
     if days_from_civil(y, m, d) >= days_from_civil(1900, 3, 1) {
         serial += 1;
     }
+    if d1904 {
+        serial -= 1462;
+    }
     Some(serial as f64)
+}
+
+/// v0.427：把 1904 系序列号归一到 1900 系（+1462）。财务/债券链只看天数差与年月日，
+/// 归一后按 1900 口径行为不变；产出日期序列号的分支（COUPPCD/COUPNCD）出口自行减回。
+fn norm_1904(serial: f64, d1904: bool) -> f64 {
+    if d1904 { serial + 1462.0 } else { serial }
 }
 
 /// 序列号 → 距 1970-01-01 的 civil 天数（非法/负序列号返回 None）。
 /// 判星期（(civil+4)%7，0=周日）与工作日循环用；虚构的序列号 60 会落到前一真实日。
-fn serial_to_civil_days(serial: f64) -> Option<i64> {
-    serial_to_ymd(serial).map(|(y, m, d)| days_from_civil(y, m, d))
+fn serial_to_civil_days(serial: f64, d1904: bool) -> Option<i64> {
+    serial_to_ymd(serial, d1904).map(|(y, m, d)| days_from_civil(y, m, d))
 }
 
 /// v0.406：WORKDAY.INTL / NETWORKDAYS.INTL 的周末口径。
@@ -9788,11 +9818,11 @@ fn intl_weekend(v: Option<&Val>) -> Option<[bool; 7]> {
 }
 
 /// v0.406：日期文本 → Excel 序列号；先试纯日期，再试带时间的日期串（取整数部分）。
-fn date_text_serial(v: Option<&Val>) -> Option<f64> {
+fn date_text_serial(v: Option<&Val>, d1904: bool) -> Option<f64> {
     match v {
         Some(Val::Str(s)) => {
             let t = s.trim();
-            value_parse_date(t).or_else(|| value_parse_datetime(t).map(|x| x.floor()))
+            value_parse_date(t, d1904).or_else(|| value_parse_datetime(t, d1904).map(|x| x.floor()))
         }
         _ => None,
     }
@@ -9801,7 +9831,7 @@ fn date_text_serial(v: Option<&Val>) -> Option<f64> {
 /// v0.406：时间文本 → 当日小数；必须含冒号，避免把纯日期串当 0 点。
 fn time_text_frac(v: Option<&Val>) -> Option<f64> {
     match v {
-        Some(Val::Str(s)) if s.contains(':') => value_parse_datetime(s.trim()).map(|x| x.fract()),
+        Some(Val::Str(s)) if s.contains(':') => value_parse_datetime(s.trim(), false).map(|x| x.fract()),
         _ => None,
     }
 }
@@ -9826,8 +9856,8 @@ fn annuity_factor(rate: f64, nper: f64, typ: f64) -> f64 {
 
 /// 财务日期函数的 (计息天数, 年分母)：0=US 30/360、1=实际/实际、2=实际/360、3=实际/365、4=欧洲 30/360。
 fn finance_day_count(basis: i32, settlement: f64, maturity: f64) -> Option<(f64, f64)> {
-    let (sy, sm, mut sd) = serial_to_ymd(settlement)?;
-    let (my, mm, mut ed) = serial_to_ymd(maturity)?;
+    let (sy, sm, mut sd) = serial_to_ymd(settlement, false)?;
+    let (my, mm, mut ed) = serial_to_ymd(maturity, false)?;
     if my < sy || (my == sy && (mm < sm || (mm == sm && ed <= sd))) {
         return None;
     }
@@ -9878,13 +9908,13 @@ fn coupon_add_months_anchored(y: i32, m: u32, months: i32,
 fn coupon_dates(settlement: f64, maturity: f64, frequency: f64) -> Option<(f64, f64)> {
     if !(settlement.is_finite() && maturity.is_finite()) || settlement < 0.0 || settlement >= maturity
         || ![1.0, 2.0, 4.0, 12.0].contains(&frequency) { return None; }
-    let (my, mm, md) = serial_to_ymd(maturity)?;
+    let (my, mm, md) = serial_to_ymd(maturity, false)?;
     let step = (12.0 / frequency) as i32;
     let mut current = (my, mm, md);
     let mut next: Option<f64> = None;
     let mut guard = 0u32;
     loop {
-        let serial = ymd_to_serial(current.0, current.1, current.2)?;
+        let serial = ymd_to_serial(current.0, current.1, current.2, false)?;
         if serial <= settlement {
             return Some((serial, next?));
         }
@@ -9931,14 +9961,14 @@ fn regular_bond_flows(settlement: f64, maturity: f64, rate: f64,
         finance_day_count(basis, pcd, settlement)?.0
     };
     let (dsc, _) = finance_day_count(basis, settlement, ncd)?;
-    let (my, mm, md) = serial_to_ymd(maturity)?;
+    let (my, mm, md) = serial_to_ymd(maturity, false)?;
     let step = (12.0 / frequency) as i32;
     let coupon = redemption * rate / frequency;
     let mut flows = Vec::new();
     let mut date = (my, mm, md);
     let mut count = 0u32;
     loop {
-        let serial = ymd_to_serial(date.0, date.1, date.2)?;
+        let serial = ymd_to_serial(date.0, date.1, date.2, false)?;
         if serial >= ncd {
             flows.push((count as f64, coupon + if serial == maturity { redemption } else { 0.0 }));
             count += 1;
@@ -9962,16 +9992,16 @@ fn odd_bond_flows(settlement: f64, maturity: f64, issue: f64, first_coupon: f64,
         || !frequency.is_finite() || ![1.0, 2.0, 4.0, 12.0].contains(&frequency)
         || !(settlement.is_finite() && maturity.is_finite() && issue.is_finite() && first_coupon.is_finite())
         || !rate.is_finite() || !redemption.is_finite() || redemption <= 0.0 { return None; }
-    let (iy, im, id) = serial_to_ymd(issue)?;
+    let (iy, im, id) = serial_to_ymd(issue, false)?;
     let step = (12.0 / frequency) as i32;
     let eom = id == days_in_month(iy, im);
     let mut schedule = vec![issue, first_coupon];
-    let mut date = serial_to_ymd(first_coupon)?;
+    let mut date = serial_to_ymd(first_coupon, false)?;
     let mut guard = 0u32;
     loop {
         if schedule.last().copied()? == maturity { break; }
         date = coupon_add_months_anchored(date.0, date.1, step, id, eom)?;
-        let serial = ymd_to_serial(date.0, date.1, date.2)?;
+        let serial = ymd_to_serial(date.0, date.1, date.2, false)?;
         if serial >= maturity { schedule.push(maturity); break; }
         schedule.push(serial);
         guard += 1;
@@ -9982,8 +10012,8 @@ fn odd_bond_flows(settlement: f64, maturity: f64, issue: f64, first_coupon: f64,
     let pcd = schedule[pos - 1];
     let ncd = schedule[pos];
     let mut start = if pos == 1 { issue } else { schedule[pos - 2] };
-    let mut start_ymd = if pos == 1 { (iy, im, id) } else { serial_to_ymd(start)? };
-    let ncd_ymd = serial_to_ymd(ncd)?;
+    let mut start_ymd = if pos == 1 { (iy, im, id) } else { serial_to_ymd(start, false)? };
+    let ncd_ymd = serial_to_ymd(ncd, false)?;
     let months = (ncd_ymd.0 as i64 - start_ymd.0 as i64) * 12
         + ncd_ymd.1 as i64 - start_ymd.1 as i64;
     let periods = months as f64 / step as f64;
@@ -9996,7 +10026,7 @@ fn odd_bond_flows(settlement: f64, maturity: f64, issue: f64, first_coupon: f64,
     let (dsc, _) = finance_day_count(basis, settlement, ncd)?;
     let mut flows = Vec::new();
     for (i, &end) in schedule[pos..].iter().enumerate() {
-        let end_ymd = serial_to_ymd(end)?;
+        let end_ymd = serial_to_ymd(end, false)?;
         let months = (end_ymd.0 as i64 - start_ymd.0 as i64) * 12
             + end_ymd.1 as i64 - start_ymd.1 as i64;
         let periods = months as f64 / step as f64;
@@ -11222,7 +11252,7 @@ fn text_render_number(num: f64, toks: &[TxtTok], neg: bool) -> Result<String, &'
 }
 
 /// 日期/时间段渲染。分钟判定：m 紧跟 h 之后或紧挨 s 之前即当分钟。
-fn text_render_date(v: &Val, toks: &[TxtTok]) -> Result<String, &'static str> {
+fn text_render_date(v: &Val, toks: &[TxtTok], d1904: bool) -> Result<String, &'static str> {
     let num = match v {
         Val::Num(n) => *n,
         other => return Ok(other.text()),
@@ -11259,7 +11289,7 @@ fn text_render_date(v: &Val, toks: &[TxtTok]) -> Result<String, &'static str> {
     // 只有时间码时只看小数部分（TEXT(0.5,"hh:mm") = "12:00"，日期部分不参与）
     let serial = if has_ymd || !has_time { num } else { num - num.floor() };
     let (y, mo, d) = if has_ymd {
-        serial_to_ymd(serial.floor()).ok_or("#NUM!")?
+        serial_to_ymd(serial.floor(), d1904).ok_or("#NUM!")?
     } else {
         (1900, 1, 1)
     };
@@ -11272,7 +11302,7 @@ fn text_render_date(v: &Val, toks: &[TxtTok]) -> Result<String, &'static str> {
         .iter()
         .any(|t| matches!(t, TxtTok::Date(TxtDate::AmPm, _)));
     let h12 = if h % 12 == 0 { 12 } else { h % 12 };
-    let wd = serial_to_civil_days(serial.floor())
+    let wd = serial_to_civil_days(serial.floor(), d1904)
         .map(|c| (c + 4).rem_euclid(7) as usize)
         .unwrap_or(0);
 
@@ -11344,7 +11374,7 @@ fn text_render_date(v: &Val, toks: &[TxtTok]) -> Result<String, &'static str> {
 }
 
 /// TEXT(value, format_text) 主入口：选段 + 渲染。
-fn text_format(v: &Val, fmt: &str) -> Result<String, &'static str> {
+fn text_format(v: &Val, fmt: &str, d1904: bool) -> Result<String, &'static str> {
     if fmt.trim().eq_ignore_ascii_case("general") {
         return Ok(v.text());
     }
@@ -11372,7 +11402,7 @@ fn text_format(v: &Val, fmt: &str) -> Result<String, &'static str> {
     let toks = text_tokens(&secs[idx])?;
     let has_date = toks.iter().any(|t| matches!(t, TxtTok::Date(_, _)));
     if has_date {
-        return text_render_date(v, &toks);
+        return text_render_date(v, &toks, d1904);
     }
     let has_slot = toks.iter().any(|t| matches!(t, TxtTok::Slot(_)));
     if !has_slot {
@@ -11485,7 +11515,7 @@ fn value_parse_number(s: &str) -> Option<f64> {
 }
 
 /// 日期串 → 序列号。只认 `yyyy-mm-dd` / `yyyy/mm/dd` 与 `m/d/yyyy`（年份必须 4 位）。
-fn value_parse_date(p: &str) -> Option<f64> {
+fn value_parse_date(p: &str, d1904: bool) -> Option<f64> {
     let sep = if p.contains('-') { '-' } else { '/' };
     let parts: Vec<&str> = p.split(sep).collect();
     if parts.len() != 3 {
@@ -11495,9 +11525,9 @@ fn value_parse_date(p: &str) -> Option<f64> {
     let b: i64 = parts[1].parse().ok()?;
     let c: i64 = parts[2].parse().ok()?;
     if parts[0].len() == 4 {
-        ymd_to_serial(a as i32, b as u32, c as u32)
+        ymd_to_serial(a as i32, b as u32, c as u32, d1904)
     } else if parts[2].len() == 4 {
-        ymd_to_serial(c as i32, a as u32, b as u32)
+        ymd_to_serial(c as i32, a as u32, b as u32, d1904)
     } else {
         None
     }
@@ -11519,7 +11549,7 @@ fn value_parse_time(p: &str) -> Option<(i64, i64, i64)> {
 }
 
 /// 日期 + 时间（空格分隔，可带 AM/PM）→ 序列号。
-fn value_parse_datetime(s: &str) -> Option<f64> {
+fn value_parse_datetime(s: &str, d1904: bool) -> Option<f64> {
     let mut date_serial: Option<f64> = None;
     let mut time: Option<(i64, i64, i64)> = None;
     let mut pm: Option<bool> = None;
@@ -11530,7 +11560,7 @@ fn value_parse_datetime(s: &str) -> Option<f64> {
         } else if p.contains(':') {
             time = Some(value_parse_time(p)?);
         } else if p.contains('-') || p.contains('/') {
-            date_serial = Some(value_parse_date(p)?);
+            date_serial = Some(value_parse_date(p, d1904)?);
         } else {
             return None;
         }
@@ -11555,7 +11585,7 @@ fn value_parse_datetime(s: &str) -> Option<f64> {
 }
 
 /// VALUE(text)：数字（含千分位/指数/结尾百分号）或日期时间；认不出返回 None（#VALUE!）。
-fn value_parse(text: &str) -> Option<f64> {
+fn value_parse(text: &str, d1904: bool) -> Option<f64> {
     let mut body = text.trim();
     if body.is_empty() {
         return None;
@@ -11568,7 +11598,7 @@ fn value_parse(text: &str) -> Option<f64> {
     if body.is_empty() {
         return None;
     }
-    let v = value_parse_datetime(body).or_else(|| value_parse_number(body))?;
+    let v = value_parse_datetime(body, d1904).or_else(|| value_parse_number(body))?;
     Some(v / 100f64.powi(pcts))
 }
 
@@ -11978,7 +12008,9 @@ fn eval_opt(
     at: Option<(u32, u32)>,
 ) -> Result<Val, CmdError> {
     let toks = tokenize(src)?;
-    let mut p = Parser { toks, pos: 0, sheet, book, stack, index, at };
+    // v0.427：日期系统随工作簿走；无簿上下文（单表求值/纯文本）按 1900。
+    let d1904 = book.is_some_and(|b| b.date_1904);
+    let mut p = Parser { toks, pos: 0, sheet, book, stack, index, at, d1904 };
     p.expr()
 }
 
@@ -15170,7 +15202,7 @@ mod tests {
         use chrono::Datelike;
         let now = chrono::Local::now();
         let d = now.date_naive();
-        let expect = ymd_to_serial(d.year(), d.month(), d.day()).unwrap();
+        let expect = ymd_to_serial(d.year(), d.month(), d.day(), false).unwrap();
         assert_eq!(ev("TODAY()"), Val::Num(expect), "TODAY 应为本地当日序列号");
         assert!(ev("NOW()").as_num() >= ev("TODAY()").as_num(), "NOW 含日内小数不小于 TODAY");
         let h = ev("HOUR(NOW())").as_num();
@@ -16699,7 +16731,7 @@ mod tests {
 
     #[test]
     fn eval_date_finance_lognormal_phase4() {
-        let d = |y, m, day| ymd_to_serial(y, m, day).unwrap();
+        let d = |y, m, day| ymd_to_serial(y, m, day, false).unwrap();
         let s = session(vec![
             (0, 0, json!(d(2026, 1, 5)), None),  // A1 周一
             (0, 1, json!(d(2026, 1, 6)), None),  // B1 周二
@@ -19127,6 +19159,95 @@ mod tests {
 
     /// v0.425：FORECAST.ETS 族四枚 —— 直线/季节精确外推、季节检测、月度日期轴、
     /// 缺值插补与补零、重复时间戳归并、缺值上限、参数与错误口径、统计量与预测区间。
+    /// v0.427：1904 日期系统。DATE/拆解/星期/文本日期/TEXT/财务出口反算/ETS 月轴
+    /// 全按工作簿 date_1904 走；1900 系回归由既有断言（ymd_to_serial(…, false)）锁住。
+    #[test]
+    fn eval_date1904_phase25() {
+        // A4 = 44620 = 1904 系 DATE(2026,3,1)（= 1900 系 46082 − 1462）
+        let mut book = wb(vec![
+            (0, 0, json!(0.0), None),
+            (3, 0, json!(44620.0), None),
+            (4, 0, json!("2026-3-1"), None),
+        ]);
+        book.date_1904 = true;
+        let ev = |f: &str| eval_in_book(f, &book, "Sheet1", &mut HashSet::new()).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // 1900 簇对照
+        let book1900 = wb(vec![(0, 0, json!(0.0), None)]);
+        let ev1900 = |f: &str| eval_in_book(f, &book1900, "Sheet1", &mut HashSet::new()).unwrap();
+
+        // DATE 产出按 1904 基准（serial 0 = 1904-01-01；1900-01-01 = −1461）
+        assert!(close(ev("DATE(1904,1,1)").as_num(), 0.0), "DATE(1904,1,1)");
+        assert!(close(ev("DATE(1904,1,2)").as_num(), 1.0));
+        assert!(close(ev("DATE(1900,1,1)").as_num(), -1461.0));
+        // 拆解往返
+        assert!(close(ev("YEAR(DATE(2026,3,15))").as_num(), 2026.0));
+        assert!(close(ev("MONTH(DATE(2026,3,15))").as_num(), 3.0));
+        assert!(close(ev("DAY(DATE(2026,3,15))").as_num(), 15.0));
+        assert!(close(ev("YEAR(A4)").as_num(), 2026.0));
+        assert!(close(ev("MONTH(A4)").as_num(), 3.0));
+        assert!(close(ev("DAY(A4)").as_num(), 1.0));
+        // 负序列号段（1900-01-01 = −1461 → 1900 系 1）
+        assert!(close(ev("YEAR(A3)".replace("A3", "DATE(1900,1,1)").as_str()).as_num(), 1900.0));
+        assert!(close(ev("MONTH(DATE(1900,1,1))").as_num(), 1.0));
+        assert!(close(ev("DAY(DATE(1900,1,1))").as_num(), 1.0));
+        // 星期平移不变：1904-01-01 是星期五（WEEKDAY=6；类型 3 周一=0 → 4）
+        assert!(close(ev("WEEKDAY(A1)").as_num(), 6.0), "WEEKDAY(A1)");
+        assert!(close(ev("WEEKDAY(A1,3)").as_num(), 4.0));
+        // TODAY/NOW 同一瞬间两系统差 1462，星期一致
+        assert!(close(
+            ev1900("TODAY()").as_num().floor() - ev("TODAY()").as_num().floor(),
+            1462.0,
+        ), "TODAY 差 1462");
+        assert!(close(ev("WEEKDAY(TODAY())").as_num(), ev1900("WEEKDAY(TODAY())").as_num()));
+        // 文本日期按 1904；纯时间不受影响
+        assert!(close(ev("DATEVALUE(A5)").as_num(), 44620.0), "DATEVALUE");
+        assert!(close(ev("VALUE(\"2026-3-1\")").as_num(), 44620.0));
+        assert!(close(ev("VALUE(\"12:00\")").as_num(), 0.5));
+        // TEXT 日期格式化按 1904
+        assert_eq!(ev("TEXT(A4,\"yyyy-mm-dd\")").text(), "2026-03-01");
+        // 财务：输入归一 → 天数差平移不变；COUPNCD 出口反算 −1462
+        assert!(close(
+            ev("COUPNCD(DATE(2026,3,1),DATE(2027,3,1),4,0)").as_num(),
+            ev1900("COUPNCD(DATE(2026,3,1),DATE(2027,3,1),4,0)").as_num() - 1462.0,
+        ), "COUPNCD 出口");
+        assert!(close(
+            ev("COUPPCD(DATE(2026,3,1),DATE(2027,3,1),4,0)").as_num(),
+            ev1900("COUPPCD(DATE(2026,3,1),DATE(2027,3,1),4,0)").as_num() - 1462.0,
+        ), "COUPPCD 出口");
+        assert!(close(
+            ev("COUPDAYBS(DATE(2026,3,1),DATE(2027,3,1),4,0)").as_num(),
+            ev1900("COUPDAYBS(DATE(2026,3,1),DATE(2027,3,1),4,0)").as_num(),
+        ), "COUPDAYBS 平移不变");
+        assert!(close(
+            ev("PRICE(DATE(2026,3,1),DATE(2030,3,1),0.05,0.04,100,4,0)").as_num(),
+            ev1900("PRICE(DATE(2026,3,1),DATE(2030,3,1),0.05,0.04,100,4,0)").as_num(),
+        ), "PRICE 平移不变");
+        // YEARFRAC 平移不变
+        assert!(close(
+            ev("YEARFRAC(DATE(2026,3,1),DATE(2026,9,1))").as_num(),
+            ev1900("YEARFRAC(DATE(2026,3,1),DATE(2026,9,1))").as_num(),
+        ));
+        // 1904 簿的 ETS 月度日期轴：12 点月度（1904 系 DATE 产出）无季节、步长 1、直线外推
+        let mut book12 = wb(Vec::new());
+        book12.date_1904 = true;
+        let mut cells12 = Vec::new();
+        for i in 0..12u32 {
+            cells12.push((i, 0, json!(100.0 + 5.0 * i as f64), None));
+            // timeline 公式格 =DATE(2025,1+i,1)
+            cells12.push((i, 1, json!(null), Some(format!("DATE(2025,{},{})", 1 + i, 1))));
+        }
+        book12.sheets[0].cells = cells12
+            .into_iter()
+            .map(|(r, c, v, f)| CellPayload { r, c, v: Some(v.clone()), f, s: None })
+            .collect();
+        let ev12 = |f: &str| eval_in_book(f, &book12, "Sheet1", &mut HashSet::new()).unwrap();
+        assert!(close(ev12("FORECAST.ETS.SEASONALITY(A1:A12,B1:B12)").as_num(), 0.0), "1904 月轴");
+        assert!(close(ev12("FORECAST.ETS.STAT(A1:A12,B1:B12,8)").as_num(), 334.0 / 11.0), "1904 月步长(天)");
+        assert!(close(ev12("FORECAST.ETS(DATE(2026,1,1),A1:A12,B1:B12)").as_num(), 160.0), "1904 月外推");
+        assert!(ev12("FORECAST.ETS(13,A1:A12,B1:B12)") == Val::Err("#NUM!".into()), "月轴外数值目标 #NUM!");
+    }
+
     #[test]
     fn eval_forecast_ets_phase23() {
         fn put(cells: &mut Vec<(u32, u32, Value, Option<String>)>, col: u32, vals: &[f64]) {
@@ -19148,7 +19269,7 @@ mod tests {
         let mut months_y = Vec::new();
         let (mut y, mut m) = (2024i32, 1u32);
         for i in 0..24 {
-            months_t.push(ymd_to_serial(y, m, 1).unwrap());
+            months_t.push(ymd_to_serial(y, m, 1, false).unwrap());
             months_y.push(100.0 + 5.0 * i as f64);
             m += 1;
             if m > 12 {
@@ -19237,8 +19358,8 @@ mod tests {
         assert!(close_tol(ev("FORECAST.ETS(27,V1:V24,W1:W24)").as_num(), 64.0, 1e-7));
 
         // 月度日期轴：2026-01-01（=46023）外推到 220，2026-03-01（=46082）到 230
-        assert_eq!(ymd_to_serial(2026, 1, 1), Some(46023.0));
-        assert_eq!(ymd_to_serial(2026, 3, 1), Some(46082.0));
+        assert_eq!(ymd_to_serial(2026, 1, 1, false), Some(46023.0));
+        assert_eq!(ymd_to_serial(2026, 3, 1, false), Some(46082.0));
         assert!(close_tol(ev("FORECAST.ETS(46023,E1:E24,F1:F24,0)").as_num(), 220.0, 1e-9));
         assert!(close_tol(ev("FORECAST.ETS(46082,E1:E24,F1:F24,0)").as_num(), 230.0, 1e-9));
 
