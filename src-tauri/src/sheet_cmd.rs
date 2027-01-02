@@ -616,7 +616,7 @@ fn cell_val(
     // 重算优先（对标 GridCraft 依赖图）：有公式就现算，不读 xlsx 里的过时缓存 v。
     // 函数不认识/语法不支持时回落缓存值，保持可读；但循环引用必须如实上抛。
     let f = cp.f.as_deref().unwrap_or("");
-    let out = match eval_opt(f.trim_start_matches('='), book, sheet, stack, index) {
+    let out = match eval_opt(f.trim_start_matches('='), book, sheet, stack, index, Some((r, c))) {
         Ok(v) => v,
         Err(e @ CmdError::Cycle(_)) => {
             stack.remove(&key);
@@ -739,6 +739,9 @@ struct Parser<'a> {
     book: Option<&'a crate::xlsx::WorkbookPayload>,
     stack: &'a mut HashSet<String>,
     index: &'a EvalIndex,
+    /// v0.426：公式所在格的 0 基坐标（命令层「无格上下文」求值时是 None）。
+    /// ROW()/COLUMN() 无参形式、CELL 缺省引用、INDIRECT 的 R1C1 相对坐标都靠它。
+    at: Option<(u32, u32)>,
 }
 
 impl<'a> Parser<'a> {
@@ -907,7 +910,7 @@ impl<'a> Parser<'a> {
                         return Err(CmdError::Cycle(key));
                     }
                     let expr = raw.strip_prefix('=').unwrap_or(&raw).trim();
-                    let out = eval_opt(expr, self.book, self.sheet, self.stack, self.index);
+                    let out = eval_opt(expr, self.book, self.sheet, self.stack, self.index, self.at);
                     self.stack.remove(&key);
                     out
                 } else if name.eq_ignore_ascii_case("TRUE") {
@@ -1025,6 +1028,14 @@ impl<'a> Parser<'a> {
                         sheet: None,
                     }));
                 }
+            } else if let Some(fname) = self.whole_ref_call() {
+                // v0.426：整枚实参是 INDIRECT(...)/OFFSET(...) 时收成 Arg::Range——
+                // SUM(INDIRECT("A1:B2"))、ROW(OFFSET(A1,1,0)) 这类才拿得到「引用本身」。
+                // 参与算术（INDIRECT("A1")+1）的仍走 expr()，由 call() 按标量取左上角。
+                self.pos += 2; // 函数名与 (
+                let sub = self.args()?; // 吃掉本次调用的 )
+                let a = self.eval_ref_call(&fname, &sub)?;
+                out.push(a);
             } else {
                 out.push(Arg::Scalar(self.expr()?));
             }
@@ -1047,6 +1058,324 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Val::Num(sum))
+    }
+    /// v0.426：当前位置是否是一整枚引用型调用 `INDIRECT(...)` / `OFFSET(...)`。
+    /// 条件：标识符 + `(`，配对括号之后紧跟 `,`、`)` 或输入结束（整枚实参就是它）。
+    /// 是则返回大写函数名。只有整枚实参才收成引用；`INDIRECT("A1")+1` 仍走表达式按标量求值。
+    fn whole_ref_call(&self) -> Option<String> {
+        let name = match self.peek() {
+            Some(Tok::Ident(n)) => n.to_ascii_uppercase(),
+            _ => return None,
+        };
+        if !matches!(name.as_str(), "INDIRECT" | "OFFSET") {
+            return None;
+        }
+        if self.toks.get(self.pos + 1) != Some(&Tok::LParen) {
+            return None;
+        }
+        let mut depth = 0i32;
+        let mut i = self.pos + 1;
+        while i < self.toks.len() {
+            match self.toks[i] {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        if i >= self.toks.len() {
+            return None;
+        }
+        match self.toks.get(i + 1) {
+            None | Some(Tok::Comma) | Some(Tok::RParen) => Some(name),
+            _ => None,
+        }
+    }
+    /// v0.426：求值引用型调用（INDIRECT/OFFSET）。成功产出 Arg::Range；
+    /// 引用/参数错误按单元格错误值包成 Arg::Scalar(Val::Err)（上层函数自己决定怎么接）；
+    /// 语法错误与循环引用等 CmdError 原样上抛。
+    fn eval_ref_call(&mut self, fname: &str, args: &[Arg]) -> Result<Arg, CmdError> {
+        match fname {
+            "INDIRECT" => self.indirect_ref(args),
+            "OFFSET" => self.offset_ref(args),
+            _ => Ok(Arg::Scalar(Val::Err("#VALUE!".into()))),
+        }
+    }
+    /// v0.426：INDIRECT(ref_text, [a1]) → 引用。a1 缺省 TRUE（A1 式，容许 `$` 与单引号表名）；
+    /// FALSE 走 R1C1（绝对 R3C2、相对 R[-1]C[1]，相对坐标需格上下文 self.at）。
+    /// 引用文本非法/表不存在/越界/格数超 REF_MAX_CELLS 一律 #REF!；参数错误传播。
+    fn indirect_ref(&mut self, args: &[Arg]) -> Result<Arg, CmdError> {
+        if args.is_empty() || args.len() > 2 {
+            return Ok(Arg::Scalar(Val::Err("#VALUE!".into())));
+        }
+        let first = args[0].scalar();
+        if let Val::Err(e) = first {
+            return Ok(Arg::Scalar(Val::Err(e)));
+        }
+        let a1 = match args.get(1).map(|a| a.scalar()) {
+            None => true,
+            Some(Val::Bool(b)) => b,
+            Some(Val::Num(n)) => n != 0.0,
+            Some(Val::Str(s)) => {
+                let t = s.trim();
+                if t.eq_ignore_ascii_case("TRUE") || t == "1" {
+                    true
+                } else if t.eq_ignore_ascii_case("FALSE") || t == "0" {
+                    false
+                } else {
+                    return Ok(Arg::Scalar(Val::Err("#VALUE!".into())));
+                }
+            }
+            Some(Val::Err(e)) => return Ok(Arg::Scalar(Val::Err(e))),
+        };
+        let text = first.text();
+        let s = text.trim();
+        if s.is_empty() {
+            return Ok(Arg::Scalar(Val::Err("#REF!".into())));
+        }
+        let Some((sheet_part, ref_part)) = split_sheet_ref(s) else {
+            return Ok(Arg::Scalar(Val::Err("#REF!".into())));
+        };
+        let target: &'a crate::xlsx::SheetPayload = match sheet_part.as_deref() {
+            None => self.sheet,
+            Some(sn) => match self.pick_sheet(sn) {
+                Some(sh) => sh,
+                None => return Ok(Arg::Scalar(Val::Err("#REF!".into()))),
+            },
+        };
+        let rect = if a1 {
+            parse_range(ref_part).ok()
+        } else {
+            parse_r1c1_range(ref_part, self.at)
+        };
+        let Some((r1, c1, r2, c2)) = rect else {
+            return Ok(Arg::Scalar(Val::Err("#REF!".into())));
+        };
+        if r2 >= MAX_SHEET_ROWS || c2 >= MAX_SHEET_COLS {
+            return Ok(Arg::Scalar(Val::Err("#REF!".into())));
+        }
+        if (r2 - r1 + 1) as u64 * (c2 - c1 + 1) as u64 > REF_MAX_CELLS as u64 {
+            return Ok(Arg::Scalar(Val::Err("#REF!".into())));
+        }
+        let sheet = if sheet_part.is_some() { Some(target.name.clone()) } else { None };
+        let rv = self.build_range(target, r1, c1, r2, c2, sheet)?;
+        Ok(Arg::Range(rv))
+    }
+    /// v0.426：OFFSET(reference, rows, cols, [height], [width]) → 引用。
+    /// reference 必须是引用；rows/cols 可负（截断取整）；height/width 缺省沿用原尺寸，
+    /// 非正、越出工作表、或物化格数超 REF_MAX_CELLS 返回 #REF!；参数非数值 #VALUE!。
+    fn offset_ref(&mut self, args: &[Arg]) -> Result<Arg, CmdError> {
+        if args.len() < 3 || args.len() > 5 {
+            return Ok(Arg::Scalar(Val::Err("#VALUE!".into())));
+        }
+        let base = match &args[0] {
+            Arg::Range(r) => r,
+            Arg::Scalar(_) => return Ok(Arg::Scalar(Val::Err("#VALUE!".into()))),
+        };
+        let mut nums: Vec<i64> = Vec::with_capacity(4);
+        for a in &args[1..] {
+            let v = a.scalar();
+            if let Val::Err(e) = v {
+                return Ok(Arg::Scalar(Val::Err(e)));
+            }
+            let n = match &v {
+                Val::Num(x) if x.is_finite() => *x,
+                Val::Bool(_) => v.as_num(),
+                Val::Str(s) => match s.trim().parse::<f64>() {
+                    Ok(x) if x.is_finite() => x,
+                    _ => return Ok(Arg::Scalar(Val::Err("#VALUE!".into()))),
+                },
+                _ => return Ok(Arg::Scalar(Val::Err("#VALUE!".into()))),
+            };
+            // 截断取整：as i64 对超界值做饱和（随后越界检查会拒掉）
+            nums.push(n.trunc() as i64);
+        }
+        let h = nums.get(2).copied().unwrap_or(base.rows as i64);
+        let w = nums.get(3).copied().unwrap_or(base.cols as i64);
+        if h <= 0 || w <= 0 {
+            return Ok(Arg::Scalar(Val::Err("#REF!".into())));
+        }
+        let r1 = base.r1 as i64 + nums[0];
+        let c1 = base.c1 as i64 + nums[1];
+        if r1 < 0 || c1 < 0 {
+            return Ok(Arg::Scalar(Val::Err("#REF!".into())));
+        }
+        let r2 = r1.saturating_add(h - 1);
+        let c2 = c1.saturating_add(w - 1);
+        if r2 >= MAX_SHEET_ROWS as i64 || c2 >= MAX_SHEET_COLS as i64 {
+            return Ok(Arg::Scalar(Val::Err("#REF!".into())));
+        }
+        if (h as u128) * (w as u128) > REF_MAX_CELLS as u128 {
+            return Ok(Arg::Scalar(Val::Err("#REF!".into())));
+        }
+        let target: &'a crate::xlsx::SheetPayload = match base.sheet.as_deref() {
+            None => self.sheet,
+            Some(sn) => match self.pick_sheet(sn) {
+                Some(sh) => sh,
+                None => return Ok(Arg::Scalar(Val::Err("#REF!".into()))),
+            },
+        };
+        let rv = self.build_range(
+            target, r1 as u32, c1 as u32, r2 as u32, c2 as u32, base.sheet.clone(),
+        )?;
+        Ok(Arg::Range(rv))
+    }
+    /// v0.426：按表名取目标表（大小写不敏感）；无工作簿上下文或找不到返回 None。
+    fn pick_sheet(&self, name: &str) -> Option<&'a crate::xlsx::SheetPayload> {
+        let book: &'a crate::xlsx::WorkbookPayload = self.book?;
+        book.sheets.iter().find(|s| s.name.eq_ignore_ascii_case(name))
+    }
+    /// v0.426：按（目标表, 0 基左上/右下坐标）现读一份 RangeVal（INDIRECT/OFFSET 共用）。
+    fn build_range(
+        &mut self,
+        target: &'a crate::xlsx::SheetPayload,
+        r1: u32,
+        c1: u32,
+        r2: u32,
+        c2: u32,
+        sheet: Option<String>,
+    ) -> Result<RangeVal, CmdError> {
+        let rows = (r2 - r1 + 1) as usize;
+        let cols = (c2 - c1 + 1) as usize;
+        let mut vals = Vec::with_capacity(rows * cols);
+        let mut blanks = Vec::with_capacity(rows * cols);
+        for r in r1..=r2 {
+            for c in c1..=c2 {
+                blanks.push(cell_is_blank(target, self.index, r, c));
+                vals.push(cell_val(self.book, target, r, c, self.stack, self.index)?);
+            }
+        }
+        Ok(RangeVal { r1, c1, rows, cols, vals, blanks, sheet })
+    }
+    /// v0.426：CELL(info_type, [reference])。info_type 小写口径；无 reference 时用当前格 self.at。
+    /// 未建模的格式信息按 Excel 对「常规格式普通格」的默认值报：format="G"、prefix=""、
+    /// protect=1、color=0、parentheses=0；width 由列宽像素 (px−5)/7 四舍五入（缺省 64px→8）；
+    /// filename 无工作簿文件名上下文、返回空串。未知 info_type → #VALUE!。
+    fn eval_cell(&mut self, args: &[Arg]) -> Result<Val, CmdError> {
+        if args.is_empty() || args.len() > 2 {
+            return Ok(Val::Err("#VALUE!".into()));
+        }
+        let info = args[0].scalar();
+        let key = match &info {
+            Val::Err(e) => return Ok(Val::Err(e.clone())),
+            v => v.text().trim().to_ascii_lowercase(),
+        };
+        // (目标表, 行, 列, 显式表名, 缓存值/是否真空)——引用实参直接取区域里的首格；
+        // 缺省引用（当前格）时值为 None 延迟读取：address/row/col/type 等不需要读值，
+        // 否则 =CELL("address") 写在当前格会把自己当引用读出循环（Cycle）。
+        let (target, r, c, explicit_sheet, cached): (
+            &'a crate::xlsx::SheetPayload,
+            u32,
+            u32,
+            Option<String>,
+            Option<(Val, bool)>,
+        ) = match args.get(1) {
+            Some(Arg::Range(rv)) => {
+                let target: &'a crate::xlsx::SheetPayload = match rv.sheet.as_deref() {
+                    None => self.sheet,
+                    Some(sn) => match self.pick_sheet(sn) {
+                        Some(sh) => sh,
+                        None => return Ok(Val::Err("#REF!".into())),
+                    },
+                };
+                (
+                    target,
+                    rv.r1,
+                    rv.c1,
+                    rv.sheet.clone(),
+                    Some((
+                        rv.vals.first().cloned().unwrap_or(Val::Num(0.0)),
+                        rv.blanks.first().copied().unwrap_or(true),
+                    )),
+                )
+            }
+            Some(Arg::Scalar(Val::Err(e))) => return Ok(Val::Err(e.clone())),
+            Some(Arg::Scalar(_)) => return Ok(Val::Err("#VALUE!".into())),
+            None => match self.at {
+                Some((r, c)) => (self.sheet, r, c, None, None),
+                None => return Ok(Val::Err("#VALUE!".into())),
+            },
+        };
+        let has_formula = self
+            .index
+            .cell(target, r, c)
+            .map(|cp| cp.f.is_some())
+            .unwrap_or(false);
+        let out = match key.as_str() {
+            "address" => {
+                let addr = format!("${}${}", col_letter(c), r + 1);
+                let same_sheet = match explicit_sheet.as_deref() {
+                    None => true,
+                    Some(sn) => sn.eq_ignore_ascii_case(&self.sheet.name),
+                };
+                if same_sheet {
+                    Val::Str(addr)
+                } else {
+                    Val::Str(format!("{}!{addr}", quote_sheet_name(&target.name)))
+                }
+            }
+            "col" => Val::Num((c + 1) as f64),
+            "row" => Val::Num((r + 1) as f64),
+            "contents" => {
+                let (val, blank) = match cached {
+                    Some(x) => x,
+                    None => {
+                        let blank = cell_is_blank(self.sheet, self.index, r, c);
+                        let val = cell_val(self.book, self.sheet, r, c, self.stack, self.index)?;
+                        (val, blank)
+                    }
+                };
+                if blank {
+                    Val::Num(0.0)
+                } else {
+                    val
+                }
+            }
+            "type" => {
+                let blank = match &cached {
+                    Some((_, b)) => *b,
+                    None => cell_is_blank(self.sheet, self.index, r, c),
+                };
+                let t = if blank {
+                    "b"
+                } else if has_formula {
+                    "v"
+                } else {
+                    // 非公式格：文本常量记 "l"（缓存值或表里存的 v 都行），其余记 "v"。
+                    let is_text = match &cached {
+                        Some((v, _)) => matches!(v, Val::Str(_)),
+                        None => self
+                            .index
+                            .cell(target, r, c)
+                            .and_then(|cp| cp.v.as_ref())
+                            .map(|v| matches!(json_to_val(v), Val::Str(_)))
+                            .unwrap_or(false),
+                    };
+                    if is_text {
+                        "l"
+                    } else {
+                        "v"
+                    }
+                };
+                Val::Str(t.to_string())
+            }
+            "width" => {
+                let px = target.col_widths.get(&c).copied().unwrap_or(64.0);
+                Val::Num(((px - 5.0) / 7.0).round().max(0.0))
+            }
+            "format" => Val::Str("G".into()),
+            "prefix" => Val::Str(String::new()),
+            "protect" => Val::Num(1.0),
+            "color" | "parentheses" => Val::Num(0.0),
+            "filename" => Val::Str(String::new()),
+            _ => Val::Err("#VALUE!".into()),
+        };
+        Ok(out)
     }
     fn call(&mut self, name: &str) -> Result<Val, CmdError> {
         let args = self.args()?;
@@ -3465,12 +3794,16 @@ impl<'a> Parser<'a> {
                 }
             }
             // ROW(ref)/COLUMN(ref)：引用的行号/列号（1 基，parse_a1 返回 0 基故 +1）。
-            // 无参形式需要当前格坐标，求值器不感知——不支持，如实记边界。
+            // v0.426：无参形式返回当前格的行/列（求值上下文带坐标时；命令层无格上下文仍 #VALUE!）。
             "ROW" | "COLUMN" => match args.first() {
                 Some(Arg::Range(r)) => {
                     let n = if u == "ROW" { r.r1 + 1 } else { r.c1 + 1 };
                     Ok(Val::Num(n as f64))
                 }
+                None => match self.at {
+                    Some((r, c)) => Ok(Val::Num((if u == "ROW" { r } else { c }) as f64 + 1.0)),
+                    None => Ok(Val::Err("#VALUE!".into())),
+                },
                 _ => Ok(Val::Err("#VALUE!".into())),
             },
             // ROWS(ref)/COLUMNS(ref)：区域的行数/列数；标量宽容按 1 计。
@@ -5643,6 +5976,33 @@ impl<'a> Parser<'a> {
             "FORECAST.ETS" | "FORECAST.ETS.CONFINT" | "FORECAST.ETS.SEASONALITY" | "FORECAST.ETS.STAT" => {
                 Ok(eval_forecast_ets(&u, &args))
             }
+            // --- v0.426 引用族与随机数：INDIRECT/OFFSET（动态构造引用）、AREAS、CELL、RAND/RANDBETWEEN ---
+            "INDIRECT" | "OFFSET" => {
+                // 标量上下文（=INDIRECT("A1")+1）取引用左上角的值；整枚实参引用在 args() 收成 Arg::Range。
+                let a = self.eval_ref_call(&u, &args)?;
+                Ok(match a {
+                    Arg::Range(r) => r.vals.into_iter().next().unwrap_or(Val::Num(0.0)),
+                    Arg::Scalar(v) => v,
+                })
+            }
+            "AREAS" => {
+                if args.len() != 1 {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                match &args[0] {
+                    Arg::Range(_) => Ok(Val::Num(1.0)),
+                    Arg::Scalar(Val::Err(e)) => Ok(Val::Err(e.clone())),
+                    Arg::Scalar(_) => Ok(Val::Err("#VALUE!".into())),
+                }
+            }
+            "RAND" => {
+                if !args.is_empty() {
+                    return Ok(Val::Err("#VALUE!".into()));
+                }
+                Ok(Val::Num(rand_unit()))
+            }
+            "RANDBETWEEN" => Ok(eval_randbetween(&args)),
+            "CELL" => self.eval_cell(&args),
             // v0.420 统计兼容旧名 BETAINV/CHITEST/FTEST/TTEST/ZTEST 分别由上方 BETA.INV 与统计检验分支复用。
             // v0.421 兼容旧名 TINV/FINV/GAMMALN.PRECISE 与 CONCATENATE 分别由上方 T.INV.2T/F.INV.RT/GAMMALN/CONCAT 分支复用。
             _ => Err(CmdError::Eval(format!("不支持的函数 {name}"))),
@@ -11441,23 +11801,184 @@ fn lookup_scan(table: &RangeVal, lookup: &Val, index: usize, horizontal: bool, a
     }
 }
 
-/// 求值入口（单表，无跨表上下文）。既有测试与单表调用用它，行为不变。
+// ---------------------------------------------------------------------------
+// v0.426 引用族与随机数：INDIRECT/OFFSET/AREAS/CELL/RAND/RANDBETWEEN
+// ---------------------------------------------------------------------------
+
+/// 动态构造引用单次最多物化的格数。求值器把区域展开成 `Vec<Val>`+`Vec<bool>`，
+/// 整表级引用（A1:XFD1048576 ≈ 171 亿格）会直接耗尽内存；超出按 #REF! 拒绝（记边界）。
+const REF_MAX_CELLS: usize = 1_000_000;
+/// Excel 工作表行列上限（0 基：行 0..=1048575、列 0..=16383）。
+const MAX_SHEET_ROWS: u32 = 1_048_576;
+const MAX_SHEET_COLS: u32 = 16_384;
+
+/// v0.426：把 INDIRECT 的引用文本拆成（表名, 地址部分）。
+/// 表名可裸写（`Sheet2!A1`）或用单引号包裹（`'My Sheet'!A1`，内部 `''` 还原为 `'`）。
+/// 外簿引用（`[Book]Sheet!A1`）、空表名、缺 `!` 的怪串返回 None（调用方报 #REF!）。
+fn split_sheet_ref(s: &str) -> Option<(Option<String>, &str)> {
+    if let Some(rest) = s.strip_prefix('\'') {
+        let mut name = String::new();
+        let mut chars = rest.char_indices().peekable();
+        while let Some((i, ch)) = chars.next() {
+            if ch == '\'' {
+                if let Some(&(_, '\'')) = chars.peek() {
+                    chars.next();
+                    name.push('\'');
+                    continue;
+                }
+                let tail = rest[i + 1..].strip_prefix('!')?;
+                if name.is_empty() || tail.is_empty() || name.contains(['[', ']']) {
+                    return None;
+                }
+                return Some((Some(name), tail));
+            }
+            name.push(ch);
+        }
+        None
+    } else {
+        match s.split_once('!') {
+            Some((sn, rest)) => {
+                if sn.is_empty() || rest.is_empty() || sn.contains(['[', ']']) {
+                    None
+                } else {
+                    Some((Some(sn.to_string()), rest))
+                }
+            }
+            None => Some((None, s)),
+        }
+    }
+}
+
+/// v0.426：R1C1 引用解析（`R3C2`、`R[-1]C[1]`、`R3C2:R5C4`，亦接受 `RC` 相对零偏移）。
+/// 绝对行列 1 基；`[k]` 为相对当前格的偏移（at 为 None 时相对引用判非法）。
+/// 返回规范化后的 0 基 (r1,c1,r2,c2)；任何一段非法、越出 0 基下界返回 None（调用方报 #REF!）。
+fn parse_r1c1_range(s: &str, at: Option<(u32, u32)>) -> Option<(u32, u32, u32, u32)> {
+    let (a, b) = match s.split_once(':') {
+        Some((x, y)) => (x, y),
+        None => (s, s),
+    };
+    let (r1, c1) = parse_r1c1_cell(a, at)?;
+    let (r2, c2) = parse_r1c1_cell(b, at)?;
+    if r1 < 0 || c1 < 0 || r2 < 0 || c2 < 0 {
+        return None;
+    }
+    let (r1, c1, r2, c2) = (r1 as u32, c1 as u32, r2 as u32, c2 as u32);
+    Some((r1.min(r2), c1.min(c2), r1.max(r2), c1.max(c2)))
+}
+
+fn parse_r1c1_cell(s: &str, at: Option<(u32, u32)>) -> Option<(i64, i64)> {
+    let t = s.trim().to_ascii_uppercase();
+    let rest = t.strip_prefix('R')?;
+    let (r, rest) = parse_r1c1_part(rest, at.map(|(r, _)| r as i64))?;
+    let rest = rest.strip_prefix('C')?;
+    let (c, rest) = parse_r1c1_part(rest, at.map(|(_, c)| c as i64))?;
+    if !rest.is_empty() {
+        return None;
+    }
+    Some((r, c))
+}
+
+/// R/C 之后的一段：`<数字>` 绝对（1 基，返回 <数字>−1）、`[<偏移>]` 相对、或省略（相对 0）。
+fn parse_r1c1_part<'s>(s: &'s str, base: Option<i64>) -> Option<(i64, &'s str)> {
+    if let Some(stripped) = s.strip_prefix('[') {
+        let close = stripped.find(']')?;
+        let off: i64 = stripped[..close].parse().ok()?;
+        let b = base?;
+        return Some((b.checked_add(off)?, &stripped[close + 1..]));
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == 0 {
+        return Some((base?, s));
+    }
+    let n: i64 = s[..i].parse().ok()?;
+    if n < 1 {
+        return None;
+    }
+    Some((n - 1, &s[i..]))
+}
+
+/// v0.426：表名在公式里的写法复用 `quote_sheet_name`（裸写或单引号包裹，内部 `'` 双写）。
+
+/// v0.426：RAND/RANDBETWEEN 的伪随机数（[0,1)），无新依赖：splitmix64 步进 + 全局原子计数，
+/// 每次调用序列不重（并发求值也不撞）；进程内首次调用混入纳秒时间戳做种子。
+fn rand_unit() -> f64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STATE: AtomicU64 = AtomicU64::new(0);
+    let mut s = STATE.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+    if s == 0 {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        s = t ^ 0x243F_6A88_85A3_08D3;
+        if s == 0 {
+            s = 0xD1B5_4A32_D192_ED03;
+        }
+    }
+    let mut z = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    ((z >> 11) as f64) * (1.0 / 9_007_199_254_740_992.0)
+}
+
+/// v0.426：RANDBETWEEN(bottom, top)——下界向上取整、上界向下取整后取闭区间整数。
+/// 下界大于上界或跨度超 2^53 → #NUM!；非数值 → #VALUE!；错误值原样传播。
+fn eval_randbetween(args: &[Arg]) -> Val {
+    if args.len() != 2 {
+        return Val::Err("#VALUE!".into());
+    }
+    let mut ends = [0.0f64; 2];
+    for (i, a) in args.iter().enumerate() {
+        let v = a.scalar();
+        if let Val::Err(e) = v {
+            return Val::Err(e);
+        }
+        let parsed = num_strict(Some(&v)).or_else(|| match &v {
+            Val::Str(s) => s.trim().parse::<f64>().ok().filter(|n| n.is_finite()),
+            _ => None,
+        });
+        match parsed {
+            Some(x) => ends[i] = x,
+            None => return Val::Err("#VALUE!".into()),
+        }
+    }
+    let lo = ends[0].ceil();
+    let hi = ends[1].floor();
+    if !lo.is_finite() || !hi.is_finite() || lo > hi {
+        return Val::Err("#NUM!".into());
+    }
+    if hi - lo >= 9_007_199_254_740_992.0 {
+        return Val::Err("#NUM!".into());
+    }
+    let v = (lo + (rand_unit() * (hi - lo + 1.0)).floor()).min(hi);
+    Val::Num(v)
+}
+
+/// 求值入口（单表，无跨表上下文）。既有测试用它；生产路径都走 eval_opt（带 at）。
+#[allow(dead_code)]
 fn eval_with(src: &str, sheet: &crate::xlsx::SheetPayload, stack: &mut HashSet<String>) -> Result<Val, CmdError> {
     // v0.390：单表求值只建本表一份索引
     let index = EvalIndex::from_sheet(sheet);
-    eval_opt(src, None, sheet, stack, &index)
+    eval_opt(src, None, sheet, stack, &index, None)
 }
 
-/// 求值入口（带可选工作簿上下文，跨表引用靠它；index 为求值链共享的坐标索引）。
+/// 求值入口（带可选工作簿上下文，跨表引用靠它；index 为求值链共享的坐标索引；
+/// `at` 为公式所在格的 0 基坐标，v0.426 起供 ROW()/COLUMN() 无参、CELL 缺省引用与 R1C1 相对坐标用）。
 fn eval_opt(
     src: &str,
     book: Option<&crate::xlsx::WorkbookPayload>,
     sheet: &crate::xlsx::SheetPayload,
     stack: &mut HashSet<String>,
     index: &EvalIndex,
+    at: Option<(u32, u32)>,
 ) -> Result<Val, CmdError> {
     let toks = tokenize(src)?;
-    let mut p = Parser { toks, pos: 0, sheet, book, stack, index };
+    let mut p = Parser { toks, pos: 0, sheet, book, stack, index, at };
     p.expr()
 }
 
@@ -11470,23 +11991,37 @@ fn eval_in_book(
 ) -> Result<Val, CmdError> {
     // 单条公式求值：入口建一份整本索引（v0.390）；批量求值（recalc）走 indexed 版共用一份
     let index = EvalIndex::from_book(book);
-    eval_in_book_indexed(src, book, sheet_name, stack, &index)
+    eval_in_book_indexed(src, book, sheet_name, stack, &index, None)
+}
+
+/// v0.426：带「公式所在格」上下文的整本求值入口（命令层 formula.eval 传 cell 时用）。
+fn eval_in_book_at(
+    src: &str,
+    book: &crate::xlsx::WorkbookPayload,
+    sheet_name: &str,
+    at: Option<(u32, u32)>,
+) -> Result<Val, CmdError> {
+    let index = EvalIndex::from_book(book);
+    let mut stack = HashSet::new();
+    eval_in_book_indexed(src, book, sheet_name, &mut stack, &index, at)
 }
 
 /// v0.390：带现成索引的整本求值入口——`workbook.recalc` 几千条公式共用一份索引。
+/// v0.426：加 `at`（公式所在格坐标，缺省 None）。
 fn eval_in_book_indexed(
     src: &str,
     book: &crate::xlsx::WorkbookPayload,
     sheet_name: &str,
     stack: &mut HashSet<String>,
     index: &EvalIndex,
+    at: Option<(u32, u32)>,
 ) -> Result<Val, CmdError> {
     let sheet = book
         .sheets
         .iter()
         .find(|s| s.name == sheet_name)
         .ok_or_else(|| CmdError::NoSheet(sheet_name.to_string()))?;
-    eval_opt(src, Some(book), sheet, stack, index)
+    eval_opt(src, Some(book), sheet, stack, index, at)
 }
 
 // ---------------------------------------------------------------------------
@@ -14061,6 +14596,7 @@ fn cmd_recalc(s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
                 &sheet_name,
                 &mut HashSet::new(),
                 &index,
+                Some((cell.r, cell.c)),
             )
             .unwrap_or_else(|e| Val::Err(e.to_string()));
             updates.push((si, ci, v));
@@ -14087,8 +14623,17 @@ fn cmd_recalc(s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
 fn cmd_eval(s: &mut Session, p: &Value) -> Result<Value, CmdError> {
     let name = param_str(p, "sheet")?;
     let formula = param_str(p, "formula")?;
+    // v0.426：可选 cell（A1 地址）给出公式所在格——ROW()/COLUMN() 无参、CELL 缺省引用、
+    // INDIRECT 的 R1C1 相对坐标靠它；不给时这三处按 #VALUE! 报（没有格上下文）。
+    let at = match p.get("cell").and_then(|v| v.as_str()) {
+        Some(a1) => Some(parse_a1(a1)?),
+        None => None,
+    };
     // 带整本工作簿上下文：formula 里可跨表引用 Sheet2!A1
-    let v = eval_in_book(formula.trim_start_matches('='), &s.workbook, name, &mut HashSet::new())?;
+    let v = match at {
+        Some(pos) => eval_in_book_at(formula.trim_start_matches('='), &s.workbook, name, Some(pos))?,
+        None => eval_in_book(formula.trim_start_matches('='), &s.workbook, name, &mut HashSet::new())?,
+    };
     Ok(json!({ "sheet": name, "formula": formula, "result": v.to_json() }))
 }
 
@@ -14158,7 +14703,8 @@ fn cmd_functions(_s: &mut Session, _p: &Value) -> Result<Value, CmdError> {
         "LENB", "LEFTB", "RIGHTB", "MIDB", "REPLACEB", "FINDB", "SEARCHB", "ECMA.CEILING", "ODDLPRICE", "ODDLYIELD",
         "ASC", "JIS", "DBCS", "BAHTTEXT", "PHONETIC", "USDOLLAR", "EUROCONVERT", "REGEXTEST", "REGEXEXTRACT", "REGEXREPLACE",
         "INFO", "HYPERLINK", "MDETERM", "FILTERXML", "WEBSERVICE", "CUBEKPIMEMBER", "CUBEMEMBER", "CUBEMEMBERPROPERTY", "CUBERANKEDMEMBER", "CUBESET", "CUBESETCOUNT", "CUBEVALUE",
-        "FORECAST.ETS", "FORECAST.ETS.CONFINT", "FORECAST.ETS.SEASONALITY", "FORECAST.ETS.STAT"
+        "FORECAST.ETS", "FORECAST.ETS.CONFINT", "FORECAST.ETS.SEASONALITY", "FORECAST.ETS.STAT",
+        "INDIRECT", "OFFSET", "AREAS", "CELL", "RAND", "RANDBETWEEN"
     ];
     Ok(Value::Array(names.iter().map(|n| json!(n)).collect()))
 }
@@ -18746,5 +19292,204 @@ mod tests {
         assert_eq!(ev("FORECAST.ETS.SEASONALITY(A1:A20)"), Val::Err("#VALUE!".into()));
         assert_eq!(ev("FORECAST.ETS.STAT(A1:A20,B1:B20)"), Val::Err("#VALUE!".into()));
         assert_eq!(ev("FORECAST.ETS.CONFINT(25,A1:A20,B1:B20,0.95,1,1,1,1)"), Val::Err("#VALUE!".into()));
+    }
+
+    /// v0.426：引用族与随机数 —— INDIRECT（A1/R1C1/跨表/带引号表名/错误码）、OFFSET（正负偏移/
+    /// 缺省尺寸/跨表/嵌套/越界）、AREAS、CELL（全部 info_type 与缺省引用）、ROW()/COLUMN() 无参、
+    /// RAND/RANDBETWEEN（值域、整数、错误传播与 #NUM!）。
+    #[test]
+    fn eval_ref_random_phase24() {
+        let cells: Vec<(u32, u32, Value, Option<String>)> = vec![
+            (0, 0, json!(10), None),
+            (1, 0, json!(20), None),
+            (2, 0, json!(30), None),
+            (3, 0, json!(40), None),
+            (0, 1, json!("hello"), None),
+            (1, 1, json!("world"), None),
+            (3, 1, json!(30), Some("A1+A2".into())),
+            (0, 2, json!(1.5), None),
+            (2, 2, json!(0), Some("ROW()".into())),
+            (3, 2, json!(0), Some("COLUMN()".into())),
+            (4, 2, json!(0), Some("CELL(\"address\")".into())),
+            (5, 2, json!(0), Some("INDIRECT(\"R[-5]C[-2]\",FALSE)".into())),
+            (6, 2, json!(0), Some("CELL(\"row\")".into())),
+            (0, 3, json!(1), None),
+            (1, 3, json!(2), None),
+            (0, 4, json!(3), None),
+            (1, 4, json!(4), None),
+        ];
+        let mut book = wb(cells);
+        book.sheets[0].col_widths.insert(0, 140.0);
+        book.sheets.push(crate::xlsx::SheetPayload {
+            name: "Sheet2".into(),
+            cells: vec![
+                CellPayload { r: 0, c: 0, v: Some(json!(7)), f: None, s: None },
+                CellPayload { r: 1, c: 0, v: Some(json!(8)), f: None, s: None },
+            ],
+            ..Default::default()
+        });
+        let ev = |f: &str| eval_in_book(f, &book, "Sheet1", &mut HashSet::new()).unwrap();
+        let at = |f: &str, r: u32, c: u32| {
+            eval_in_book_at(f, &book, "Sheet1", Some((r, c))).unwrap()
+        };
+        let err = |code: &str| Val::Err(code.into());
+
+        // ---- INDIRECT：A1 式、绝对符、跨表、带引号表名（大小写不敏感）----
+        assert_eq!(ev("INDIRECT(\"A1\")").as_num(), 10.0);
+        assert_eq!(ev("SUM(INDIRECT(\"A1:A3\"))").as_num(), 60.0);
+        assert_eq!(ev("SUM(INDIRECT(\"$A$2:$A$4\"))").as_num(), 90.0);
+        assert_eq!(ev("AVERAGE(INDIRECT(\"A1:A4\"))").as_num(), 25.0);
+        assert_eq!(ev("INDIRECT(\"sheet2!A1\")").as_num(), 7.0);
+        assert_eq!(ev("SUM(INDIRECT(\"'Sheet2'!A1:A2\"))").as_num(), 15.0);
+        assert_eq!(ev("ROWS(INDIRECT(\"A1:C2\"))").as_num(), 2.0);
+        assert_eq!(ev("COLUMNS(INDIRECT(\"A1:C2\"))").as_num(), 3.0);
+        assert_eq!(ev("ROW(INDIRECT(\"A3:B5\"))").as_num(), 3.0);
+        assert_eq!(ev("COLUMN(INDIRECT(\"B2:D4\"))").as_num(), 2.0);
+        assert_eq!(ev("ISREF(INDIRECT(\"A1\"))"), Val::Bool(true));
+        assert_eq!(ev("ISREF(INDIRECT(\"A1\")+1)"), Val::Bool(false));
+        assert_eq!(ev("ISREF(1)"), Val::Bool(false));
+        assert_eq!(ev("INDEX(INDIRECT(\"A1:A4\"),3)").as_num(), 30.0);
+        assert_eq!(ev("ISFORMULA(INDIRECT(\"B4\"))"), Val::Bool(true));
+        assert_eq!(ev("ISFORMULA(INDIRECT(\"A1\"))"), Val::Bool(false));
+        assert_eq!(ev("FORMULATEXT(INDIRECT(\"B4\"))"), Val::Str("A1+A2".into()));
+        assert_eq!(ev("SHEET(INDIRECT(\"Sheet2!A1\"))").as_num(), 2.0);
+        // R1C1：绝对式、范围、相对式需格上下文
+        assert_eq!(ev("INDIRECT(\"R1C1\",FALSE)").as_num(), 10.0);
+        assert_eq!(ev("SUM(INDIRECT(\"R2C1:R4C1\",0))").as_num(), 90.0);
+        assert_eq!(at("INDIRECT(\"R[-1]C[-1]\",FALSE)", 2, 2), Val::Str("world".into()));
+        assert_eq!(ev("INDIRECT(\"R[-1]C[-1]\",FALSE)"), err("#REF!"));
+        // 标量上下文取左上角；算术式走 call() 标量路径；同一调用多枚动态引用
+        assert_eq!(ev("INDIRECT(\"A1\")+5").as_num(), 15.0);
+        assert_eq!(ev("INDIRECT(\"A1\")+INDIRECT(\"A2\")").as_num(), 30.0);
+        assert_eq!(ev("INDIRECT(\"A1:B2\")").as_num(), 10.0);
+        assert_eq!(ev("SUM(INDIRECT(\"A1:A2\"),INDIRECT(\"A3:A4\"))").as_num(), 100.0);
+        // 错误：空串/坏地址/缺表/多冒号/整列/外簿/越界列 → #REF!；实参个数/坏 a1 → #VALUE!；错误传播
+        assert_eq!(ev("INDIRECT(\"\")"), err("#REF!"));
+        assert_eq!(ev("INDIRECT(\"A0\")"), err("#REF!"));
+        assert_eq!(ev("INDIRECT(\"Nope!A1\")"), err("#REF!"));
+        assert_eq!(ev("INDIRECT(\"A1:B2:C3\")"), err("#REF!"));
+        assert_eq!(ev("INDIRECT(\"A:A\")"), err("#REF!"));
+        assert_eq!(ev("INDIRECT(\"[Book1]Sheet1!A1\")"), err("#REF!"));
+        assert_eq!(ev("INDIRECT(\"ZZZZ1\")"), err("#REF!"));
+        assert_eq!(ev("INDIRECT(\"'Bad''Name'!A1\")"), err("#REF!"));
+        assert_eq!(ev("INDIRECT()"), err("#VALUE!"));
+        assert_eq!(ev("INDIRECT(\"A1\",TRUE,1)"), err("#VALUE!"));
+        assert_eq!(ev("INDIRECT(\"A1\",\"maybe\")"), err("#VALUE!"));
+        assert_eq!(ev("INDIRECT(NA())"), err("#N/A"));
+        assert_eq!(ev("INDIRECT(\"A1\",NA())"), err("#N/A"));
+        assert_eq!(ev("ISREF(INDIRECT(\"Nope!A1\"))"), Val::Bool(false));
+
+        // ---- OFFSET：偏移/尺寸/负偏移/缺省尺寸/嵌套/跨表/文本数值入参 ----
+        assert_eq!(ev("OFFSET(A1,1,0)").as_num(), 20.0);
+        assert_eq!(ev("SUM(OFFSET(A1,0,0,3,1))").as_num(), 60.0);
+        assert_eq!(ev("SUM(OFFSET(D1,0,0,2,2))").as_num(), 10.0);
+        assert_eq!(ev("SUM(OFFSET(A1,0,3,2,2))").as_num(), 10.0);
+        assert_eq!(ev("OFFSET(E2,-1,-1)").as_num(), 1.0);
+        assert_eq!(ev("ROWS(OFFSET(A1,0,0,3,4))").as_num(), 3.0);
+        assert_eq!(ev("COLUMNS(OFFSET(A1,0,0,3,4))").as_num(), 4.0);
+        assert_eq!(ev("ROW(OFFSET(A1,2,0))").as_num(), 3.0);
+        assert_eq!(ev("COLUMN(OFFSET(A1,0,2))").as_num(), 3.0);
+        assert_eq!(ev("SUM(OFFSET(A1,2,0,1,2))").as_num(), 30.0);
+        assert_eq!(ev("SUM(OFFSET(OFFSET(A1,1,0),1,0,2,1))").as_num(), 70.0);
+        assert_eq!(ev("ISREF(OFFSET(A1,0,0))"), Val::Bool(true));
+        assert_eq!(ev("SUM(OFFSET(Sheet2!A1,0,0,2,1))").as_num(), 15.0);
+        assert_eq!(ev("OFFSET(A1,\"1\",\"0\")").as_num(), 20.0);
+        assert_eq!(ev("OFFSET(A1,1.9,0)").as_num(), 20.0);
+        assert_eq!(ev("OFFSET(A1,1048575,0)").as_num(), 0.0);
+        assert_eq!(ev("OFFSET(A1,1048576,0)"), err("#REF!"));
+        assert_eq!(ev("OFFSET(A1,-1,0)"), err("#REF!"));
+        assert_eq!(ev("OFFSET(A1,0,0,0,1)"), err("#REF!"));
+        assert_eq!(ev("OFFSET(A1,0,0,-1,1)"), err("#REF!"));
+        assert_eq!(ev("OFFSET(A1,0,0,1048577,1)"), err("#REF!"));
+        assert_eq!(ev("OFFSET(A1,0,16384)"), err("#REF!"));
+        assert_eq!(ev("OFFSET(A1,0,0,2000000,1)"), err("#REF!"));
+        assert_eq!(ev("OFFSET(5,1,1)"), err("#VALUE!"));
+        assert_eq!(ev("OFFSET(A1,NA(),0)"), err("#N/A"));
+        assert_eq!(ev("OFFSET(A1,1)"), err("#VALUE!"));
+        assert_eq!(ev("OFFSET(A1,1,1,1,1,1)"), err("#VALUE!"));
+        assert_eq!(ev("OFFSET(A1,\"x\",0)"), err("#VALUE!"));
+
+        // ---- AREAS ----
+        assert_eq!(ev("AREAS(A1:B2)").as_num(), 1.0);
+        assert_eq!(ev("AREAS(OFFSET(A1,0,0))").as_num(), 1.0);
+        assert_eq!(ev("AREAS(INDIRECT(\"A1:A2\"))").as_num(), 1.0);
+        assert_eq!(ev("AREAS(1)"), err("#VALUE!"));
+        assert_eq!(ev("AREAS()"), err("#VALUE!"));
+        assert_eq!(ev("AREAS(NA())"), err("#N/A"));
+
+        // ---- CELL：全 info_type、宽高/默认值、跨表、缺省引用走 at ----
+        assert_eq!(ev("CELL(\"row\",C5)").as_num(), 5.0);
+        assert_eq!(ev("CELL(\"col\",C5)").as_num(), 3.0);
+        assert_eq!(ev("CELL(\"Row\",C5)").as_num(), 5.0);
+        assert_eq!(ev("CELL(\"address\",C5)"), Val::Str("$C$5".into()));
+        assert_eq!(ev("CELL(\"address\",Sheet2!B3)"), Val::Str("Sheet2!$B$3".into()));
+        assert_eq!(ev("CELL(\"contents\",A1)").as_num(), 10.0);
+        assert_eq!(ev("CELL(\"contents\",B1)"), Val::Str("hello".into()));
+        assert_eq!(ev("CELL(\"contents\",B4)").as_num(), 30.0);
+        assert_eq!(ev("CELL(\"contents\",C2)").as_num(), 0.0);
+        assert_eq!(ev("CELL(\"type\",A1)"), Val::Str("v".into()));
+        assert_eq!(ev("CELL(\"type\",B1)"), Val::Str("l".into()));
+        assert_eq!(ev("CELL(\"type\",C2)"), Val::Str("b".into()));
+        assert_eq!(ev("CELL(\"type\",B4)"), Val::Str("v".into()));
+        assert_eq!(ev("CELL(\"width\",A1)").as_num(), 19.0);
+        assert_eq!(ev("CELL(\"width\",B1)").as_num(), 8.0);
+        assert_eq!(ev("CELL(\"format\",A1)"), Val::Str("G".into()));
+        assert_eq!(ev("CELL(\"prefix\",B1)"), Val::Str(String::new()));
+        assert_eq!(ev("CELL(\"protect\",A1)").as_num(), 1.0);
+        assert_eq!(ev("CELL(\"color\",A1)").as_num(), 0.0);
+        assert_eq!(ev("CELL(\"parentheses\",A1)").as_num(), 0.0);
+        assert_eq!(ev("CELL(\"filename\",A1)"), Val::Str(String::new()));
+        assert_eq!(ev("CELL(\"row\",Sheet2!A2)").as_num(), 2.0);
+        assert_eq!(ev("CELL(\"contents\",Sheet2!A1)").as_num(), 7.0);
+        assert_eq!(at("CELL(\"address\")", 4, 2), Val::Str("$C$5".into()));
+        assert_eq!(at("CELL(\"row\")", 4, 2).as_num(), 5.0);
+        assert_eq!(at("CELL(\"contents\")", 0, 0).as_num(), 10.0);
+        assert_eq!(at("CELL(\"type\")", 2, 2), Val::Str("v".into()));
+        assert_eq!(ev("CELL(\"row\")"), err("#VALUE!"));
+        assert_eq!(ev("CELL(\"row\",5)"), err("#VALUE!"));
+        assert_eq!(ev("CELL(\"bogus\",A1)"), err("#VALUE!"));
+        assert_eq!(ev("CELL()"), err("#VALUE!"));
+        assert_eq!(ev("CELL(\"row\",A1,1)"), err("#VALUE!"));
+        assert_eq!(ev("CELL(NA(),A1)"), err("#N/A"));
+
+        // ---- ROW()/COLUMN() 无参：at 上下文与格内公式（cell_val 传递坐标）----
+        assert_eq!(at("ROW()", 2, 2).as_num(), 3.0);
+        assert_eq!(at("COLUMN()", 2, 4).as_num(), 5.0);
+        assert_eq!(ev("ROW()"), err("#VALUE!"));
+        assert_eq!(ev("COLUMN()"), err("#VALUE!"));
+        assert_eq!(ev("C3").as_num(), 3.0);
+        assert_eq!(ev("C4").as_num(), 3.0);
+        assert_eq!(ev("C5"), Val::Str("$C$5".into()));
+        assert_eq!(ev("C6").as_num(), 10.0);
+        assert_eq!(ev("C7").as_num(), 7.0);
+
+        // ---- RAND / RANDBETWEEN ----
+        let r1 = ev("RAND()").as_num();
+        let r2 = ev("RAND()").as_num();
+        assert!((0.0..1.0).contains(&r1) && (0.0..1.0).contains(&r2) && r1 != r2, "{r1} {r2}");
+        assert_eq!(ev("RAND(1)"), err("#VALUE!"));
+        assert_eq!(ev("RANDBETWEEN(5,5)").as_num(), 5.0);
+        let mut seen = [false; 2];
+        for _ in 0..40 {
+            let v = ev("RANDBETWEEN(1,2)").as_num();
+            assert!(v == 1.0 || v == 2.0, "1..2 越界: {v}");
+            seen[(v - 1.0) as usize] = true;
+        }
+        assert!(seen[0] && seen[1], "40 次采样应覆盖 1 与 2");
+        for _ in 0..20 {
+            let v = ev("RANDBETWEEN(1.2,3.8)").as_num();
+            assert!(v == 2.0 || v == 3.0, "取整后应只出 2/3: {v}");
+            let n = ev("RANDBETWEEN(-5,-3)").as_num();
+            assert!(n == -5.0 || n == -4.0 || n == -3.0, "-5..-3 越界: {n}");
+            let t = ev("RANDBETWEEN(\"1\",\"3\")").as_num();
+            assert!((1.0..=3.0).contains(&t) && t.fract() == 0.0, "数字文本入参: {t}");
+        }
+        assert_eq!(ev("RANDBETWEEN(TRUE,TRUE)").as_num(), 1.0);
+        assert_eq!(ev("AND(RAND()>=0,RAND()<1)"), Val::Bool(true));
+        assert_eq!(ev("RANDBETWEEN(5,1)"), err("#NUM!"));
+        assert_eq!(ev("RANDBETWEEN(\"a\",2)"), err("#VALUE!"));
+        assert_eq!(ev("RANDBETWEEN(NA(),2)"), err("#N/A"));
+        assert_eq!(ev("RANDBETWEEN(1)"), err("#VALUE!"));
+        assert_eq!(ev("RANDBETWEEN(1,2,3)"), err("#VALUE!"));
     }
 }

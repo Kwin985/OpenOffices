@@ -147,11 +147,13 @@ fn run_cli() {
         }
         "eval" if args.len() >= 4 => {
             let mut s = open(&args[1]);
-            cmd::execute(
-                &mut s,
-                "formula.eval",
-                &json!({ "sheet": args[2], "formula": args[3] }),
-            )
+            // v0.426：第 5 个参数可选，是公式所在格的 A1 地址（如 C5）——
+            // ROW()/COLUMN() 无参、CELL 缺省引用、INDIRECT 的 R1C1 相对坐标靠它。
+            let mut params = json!({ "sheet": args[2], "formula": args[3] });
+            if let Some(cell) = args.get(4) {
+                params["cell"] = json!(cell);
+            }
+            cmd::execute(&mut s, "formula.eval", &params)
         }
         // write <文件> <sheet> <range> <valuesJSON>：批量写区域二维数组，写后存回文件
         "write" if args.len() >= 5 => {
