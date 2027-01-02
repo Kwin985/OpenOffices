@@ -11055,6 +11055,19 @@ GridCraft 统计类 110 个；本项目此前统计侧只有 SUM/AVG/MIN/MAX/COU
 - **诚实边界**：统计检验仍按新版口径（ZTEST 空数组 #N/A、FTEST 仅两参且双尾、TTEST 单尾取 |t|、CHITEST 维度不符 #N/A）；数据库聚合只计真实数字格并沿原错误码传播。零新依赖。
 - **守卫**：新增 Rust 单测 `eval_database_completion_phase18`；`cargo test --lib` **256 passed + 15 ignored**；`test-sheet-cli.mjs` **1182/1182（1152+30）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 184.2s；docx 保真 581.6s；pptx 148.2s；三本往返、Rust、命令层与五本账复位均通过）。函数目录 420→430，五本账 md5 未动，版本四枚仍 0.356.0。
 
+## 发行说明：v0.427 —— 对标 GridCraft 方向 70：1904 日期系统全链贯通（本轮不占版本号）
+
+本轮不加函数名，做行为深化：`<workbookPr date1904="1"/>`（Mac 老格式）从读到写全链贯通，全部日期序列号换算按工作簿日期系统进出。GridCraft 的 `DateSystem::D1904` 至此对齐。
+
+- **基准**：1904 系统 serial 0 = 1904-01-01（1900 系统是 serial 1 = 1900-01-01 且带虚构的 1900-02-29）；两系标准偏移 1462 天（1904-01-01 = 1900 系 1462，落在伪日段之外，偏移即完全对齐）。1900-01-01..1904-01-01 在 1904 系里是负序列号（−1461..−1），与 Excel 口径一致。
+- **读侧**：workbook.xml 的 `<workbookPr date1904="1"/>`（"true" 同义）读进 `WorkbookPayload.date_1904`；ODS/CSV 无此语义恒 1900。
+- **求值链**：Parser 带 d1904（随工作簿）；`DATE`/`TODAY`/`NOW` 产出与 `YEAR`/`MONTH`/`DAY`/`WEEKDAY`/`WEEKNUM`/`ISOWEEKNUM`/`EDATE`/`EOMONTH`/`DATEDIF`/`DAYS360`/`YEARFRAC`/`DAYS`/`WORKDAY`/`NETWORKDAYS` 系拆解全部按系统；`TEXT` 日期码、`DATEVALUE`/`VALUE` 文本日期按系统解析（纯时间小数不受影响）；`FORECAST.ETS` 的月度日期轴按系统拆月。
+- **财务/债券族**：输入序列号先归一到 1900 系（+1462）再走既有链——天数差与年月日语义平移不变，`PRICE`/`YIELD`/`DURATION`/`ACCRINT` 等比值结果两系统完全一致；`COUPPCD`/`COUPNCD` 产出日期序列号出口减回 1904 系。
+- **写侧**：`workbook.date_1904` 为真时在产物 workbook.xml 定点补写 `<workbookPr date1904="1"/>`——放在保留式写回之后统一做，无论整包重建还是原件部件搬运，存盘语义都不漂成 1900；已有 workbookPr 时在开标签内插属性，结构坏则原样返回宁可少标不写坏。
+- **顺手补缺**：`WEEKDAY` return_type 3（周一=0..周日=6）此前未实现，按 (sun1+5) mod 7 补齐。
+- **诚实边界**：xls（BIFF）不支持；1904 系里 1900-01-01 之前的日期仍 #NUM!；虚构的 1900-02-29（1900 系 serial 60）在 1904 系不存在；TEXT 纯数字码不归一（只有日期码才进系统换算）。
+- **守卫**：新增 Rust 单测 `eval_date1904_phase25` 与 13 条 CLI 增量断言（含写盘往返验证 patch 生效）；`cargo test --lib` **263 passed + 15 ignored**；`test-sheet-cli.mjs` **1471/1471（1458+13）**；check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 155.4s、docx 保真 82.5s、pptx 83.9s、docx 往返 70.9s、xlsx 往返 57.4s、ODS 56.1s、Rust 7.9s、命令层 136.2s，五本账复位均通过）；五本账 md5 未动，版本仍 0.356.0。
+
 ## 发行说明：v0.426 —— 对标 GridCraft 方向 69：引用族与随机数（本轮不占版本号）
 
 本轮补 6 枚引用/随机函数，函数 476 → 482（命令 51 条不变），全部落在 `src-tauri/src/sheet_cmd.rs`，零新依赖。GridCraft 名单中不依赖动态数组的函数至此全部补齐（其余 30 枚动态数组/LAMBDA 族按既定口径不做）。

@@ -2062,6 +2062,13 @@ IMEXP 4、IMPOWER 8、复数三角/双曲 12、错误口径与 j 后缀 4），�
 - **诚实边界**：FILTERXML 的多节点结果因本引擎无动态数组只取首个（GridCraft 为 #VALUE! 桩，此处超出其覆盖）；XPath 不支持 `|`、`..`、`following-sibling` 等轴、算术/字符串函数（`contains`/`count` 等按无效 XPath #VALUE!）；XML 未做 DTD 实体展开与字符编码转换（输入按 UTF-8 字符串），命名空间匹配按 local name 宽松比较；INFO 的 directory/origin 为固定值（不读真实工作目录与滚动位置），numfile 只计当前工作簿；HYPERLINK 不落超链接对象只返回显示值；Cube/WEBSERVICE 为桩，行为对齐 Excel 无连接/无网络与 GridCraft。
 - **守卫**：新增 Rust 单测 `eval_info_matrix_web_phase22` 与 44 条 CLI 增量断言（含独立矩阵夹具），覆盖 2×2/3×3/奇异/标量/非方阵/空格/文本/错误传播、FILTERXML 正反例（菜单样例、属性与条件谓词、last()/position()、通配、text()、实体、CDATA、声明/DOCTYPE、命名空间合法与非法前缀、无效 XML/XPath、无匹配）、INFO 七键与未知键、HYPERLINK 类型口径、WEBSERVICE 与 Cube 参数个数/#N/A；Rust 260 passed+15ig，CLI 1362/1362（1318+44），check-all --skip-slow **13/13 全绿**（干净树 tsc/vite 68.3s；docx 保真 129.6s；pptx 111.7s；docx 往返 112.6s、xlsx 95.2s、ODS 165.5s、Rust 7.9s、命令层 187.9s；首轮同机高负载下 tsc spawn error（330.4s）与 docx 保真外层 1800s 超时，单独复跑两红项全过后重跑门禁全绿）。五本账 md5 未动，版本四枚保持 0.356.0。
 
+## 八十二、v0.427：1904 日期系统全链贯通（方向 70）
+
+- **落地**：不新增函数名，补行为深度——workbook.xml 的 `<workbookPr date1904="1"/>` 从读到写贯通，全部日期序列号换算按工作簿日期系统进出；对齐 GridCraft 的 `DateSystem::D1904`。
+- **实现**：`WorkbookPayload.date_1904`（xlsx 读侧 workbookPr）；Parser.d1904 随簿；核心换算 `serial_to_ymd`/`ymd_to_serial`/`serial_to_civil_days` 加系统参数（1904 = 1900 系 +1462 偏移，落在伪日段之外纯平移即完全对齐）；日期族产出/拆解全按系统；财务链输入归一 + `COUPPCD`/`COUPNCD` 出口反算（比值结果两系统一致）；`TEXT` 日期码/`DATEVALUE`/`VALUE`/`FORECAST.ETS` 月轴按系统；写侧保留式写回之后定点补写 workbookPr。顺手补 `WEEKDAY` return_type 3（周一=0）。
+- **诚实边界**：xls（BIFF）不支持；1904 系 1900-01-01 之前仍 #NUM!；伪日 1900-02-29 在 1904 系不存在。
+- **守卫**：新增 Rust 单测 `eval_date1904_phase25` 与 13 条 CLI 增量断言（含写盘往返验证）；cargo test --lib **263 passed+15ig**，CLI **1471/1471**，check-all --skip-slow **13/13 全绿**；五本账 md5 未动，版本仍 0.356.0。
+
 ## 八十一、v0.426：引用族与随机数——INDIRECT/OFFSET/AREAS/CELL/RAND/RANDBETWEEN（方向 69）
 
 - **落地**：补 `INDIRECT`/`OFFSET`/`AREAS`/`CELL`/`RAND`/`RANDBETWEEN`，函数 476→482，命令 51 条不变，零新依赖；GridCraft 名单中不依赖动态数组的函数至此全部补齐（其余 30 枚动态数组/LAMBDA 族按既定口径不做）。
